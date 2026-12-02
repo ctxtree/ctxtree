@@ -748,6 +748,8 @@ class Releasable(unittest.TestCase):
     def test_the_packages_hold_ctxtree_and_nothing_from_the_repo_around_it(self):
         # npm: only what "files" names (npm adds package.json itself)
         self.assertEqual(sorted(json.loads(self.read("package.json"))["files"]), ["LICENSE", "README.md", "ctxtree.py"])
+        # npm checks a published package against the repository that built it: the address has to be this one
+        self.assertEqual(json.loads(self.read("package.json"))["repository"]["url"], "git+https://github.com/ctxtree/ctxtree.git")
         # PyPI: one module, and the folders beside it kept out of the source package
         self.assertIn('py-modules = ["ctxtree"]', self.read("pyproject.toml"))
         pruned = set(re.findall(r"^prune (\S+)", self.read("MANIFEST.in"), re.M))

@@ -21,6 +21,8 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://ctxtree.com"
+Repository = "https://github.com/ctxtree/ctxtree"
+Issues = "https://github.com/ctxtree/ctxtree/issues"
 
 [project.scripts]
 ctxtree = "ctxtree:entry"
