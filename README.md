@@ -18,7 +18,14 @@ pipx install ctxtree       # recommended
 npx ctxtree                # nothing to install; needs Node, and Python 3.8 or newer
 ```
 
-If you use uv, `uvx ctxtree` runs it without installing it. No pipx yet? `brew install pipx` on a Mac, `sudo apt install pipx` on Ubuntu or Debian, then `pipx ensurepath`. A plain
+If you use uv, `uvx ctxtree` runs it without installing it. In Claude Code 2.1.275 or newer, the plugin adds the history skill, `/ctxtree:where` and the start-up hook, and
+brings its own copy of ctxtree for Claude:
+
+```
+/plugin install ctxtree --marketplace ctxtree/ctxtree
+```
+
+No pipx yet? `brew install pipx` on a Mac, `sudo apt install pipx` on Ubuntu or Debian, then `pipx ensurepath`. A plain
 `pip install ctxtree` works inside a virtual environment; many systems (Ubuntu 24.04, Homebrew's Python) block it
 outside one. Step by step, with pictures: https://ctxtree.com/install/
 

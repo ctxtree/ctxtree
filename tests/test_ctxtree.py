@@ -247,6 +247,9 @@ class ForPeople(unittest.TestCase):
         return write_session(os.path.join(self.dir.name, "aaaabbbb-%d.jsonl" % minutes_ago), entries)
 
     def test_the_card_says_where_you_left_off_and_what_each_way_back_costs(self):
+        from unittest import mock
+        mock.patch.object(ctxtree, "YOU", "ctxtree").start()  # as when it's installed; else the hints give its full path
+        self.addCleanup(mock.patch.stopall)
         cooled = ctxtree.card(self.session(180), "auto")
         self.assertIn('The task: "make the dock badge count the agents that need you"', cooled)
         self.assertIn('Last you said: "ok"', cooled)
@@ -541,6 +544,9 @@ class Shape(unittest.TestCase):
         return code, out.getvalue()
 
     def test_a_named_session_card_names_it_in_its_commands(self):
+        from unittest import mock
+        mock.patch.object(ctxtree, "YOU", "ctxtree").start()
+        self.addCleanup(mock.patch.stopall)
         s = write_session(os.path.join(self.dir.name, "abcdef12.jsonl"),
                           [human("make the dock badge count the agents that need you", 0), says("m1", "x" * 3000, 1)])
         s.window = 500000
