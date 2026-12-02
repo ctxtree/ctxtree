@@ -1,0 +1,1431 @@
+#!/usr/bin/env python3
+"""ctxtree: a folded, lossless view of a Claude Code session, opened on demand.
+
+For you:
+  ctxtree                       where your last session here left off, and the cheaper way back
+  ctxtree resume [--upto tN]    start a new Claude Code session from the folded view (or from before turn N)
+  ctxtree level [L]             how much the folded view holds: see what each level would hold, or save one
+  ctxtree report [--days N]     how often you went back to a cooled session lately, and what that cost
+  ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
+
+For Claude and other tools:
+  ctxtree show [--opening]      the folded view: the map, then recent turns word for word (or the exact opening)
+  ctxtree open NODE             e3 an episode, t12 a turn, t12.3 one tool call with its full input and output
+  ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
+  ctxtree status [--json]       warm or cooled, and what each way back costs, read fast
+  ctxtree hook                  for the Claude Code plugin's SessionStart hook (reads its JSON on stdin)
+  ctxtree statusline            a line for Claude Code's status line: the cache's minutes left, then both prices
+  ctxtree mcp                   search, open, show and report as an MCP server on stdio, for any MCP client
+  ctxtree check [--all]         prove nothing is lost: every tool call and result opens to exactly what the log holds
+
+Each command works on the newest session in this folder unless you name another: its id, its first 6 or more
+characters, or its .jsonl file (`ctxtree <id>` shows that session's card). Codex CLI sessions work too, named by
+their id (from ~/.codex/sessions). Inside a Claude Code session, the newest
+session means the newest other than that one. search --here looks through every session in this folder. show, open,
+search and resume take --upto tN to see a session as it stood before turn N.
+
+The level works like effort. auto, the default, holds the current task word for word and a map of the rest, between
+8k and 24k tokens. Or pick low, medium, high, xhigh or max (about 2k, 8k, 24k, 64k tokens, or every turn), or a size
+such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
+"""
+import argparse, glob, json, os, re, shlex, shutil, subprocess, sys, time
+
+__version__ = "0.2.0"
+from datetime import datetime
+
+ROOT = os.path.expanduser("~/.claude/projects")
+GAP = 45 * 60  # a pause this long starts a new episode
+TTL = 3600  # how long a Claude subscription's prompt cache lives with nothing asked (API keys: 5 minutes)
+START = 30000  # tokens a new Claude Code session holds before anything is said, roughly (system prompt, tools)
+CHARS = 4  # characters a token, roughly
+COMMIT = re.compile(r"(^|[\s;&|(])git\s+(-\S+\s+(\S+\s+)?)*commit\b")
+HERE = os.path.realpath(__file__)
+# Run by npx: ctxtree is on the PATH only until npx exits
+NPX = os.environ.get("npm_lifecycle_event") == "npx"
+# Run by the Claude Code plugin's launcher, whose folder is on Claude's PATH but not on the person's
+PLUGIN_BIN = os.environ.get("CTXTREE_PLUGIN_BIN")
+
+
+def installed():
+    """A ctxtree the person can type: on the PATH, and not the plugin's own launcher"""
+    skip = os.path.realpath(PLUGIN_BIN) if PLUGIN_BIN else None
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d and os.path.realpath(d) != skip]
+    return shutil.which("ctxtree", path=os.pathsep.join(dirs))
+
+
+FULL = "python3 " + HERE.replace(os.path.expanduser("~"), "~", 1)
+# How an agent runs this: plain ctxtree when it's on its PATH (installed, or the plugin's), else this file in full
+ME = "ctxtree" if (PLUGIN_BIN or installed()) and not NPX else FULL
+# How a person runs it again
+YOU = "npx ctxtree" if NPX else "ctxtree" if installed() else FULL
+# The slider's fixed notches: about how many tokens the opening message may hold (max: every turn, tool calls folded)
+FIXED = (("low", 2000), ("medium", 8000), ("high", 24000), ("xhigh", 64000), ("max", None))
+NAMES = ("auto",) + tuple(n for n, _ in FIXED)
+# $ per million tokens, list prices (Nov 2026): written to a one-hour cache (coming back to a cooled window, or starting
+# fresh), and read from it (coming back while it's warm)
+# List prices, $ per million tokens: input, output, cache read, 5-minute cache write, 1-hour cache write (Nov 2026)
+PRICES = {"claude-fable-5-2": (8, 40, 0.20, 10, 16), "claude-fable-5-1": (10, 50, 0.25, 12.5, 20),
+          "claude-opus-5-5": (4, 20, 0.20, 5, 8), "claude-opus-5": (5, 25, 0.50, 6.25, 10),
+          "claude-opus-4-8": (5, 25, 0.50, 6.25, 10), "claude-sonnet-5-5": (2, 10, 0.10, 2.5, 4),
+          "claude-sonnet-5": (2, 10, 0.20, 2.5, 4), "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125, 0.20),
+          "claude-haiku-4-5": (1, 5, 0.10, 1.25, 2)}
+
+
+def prices(model):
+    """A model's list prices, also for a dated name such as claude-haiku-4-5-20251001; None for one it doesn't know"""
+    model = model or ""
+    return PRICES.get(model) or next((p for k, p in PRICES.items() if model.startswith(k + "-")), None)
+
+
+class _Rate(dict):
+    def __init__(self, i):
+        super().__init__()
+        self.i = i
+
+    def get(self, model, default=None):
+        p = prices(model)
+        return p[self.i] if p else default
+
+
+WRITE, READ = _Rate(4), _Rate(2)  # what re-caching a window costs (an hour's cache), and re-reading it
+
+
+def text_of(content):
+    """The words in a message's content, whether it is a string or a list of blocks"""
+    if isinstance(content, str):
+        return content
+    out = []
+    for x in content if isinstance(content, list) else []:
+        if isinstance(x, dict) and x.get("type") == "text":
+            out.append(x.get("text") or "")
+        elif isinstance(x, dict) and x.get("type") == "image":
+            out.append("[image]")
+    return "\n".join(out)
+
+
+def when(e):
+    try:
+        return datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, AttributeError, ValueError):
+        return None
+
+
+def starter(e):
+    """Who a user entry comes from when it starts a turn ('you', 'task', 'command', 'sdk'), else None"""
+    if e.get("isMeta") or e.get("isCompactSummary"):
+        return None
+    content = (e.get("message") or {}).get("content")
+    if isinstance(content, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in content):
+        return None
+    words = text_of(content)
+    if not words.strip() or words.startswith("[Request interrupted"):
+        return None
+    origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
+    if origin.get("kind") == "peer":
+        return None
+    if origin.get("kind") == "task-notification":
+        return "task"
+    if words.startswith(("<command-", "<local-command")):
+        return "command"
+    return "sdk" if e.get("promptSource") == "sdk" else "you"
+
+
+class Call:
+    def __init__(self, cid, name, args, line, turn):
+        self.id, self.name, self.args, self.line, self.turn = cid, name, args, line, turn
+        self.node = "%s.%d" % (turn.node, sum(1 for k, _ in turn.items if k == "call") + 1)
+        self.result, self.result_line, self.error = None, None, False
+
+
+class Turn:
+    def __init__(self, n, who, words, line, t):
+        self.n, self.who, self.words, self.line, self.t0, self.t1 = n, who, words, line, t, t
+        self.items = []  # in order: ("text", words the agent wrote) or ("call", Call)
+        self.notes = []  # text injected into the turn (skills, hook feedback, messages): (line, text)
+        self.commits, self.after_compact = 0, False
+
+    @property
+    def node(self):
+        return "t%d" % self.n
+
+    def calls(self):
+        return [x for k, x in self.items if k == "call"]
+
+
+CODEX = os.path.expanduser("~/.codex/sessions")
+
+
+def entries(path, codex=None):
+    """A session log's entries with their line numbers. A Codex CLI log is translated as it's read, one entry for each of
+    its lines, into the shape Claude Code writes, so everything else reads both; `codex` collects its id, model and
+    window."""
+    state = codex if codex is not None else {}
+    with open(path, errors="replace") as f:
+        for line_no, line in enumerate(f, 1):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            if line_no == 1 and isinstance(e.get("payload"), dict) and e.get("type") in ("session_meta", "turn_context"):
+                state["codex"] = True
+            if state.get("codex"):
+                e = from_codex(e, state)
+                if e is None:
+                    continue
+            yield line_no, e
+
+
+def from_codex(e, state):
+    kind, p = e.get("type"), e.get("payload") if isinstance(e.get("payload"), dict) else {}
+    stamp_ = {"timestamp": e.get("timestamp"), "cwd": state.get("cwd")}
+    if kind in ("session_meta", "turn_context"):
+        state["id"] = state.get("id") or p.get("id")
+        state["cwd"], state["model"] = p.get("cwd") or state.get("cwd"), p.get("model") or state.get("model")
+        return None
+    if kind == "compacted":
+        return {"type": "system", "subtype": "compact_boundary", "timestamp": e.get("timestamp")}
+    if kind == "event_msg" and p.get("type") == "user_message":
+        return dict(stamp_, type="user", origin={"kind": "human"}, promptSource="typed",
+                    message={"role": "user", "content": p.get("message") or ""})
+    if kind == "event_msg" and p.get("type") == "token_count":
+        last = ((p.get("info") or {}).get("last_token_usage") or {})
+        state["window"] = last.get("input_tokens") or state.get("window")  # Codex counts cached input inside it
+        return None
+    if kind != "response_item":
+        return None
+    item = p.get("type")
+    if item == "agent_message":  # a message from another agent, such as the task a worker was given: not you
+        words = p.get("content") if isinstance(p.get("content"), str) else "".join(
+            c.get("text") or "" for c in p.get("content") or [] if isinstance(c, dict))
+        return dict(stamp_, type="user", promptSource="sdk", message={"role": "user", "content": words})
+    reply = lambda content: dict(stamp_, type="assistant", message={
+        "id": p.get("id") or p.get("call_id"), "role": "assistant", "model": state.get("model"), "content": content})
+    if item == "message" and p.get("role") == "assistant":
+        return reply([{"type": "text", "text": "".join(c.get("text") or "" for c in p.get("content") or []
+                                                         if isinstance(c, dict))}])
+    if item in ("function_call", "custom_tool_call"):
+        args = p.get("arguments") if item == "function_call" else {"input": p.get("input")}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {"arguments": args}
+        return reply([{"type": "tool_use", "id": p.get("call_id"), "name": p.get("name") or item,
+                       "input": args if isinstance(args, dict) else {"arguments": args}}])
+    if item in ("function_call_output", "custom_tool_call_output"):
+        out = p.get("output")
+        return dict(stamp_, type="user", message={"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": p.get("call_id"),
+             "content": out if isinstance(out, str) else json.dumps(out)}]})
+    return None
+
+
+class Session:
+    def __init__(self, path):
+        self.path, self.id = path, os.path.basename(path)[:-len(".jsonl")]
+        self.turns, self.orphans, self.cwd, self.chars, self.window, self.model = [], 0, None, 0, 0, None
+        calls, seen, compacted, cur = {}, set(), False, None
+        codex = {}
+        for line_no, e in entries(path, codex):
+            if e.get("isSidechain"):
+                continue
+            self.cwd = self.cwd or e.get("cwd")
+            kind, t = e.get("type"), when(e)
+            if kind == "system" and e.get("subtype") == "compact_boundary":
+                compacted = True
+                continue
+            if kind not in ("user", "assistant"):
+                continue
+            message = e.get("message") if isinstance(e.get("message"), dict) else {}
+            content = message.get("content")
+            if kind == "user":
+                who = starter(e)
+                if who:
+                    cur = Turn(len(self.turns) + 1, who, text_of(content), line_no, t)
+                    cur.after_compact, compacted = compacted, False
+                    self.turns.append(cur)
+                    self.chars += len(cur.words)
+                    continue
+                if cur and t:
+                    cur.t1 = max(cur.t1 or t, t)
+                results = [x for x in content if isinstance(x, dict) and x.get("type") == "tool_result"] \
+                    if isinstance(content, list) else []
+                for x in results:
+                    body = text_of(x.get("content"))
+                    self.chars += len(body)
+                    c = calls.get(x.get("tool_use_id"))
+                    if c is None:
+                        self.orphans += 1
+                        continue
+                    c.result, c.result_line, c.error = body, line_no, bool(x.get("is_error"))
+                    if c.name == "Bash" and not c.error and COMMIT.search(str(c.args.get("command", ""))):
+                        c.turn.commits += 1
+                if not results and cur:
+                    words = text_of(content)
+                    if words.strip():
+                        cur.notes.append((line_no, words))
+                        self.chars += len(words)
+                continue
+            if cur is None:  # a session that starts with the agent, as a resumed one can
+                cur = Turn(1, "start", "", line_no, t)
+                self.turns.append(cur)
+            if t:
+                cur.t1 = max(cur.t1 or t, t)
+            usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+            if usage and message.get("model") != "<synthetic>":  # tokens the window held at the last reply
+                self.window = sum(usage.get(k) or 0 for k in
+                                  ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                self.model = message.get("model") or self.model
+            for x in content if isinstance(content, list) else []:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type") == "text" and (x.get("text") or "").strip():
+                    key = (message.get("id"), x["text"])
+                    if key not in seen:
+                        seen.add(key)
+                        cur.items.append(("text", x["text"]))
+                        self.chars += len(x["text"])
+                elif x.get("type") == "tool_use" and x.get("id") not in calls:
+                    args = x.get("input") if isinstance(x.get("input"), dict) else {}
+                    c = Call(x.get("id"), x.get("name") or "?", args, line_no, cur)
+                    calls[c.id] = c
+                    cur.items.append(("call", c))
+                    self.chars += len(json.dumps(args, ensure_ascii=False))
+                elif x.get("type") == "thinking":
+                    self.chars += len(x.get("thinking") or "")
+
+        if codex.get("id"):  # a Codex CLI log: its id, window and model come from its own fields
+            self.id, self.window = codex["id"], codex.get("window") or self.window
+            self.model = codex.get("model") or self.model
+    def episodes(self):
+        """Turns split into stretches of work: a new one after a pause, a compaction or a commit"""
+        eps, prev = [], None
+        for turn in self.turns:
+            if not eps or turn.after_compact or prev.commits or \
+                    (turn.t0 and prev.t1 and turn.t0 - prev.t1 > GAP):
+                eps.append([])
+            eps[-1].append(turn)
+            prev = turn
+        return eps
+
+    def last_active(self):
+        return (self.turns[-1].t1 if self.turns else None) or os.path.getmtime(self.path)
+
+    def find(self, node):
+        m = re.fullmatch(r"t(\d+)(?:\.(\d+))?", node)
+        if m and 0 < int(m.group(1)) <= len(self.turns):
+            turn = self.turns[int(m.group(1)) - 1]
+            if m.group(2) is None:
+                return turn
+            calls = turn.calls()
+            return calls[int(m.group(2)) - 1] if 0 < int(m.group(2)) <= len(calls) else None
+        m = re.fullmatch(r"e(\d+)", node)
+        eps = self.episodes()
+        return eps[int(m.group(1)) - 1] if m and 0 < int(m.group(1)) <= len(eps) else None
+
+
+def short(path, n=60):
+    p = str(path or "").replace(os.path.expanduser("~"), "~", 1)
+    return p if len(p) <= n else "…" + p[-(n - 1):]
+
+
+def one_line(s, n=90):
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def lines(s):
+    return s.count("\n") + (not s.endswith("\n")) if s else 0
+
+
+def stamp(t, fmt="%b %d %H:%M"):
+    return datetime.fromtimestamp(t).strftime(fmt) if t else "?"
+
+
+def ago(seconds):
+    minutes, hours = int(seconds // 60), int(seconds // 3600)
+    return "just now" if minutes < 2 else "%d minutes ago" % minutes if minutes < 90 else \
+        "%d hours ago" % hours if hours < 36 else "%d days ago" % int(seconds // 86400)
+
+
+def gist(c):
+    """One line for a tool call: what it did and what came back"""
+    a = c.args
+    if c.name == "Read":
+        what = short(a.get("file_path")) + (" from line %s" % a["offset"] if a.get("offset") else "")
+    elif c.name == "Edit":
+        what = "%s (-%d +%d lines)" % (short(a.get("file_path")), lines(a.get("old_string")), lines(a.get("new_string")))
+    elif c.name == "Write":
+        what = "%s (%d lines)" % (short(a.get("file_path")), lines(a.get("content")))
+    elif c.name == "Bash":
+        what = a.get("description") or a.get("command")
+    elif c.name in ("Grep", "Glob"):
+        what = repr(a.get("pattern")) + (" in " + short(a["path"]) if a.get("path") else "")
+    elif c.name in ("Agent", "Task"):
+        what = a.get("description")
+    else:
+        what = a.get("query") or a.get("url") or a.get("skill") or \
+            next((v for v in a.values() if isinstance(v, str)), "")
+    n = lines(c.result)
+    got = "no result" if c.result is None else "error: " + one_line(c.result, 50) if c.error \
+        else "ok" if c.name in ("Edit", "Write", "NotebookEdit") else "%d line%s" % (n, "" if n == 1 else "s")
+    return "%s %s: %s → %s" % (c.node, c.name, one_line(what), got)
+
+
+def heading_words(turn):
+    if turn.who == "command":
+        m = re.search(r"<command-name>(.*?)</command-name>", turn.words)
+        return m.group(1) if m else one_line(re.sub(r"<[^>]+>", " ", turn.words), 80)
+    if turn.who == "task":
+        m = re.search(r"<summary>(.*?)</summary>", turn.words, re.S)
+        return "task notification: " + one_line(m.group(1) if m else re.sub(r"<[^>]+>", " ", turn.words), 100)
+    return turn.words.strip()
+
+
+def task_of(turns):
+    """The turn that best says what a stretch of work was about: its first prompt of some length, else its first"""
+    yours = [t for t in turns if t.who == "you"] or turns
+    return next((t for t in yours if len(t.words.strip()) >= 25), yours[0])
+
+
+def render_turn(turn, notes=False):
+    out = ["### %s · %s · %s" % (turn.node, turn.who, stamp(turn.t0)), heading_words(turn)]
+    for kind, x in turn.items:
+        out.append(("agent: " + x.strip()) if kind == "text" else "  " + gist(x))
+    if turn.notes and not notes:
+        out.append("  (%d injected notes, %d characters: open %s to read them)"
+                   % (len(turn.notes), sum(len(t) for _, t in turn.notes), turn.node))
+    for line_no, words in turn.notes if notes else []:
+        out.append("note (line %d):\n%s" % (line_no, words.strip()))
+    return "\n".join(out)
+
+
+def episode_line(i, turns, title=None):
+    files, commits = [], sum(t.commits for t in turns)
+    for t in turns:
+        for c in t.calls():
+            name = os.path.basename(str(c.args.get("file_path") or ""))
+            if c.name in ("Edit", "Write") and name and name not in files:
+                files.append(name)
+    parts = ["e%d" % i, "%s to %s" % (stamp(turns[0].t0), stamp(turns[-1].t1, "%H:%M")),
+             "1 turn (%s)" % turns[0].node if len(turns) == 1 else
+             "%d turns (%s-%s)" % (len(turns), turns[0].node, turns[-1].node)]
+    if files:
+        parts.append("edited " + ", ".join(files[:5]) + (" and %d more" % (len(files) - 5) if len(files) > 5 else ""))
+    if commits:
+        parts.append("%d commit%s" % (commits, "" if commits == 1 else "s"))
+    if title:  # a name from `ctxtree titles`; the exact words follow it, so the map still quotes the session
+        parts.insert(1, title)
+    return " · ".join(parts) + ' · "%s"' % one_line(heading_words(task_of(turns)), 100 if not title else 70)
+
+
+def budget(level, s=None):
+    """Tokens for a level (None for max). auto: the current task word for word plus the map, kept within 8k-24k"""
+    if level == "auto":
+        if s is None or not s.turns:
+            return 8000
+        task = sum(len(render_turn(t)) + 1 for t in s.episodes()[-1])
+        return min(24000, max(8000, 2 * task // CHARS + 1000))
+    for name, tokens in FIXED:
+        if level == name:
+            return tokens
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([kK]?)", str(level or ""))
+    if not m:
+        raise ValueError("a level is auto, low, medium, high, xhigh or max, or a size such as 30k, not %r" % level)
+    return max(1000, int(float(m.group(1)) * (1000 if m.group(2) else 1)))
+
+
+def config_path():
+    home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(home, "ctxtree", "config")
+
+
+def level_in_force(flag=None):
+    """The level to use: --level, then CTXTREE_LEVEL, then the saved one, then auto"""
+    if flag:
+        return flag
+    if os.environ.get("CTXTREE_LEVEL"):
+        return os.environ["CTXTREE_LEVEL"]
+    try:
+        with open(config_path()) as f:
+            for line in f:
+                key, _, value = line.partition("=")
+                if key.strip() == "level" and value.strip():
+                    return value.strip()
+    except OSError:
+        pass
+    return "auto"
+
+
+def slider(level, s=None):
+    marks = " · ".join("[%s]" % n if n == level else n for n in NAMES) + ("" if level in NAMES else " · [%s]" % level)
+    out = [marks, "auto, the default, holds the current task word for word and a map of the rest (8k to 24k tokens). "
+                  "The others hold about: low 2k, medium 8k, high 24k, xhigh 64k, max every turn."]
+    if s is not None and level == "auto":
+        out.append("For the session here, auto comes to about %dk." % (budget("auto", s) // 1000))
+    return "\n".join(out)
+
+
+def levels_table(s, current):
+    """What each level's opening would hold for a session"""
+    eps = len(s.episodes())
+    rows = ["%-8s %8s  %-30s %s" % ("level", "opening", "turns word for word", "episodes on the map")]
+    for name in NAMES:
+        text, n, cut, mapped = prime(s, budget(name, s))
+        rows.append("%-8s %7.1fk  %-30s %d of %d" % (
+            "[%s]" % name if name == current else name, len(text) / (CHARS * 1000),
+            "%d of %d%s" % (n, len(s.turns), ", the oldest cut" if cut else ""), mapped, eps))
+    return "\n".join(rows)
+
+
+def tokens_for(flag, s=None):
+    """The level in force and its tokens; a bad level ends the run with the reason"""
+    level = level_in_force(flag)
+    try:
+        return level, budget(level, s)
+    except ValueError as e:
+        sys.exit(str(e))
+
+
+def squeeze(text, keep, node):
+    """A turn cut to about `keep` characters: two fifths from its start, the rest from its end, and where to open it"""
+    head = text[:keep * 2 // 5]
+    tail = text[len(text) - (keep - len(head)):]
+    return "%s\n(… %d characters left out here: open %s for all of it)\n%s" % (head, len(text) - keep, node, tail)
+
+
+def fold(s, tokens):
+    """The folded view in about `tokens` tokens: the map (its newest episodes, if it must be cut, in at most half the
+    room), then as many recent turns word for word as fit. None: every turn, tool calls still folded to a line.
+    Returns (text, turns shown word for word, whether the oldest of them was cut short, episodes on the map)."""
+    eps = s.episodes()
+    start = s.turns[0].t0 if s.turns else None
+    end = s.turns[-1].t1 if s.turns else None
+    out = ["# Session %s · %s · %s to %s · %d turns in %d episodes"
+           % (s.id[:8], short(s.cwd), stamp(start), stamp(end), len(s.turns), len(eps)),
+           "Folded, nothing lost. Open a node with `%s open %s <node>`: e3 is an episode, t12 a turn, t12.3 one tool "
+           "call with its full input and output." % (ME, s.id[:8])]
+    named = load_titles(s.id)
+    lines_ = [episode_line(i, ep, named.get(span(ep))) for i, ep in enumerate(eps, 1)]
+    if tokens is None:
+        body = ["", "## Map"] + lines_ + ["", "## Every turn"] + [render_turn(t) for t in s.turns]
+        return "\n".join(out + body), len(s.turns), False, len(lines_)
+    room = tokens * CHARS - len("\n".join(out)) - 80
+    mapped, used = [], 0
+    for line in reversed(lines_):
+        if mapped and used + len(line) + 1 > room / 2:
+            break
+        mapped.append(line)
+        used += len(line) + 1
+    older = len(lines_) - len(mapped)
+    if older:
+        note = "e1 to e%d: %d older episode%s; `show --level max` lists them all" % (older, older, "s"[:older > 1])
+        mapped.append(note)
+        used += len(note) + 1
+    room -= used
+    shown, cut = [], False
+    for turn in reversed(s.turns):
+        text = render_turn(turn)
+        if len(text) + 1 <= room:
+            shown.append(text)
+            room -= len(text) + 1
+            continue
+        # A turn too big for what's left goes in cut to fit, rather than leave the room unused: its start (the ask)
+        # and its end (where it got to). The latest turn always shows, however little room there is.
+        if room > 1500 or (not shown and room > 400):
+            shown.append(squeeze(text, room - 120, turn.node))
+            cut = True
+        break
+    body = ["", "## Map"] + mapped[::-1]
+    if shown:
+        title = "## Every turn" if len(shown) == len(s.turns) and not cut else \
+            "## The last %d turn%s, word for word" % (len(shown), "s"[:len(shown) > 1])
+        body += ["", title] + shown[::-1]
+    return "\n".join(out + body), len(shown), cut, len(lines_) - older
+
+
+def open_node(s, node):
+    x = s.find(node)
+    if x is None:
+        return None
+    if isinstance(x, list):
+        return "\n\n".join([episode_line(int(node[1:]), x)] + [render_turn(t) for t in x])
+    if isinstance(x, Turn):
+        return render_turn(x, notes=True)
+    where = "%s, line %d" % (short(s.path, 120), x.line) + \
+        (", result at line %d" % x.result_line if x.result_line else "")
+    return "\n".join(["### %s %s (%s)" % (x.node, x.name, where), "input:",
+                      json.dumps(x.args, indent=1, ensure_ascii=False),
+                      "output%s:" % (" (an error)" if x.error else ""),
+                      x.result if x.result is not None else "(no result recorded)"])
+
+
+def search(s, pattern, most=50):
+    rx = re.compile(pattern, re.I)
+    hits = []
+
+    def look(node, where, text):
+        m = rx.search(text or "")
+        if m:
+            hits.append("%s %s: %s" % (node, where, one_line(text[max(0, m.start() - 120):m.end() + 120], 300)))
+
+    for turn in s.turns:
+        look(turn.node, turn.who, turn.words)
+        for kind, x in turn.items:
+            if kind == "text":
+                look(turn.node, "agent", x)
+            else:
+                look(x.node, "input", json.dumps(x.args, ensure_ascii=False))
+                look(x.node, "output", x.result)
+        for _, words in turn.notes:
+            look(turn.node, "note", words)
+    return hits[:most] + (["… and %d more" % (len(hits) - most)] if len(hits) > most else [])
+
+
+def prime(s, tokens=8000):
+    """The opening message for a new session, in about `tokens` tokens (None: every turn). Returns what fold does."""
+    intro = ("You are picking up work from an earlier Claude Code session (%s, in %s). Its whole history is kept. What "
+             "follows is a folded view of it: a map of its episodes, then its last turns word for word. When something "
+             "from the past matters, open the node it came from rather than guess:\n  %s open %s <node>\n"
+             "and search the whole history with:\n  %s search %s '<words or regex>'\n"
+             "Files may have changed since, so read them fresh rather than trusting an old copy.\n\n"
+             % (s.id[:8], short(s.cwd), ME, s.id[:8], ME, s.id[:8]))
+    text, *rest = fold(s, None if tokens is None else max(500, tokens - len(intro) // CHARS))
+    return (intro + text, *rest)
+
+
+def live():
+    """The sessions running on this machine now, from runwatch (an optional session watcher): session id -> its row.
+    Empty without it."""
+    exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
+    try:
+        out = subprocess.run([exe, "ps", "--json", "--here"], capture_output=True, text=True, timeout=8).stdout
+        rows = json.loads(out)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    rows = rows.get("sessions", []) if isinstance(rows, dict) else rows
+    return {r["session"]: r for r in rows if isinstance(r, dict) and r.get("session")}
+
+
+def where_it_runs(row):
+    reach = row.get("reach") if isinstance(row.get("reach"), dict) else {}
+    if reach.get("kind") == "tmux":
+        return "in tmux session %s" % str(reach.get("target") or "?").split(":")[0]
+    if reach.get("kind") == "window":
+        return "in a terminal of its own"
+    return "in the background"
+
+
+def usd(amount):
+    return ", about $%.2f at list price" % amount if amount is not None else ""
+
+
+def ways_back(s, level, now=None, opening=None):
+    """The two ways back to a session, and which is cheaper now: straight back (a re-read while the cache is warm, a
+    re-cache of the whole window once it has cooled) or a fresh start from the folded view."""
+    now = now or time.time()
+    if opening is None:
+        opening = len(prime(s, budget(level, s))[0]) // CHARS
+    left = TTL - (now - s.last_active())
+    write, read = WRITE.get(s.model or ""), READ.get(s.model or "")
+    rate = read if left > 0 else write
+    fresh = start_tokens(os.path.dirname(s.path)) + opening
+    back_usd = s.window * rate / 1e6 if rate else None
+    fresh_usd = fresh * write / 1e6 if write else None
+    back_first = back_usd < fresh_usd if back_usd is not None and fresh_usd is not None else left > 0
+    return {"warm_minutes": int(left // 60 + 1) if left > 0 else 0, "back_usd": back_usd, "fresh": fresh,
+            "fresh_usd": fresh_usd, "back_first": back_first}
+
+
+def card(s, level, running=None, named=False):
+    """Where you left off, in plain words, and what each way back costs. `running` is live()'s answer; `named` when the
+    session was asked for by id, so its commands name it too."""
+    now, last = time.time(), s.last_active()
+    eps = s.episodes()
+    # the latest stretch of work you spoke in: an agent left running can end on stretches of background notices
+    mine = next((ep for ep in reversed(eps) if any(t.who == "you" for t in ep)), eps[-1] if eps else None)
+    task = task_of(mine) if mine else None
+    me = (lambda verb: "%s %s %s" % (YOU, verb, s.id[:8])) if named else (lambda verb: "%s %s" % (YOU, verb))
+    latest = next((t for t in reversed(s.turns) if t.who == "you"), None)
+    opening = len(prime(s, budget(level, s))[0]) // CHARS
+    out = ["%s: your last session here (%s) was active %s, %s." % (
+        os.path.basename(s.cwd or "?"), s.id[:8], stamp(last), ago(now - last))]
+    if task:
+        out.append('The task: "%s"' % one_line(heading_words(task), 150))
+    if latest and latest is not task:
+        out.append('Last you said: "%s"' % one_line(heading_words(latest), 150))
+    row = (running or {}).get(s.id)
+    if row:
+        state = {"working": "working on it right now", "needs-input": "waiting for you",
+                 "done": "done and waiting for your next message"}.get(row.get("state"), row.get("state") or "open")
+        out.append("It's still open %s, %s." % (where_it_runs(row), state))
+    w = ways_back(s, level, now, opening)
+    if not s.window:
+        out += ["", "  %s   start a new session from the folded view" % me("resume")]
+    elif w["back_first"]:
+        out += ["", "Cheaper now: go straight back while its cache is warm, about %d more minutes%s."
+                % (w["warm_minutes"], ": about $%.2f to re-read %dk tokens" % (w["back_usd"], s.window // 1000)
+                   if w["back_usd"] is not None else ""),
+                "  " + ("switch to it %s" % where_it_runs(row) if row else "claude --resume %s" % s.id),
+                "Starting fresh from the folded view instead: about %dk tokens%s." % (w["fresh"] // 1000, usd(w["fresh_usd"]))]
+    else:
+        out += ["", "Cheaper now: start fresh from the folded view: about %dk tokens%s, with every word still reachable."
+                % (w["fresh"] // 1000, usd(w["fresh_usd"])),
+                "  " + me("resume"),
+                "Going back instead %s: %dk tokens%s." % (
+                    "re-caches its whole window" if w["warm_minutes"] <= 0 else "re-reads its window",
+                    s.window // 1000, usd(w["back_usd"]))]
+    out += ["", "  %s   read the folded view yourself" % me("show"),
+            "  %s level   see or change how much it holds (now %s)" % (YOU, level)]
+    return "\n".join(out)
+
+
+def tail(path, size=262144):
+    """The end of a session's log, read fast: when it last worked, its window and model, its folder and the last thing
+    a person said. Enough to tell warm from cooled without reading the whole file."""
+    info = {"last": None, "window": 0, "model": None, "cwd": None, "said": ""}
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        end = f.tell()
+        f.seek(max(0, end - size))
+        chunk = f.read().decode("utf-8", "replace").splitlines()
+    for line in reversed(chunk[1:] if end > size else chunk):  # the first line of a cut chunk is half a line
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        info["cwd"] = info["cwd"] or e.get("cwd")
+        message = e.get("message") if isinstance(e.get("message"), dict) else {}
+        if e.get("type") in ("user", "assistant") and info["last"] is None:
+            info["last"] = when(e)
+        usage = message.get("usage")
+        if e.get("type") == "assistant" and not info["model"] and isinstance(usage, dict) and \
+                message.get("model") not in (None, "<synthetic>"):
+            info["window"] = sum(usage.get(k) or 0 for k in
+                                 ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            info["model"] = message["model"]
+        if e.get("type") == "user" and not info["said"] and starter(e) == "you":
+            info["said"] = text_of(message.get("content"))
+        if info["last"] and info["model"] and info["said"] and info["cwd"]:
+            break
+    info["last"] = info["last"] or os.path.getmtime(path)
+    return info
+
+
+def span(turns):
+    return "%s-%s" % (turns[0].node, turns[-1].node)
+
+
+def titles_file():
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ctxtree", "titles.json")
+
+
+def load_titles(sid):
+    try:
+        with open(titles_file()) as f:
+            return json.load(f).get(sid, {})
+    except (OSError, ValueError):
+        return {}
+
+
+def make_titles(s, run=None):
+    """Names for a session's stretches of work, a few words each, from Claude (Haiku) through your own claude command:
+    one call for every stretch not yet named. Opt-in: it sends each stretch's opening words and a few tool calls,
+    masked. Returns (the titles, how many were new, the call's usage)."""
+    have = load_titles(s.id)
+    todo = [(i, ep) for i, ep in enumerate(s.episodes(), 1) if span(ep) not in have]
+    if not todo:
+        return have, 0, {}
+    blocks = []
+    for i, ep in todo:
+        said = [one_line(heading_words(t), 200) for t in ep if t.who == "you"][:5]
+        calls = [gist(c) for t in ep for c in t.calls()][:8]
+        blocks.append("## e%d\n%s" % (i, masked("\n".join(said + calls))[:1500]))
+    ask = ("Each block below is a stretch of work from a coding session. Give each a title of 3 to 6 plain words that "
+           "says what was done. Reply with JSON only: an object from the block's name (e1, e2, ...) to its title.\n\n"
+           + "\n\n".join(blocks))
+    run = run or (lambda text: subprocess.run(
+        # no tools and no MCP servers: with tools off, Claude Code sends every MCP tool's full description instead of
+        # loading them on demand (measured here: 247k tokens for a two-word prompt, 4.5k without them)
+        ["claude", "-p", "--model", "claude-haiku-5-5", "--no-session-persistence", "--tools", "", "--strict-mcp-config",
+         "--mcp-config", '{"mcpServers":{}}', "--output-format", "json"], input=text, capture_output=True, text=True, timeout=300, cwd=os.path.expanduser("~")).stdout)
+    reply = json.loads(run(ask))
+    text = reply.get("result") or ""
+    got = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    new = {span(ep): one_line(str(got["e%d" % i]), 60) for i, ep in todo if got.get("e%d" % i)}
+    try:
+        with open(titles_file()) as f:
+            everything = json.load(f)
+    except (OSError, ValueError):
+        everything = {}
+    everything.setdefault(s.id, {}).update(new)
+    os.makedirs(os.path.dirname(titles_file()), exist_ok=True)
+    with open(titles_file(), "w") as f:
+        json.dump(everything, f)
+    return everything[s.id], len(new), reply.get("usage") or {}
+
+
+def cache_file():
+    home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(home, "ctxtree", "openings-v2.json")
+
+
+def start_tokens(folder):
+    """Tokens a new session in this folder holds at its first reply (Claude Code's system prompt and tools, plus what
+    start-up hooks add there), the middle of its recent sessions; START when there are fewer than 3 to go by. A first
+    reply over 150k is a resumed session, not a fresh start, and is left out."""
+    sizes = []
+    for path in sorted(glob.glob(os.path.join(folder, "*.jsonl")), key=os.path.getmtime, reverse=True)[:12]:
+        try:
+            with open(path, errors="replace") as f:
+                for line in f:
+                    if '"usage"' not in line:
+                        continue
+                    e = json.loads(line)
+                    m = e.get("message") if isinstance(e.get("message"), dict) else {}
+                    u = m.get("usage")
+                    if e.get("type") == "assistant" and not e.get("isSidechain") and isinstance(u, dict) and \
+                            m.get("model") != "<synthetic>":
+                        size = sum(u.get(k) or 0 for k in
+                                   ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                        if 0 < size < 150000:
+                            sizes.append(size)
+                        break
+        except (OSError, ValueError):
+            continue
+    sizes.sort()
+    return sizes[len(sizes) // 2] if len(sizes) >= 3 else START
+
+
+def opening_tokens(path, level):
+    """Tokens a fresh start from this session holds (Claude Code's own start plus the opening). Remembered per file
+    size and level, so a session that has stopped changing is read in full once. The file keeps only numbers."""
+    key, st = os.path.realpath(path), os.stat(path)
+    try:
+        with open(cache_file()) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    if known.get(key, [])[:3] == [st.st_size, int(st.st_mtime), level]:
+        return known[key][3]
+    s = Session(path)
+    tokens = start_tokens(os.path.dirname(path)) + len(prime(s, budget(level, s))[0]) // CHARS
+    known = {k: v for k, v in known.items() if os.path.exists(k)}
+    known[key] = [st.st_size, int(st.st_mtime), level, tokens]
+    os.makedirs(os.path.dirname(cache_file()), mode=0o700, exist_ok=True)
+    with open(cache_file() + ".new", "w") as f:
+        json.dump(known, f)
+    os.replace(cache_file() + ".new", cache_file())
+    return tokens
+
+
+def status_of(path, level, now=None):
+    """Warm or cooled, and what each way back costs at list price, from the end of the log (and, for a cooled
+    session, the size of its fresh start)"""
+    now, i = now or time.time(), tail(path)
+    read, write = READ.get(i["model"] or ""), WRITE.get(i["model"] or "")
+    money = lambda tokens, price: round(tokens * price / 1e6, 2) if price else None  # noqa: E731
+    out = {"session": os.path.basename(path)[:-len(".jsonl")], "cwd": i["cwd"], "last": int(i["last"]), "ttl": TTL,
+           "window": i["window"], "model": i["model"], "said": one_line(i["said"], 200),
+           "warm_usd": money(i["window"], read), "cold_usd": money(i["window"], write),
+           "fresh_tokens": None, "fresh_usd": None}
+    if i["last"] + TTL <= now and i["window"] >= 20000:
+        try:
+            out["fresh_tokens"] = opening_tokens(path, level)
+            out["fresh_usd"] = money(out["fresh_tokens"], write)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def hook(event, now=None):
+    """What the plugin's SessionStart hook says, if anything. Resuming a big session whose cache has cooled: a word to
+    you about the cheaper way back. Starting a new session where the last one has cooled: a note for Claude that the
+    earlier work is kept and how to search it. After a compaction: that every compacted turn still opens. After /clear
+    on a big session: its folded map, for Claude to read if the work carries on. Otherwise nothing."""
+    now = now or time.time()
+    if event.get("source") == "resume":
+        tokens, path = event.get("context_tokens") or 0, event.get("transcript_path") or ""
+        if event.get("prompt_cache_likely_expired") and tokens >= 100000 and os.path.exists(path):
+            fresh, usd = opening_tokens(path, level_in_force()), event.get("estimated_cache_write_usd")
+            return {"systemMessage": "Picking this session up re-caches %dk tokens%s. To start fresh from its folded "
+                                     "history instead (about %dk tokens, every word still reachable), quit and run: "
+                                     "%s resume %s" % (tokens // 1000, ", about $%.2f" % usd if usd else "",
+                                                       fresh // 1000, YOU, os.path.basename(path)[:8])}
+        return None
+    if event.get("source") == "compact":
+        sid = (event.get("session_id") or os.path.basename(event.get("transcript_path") or "")[:-len(".jsonl")])[:8]
+        if not sid:
+            return None
+        note = ("This session was just compacted, but nothing before it is lost: every turn and tool call is kept word "
+                "for word. When a detail matters (a decision and its reason, an error, a number), find it with "
+                "`%s search %s '<regex>'` and open the node a hit names with `%s open %s <node>` rather than trusting "
+                "the summary; `%s show %s` maps the session." % (ME, sid, ME, sid, ME, sid))
+        return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
+    if event.get("source") == "clear":
+        return after_clear(event, now)
+    if event.get("source") != "startup":
+        return None
+    folder = os.path.join(ROOT, folder_key(os.path.abspath(event.get("cwd") or os.getcwd())))
+    others = sorted((p for p in glob.glob(os.path.join(folder, "*.jsonl")) if os.path.getsize(p) > 2000 and
+                     os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")), key=os.path.getmtime)
+    if not others:
+        return None
+    i = tail(others[-1])
+    age = now - i["last"]
+    if age <= TTL or age > 14 * 86400 or i["window"] < 100000:
+        return None
+    note = ("Earlier work in this folder is kept in full and can be searched. The last session here (%s, %s) ended "
+            "on: \"%s\". When the user refers to earlier work, find it with `%s search --here '<regex>'`, then open "
+            "the node a hit names with `%s open <session> <node>`; `%s show <session>` maps a session."
+            % (os.path.basename(others[-1])[:8], ago(age), one_line(i["said"], 160), ME, ME, ME))
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
+
+
+def after_clear(event, now):
+    """After /clear: if the session just cleared here was big, its folded map, ready for the fresh session to read if
+    the next message carries on that work. Nothing is read unless it's needed."""
+    found = [p for p in here(event.get("cwd")) if os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")]
+    if not found:
+        return None
+    i = tail(found[0])
+    if now - i["last"] > 600 or i["window"] < 100000:  # cleared just now, and big enough to be worth carrying over
+        return None
+    s = Session(found[0])
+    path = write_opening(s, budget(level_in_force(), s))
+    task = task_of(next((ep for ep in reversed(s.episodes()) if any(t.who == "you" for t in ep)), s.turns))
+    note = ("The user just ran /clear on session %s here (%dk tokens; its task: \"%s\"). If their next message carries "
+            "on that work, read %s first: a folded, lossless map of it, with how to open any part word for word. If they "
+            "are starting something new, ignore it." % (s.id[:8], i["window"] // 1000, one_line(heading_words(task), 120),
+                                                        path))
+    return {"systemMessage": "ctxtree: the folded map of the session you cleared is ready, if you carry on with it.",
+            "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
+
+
+SECRETS = re.compile("|".join([
+    r"sk-ant-[A-Za-z0-9_\-]{20,}", r"\bsk-(?:proj-)?[A-Za-z0-9]{20,}", r"\bgh[pousr]_[A-Za-z0-9]{30,}",
+    r"\bgithub_pat_[A-Za-z0-9_]{40,}", r"\bAKIA[0-9A-Z]{16}\b", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}",
+    r"\b[rs]k_live_[A-Za-z0-9]{20,}", r"\bAIza[0-9A-Za-z_\-]{35}\b", r"\bnpm_[A-Za-z0-9]{36}\b",
+    r"\bpypi-[A-Za-z0-9_\-]{50,}", r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+    r"(?i:(?<=password=)|(?<=secret=)|(?<=token=))[^\s'\"&]{8,}"]))
+
+
+def masked(text):
+    """A view with anything shaped like a key, token or private key masked. open still gives the exact text."""
+    return SECRETS.sub("[masked: open its node for the exact text]", text)
+
+
+def write_opening(s, tokens):
+    """The opening message, in a file only you can read (it can be bigger than a command line holds)"""
+    path = os.path.join(state_dir(), "opening-%s.md" % s.id[:8])
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(masked(prime(s, tokens)[0]))
+    os.chmod(path, 0o600)
+    return path
+
+
+def state_dir():
+    d = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "ctxtree")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def resume(s, tokens, dry=False, upto=None, level=None):
+    """Start Claude Code in the session's folder, told to read the folded view first. The view goes in a private file
+    (it can be bigger than a command line holds)."""
+    path = write_opening(s, tokens)
+    ask = ("Read %s first, all of it: it is a folded view of an earlier session in this folder (%s), whose work you are "
+           "picking up%s. Then say in two lines where it left off, and wait for my next message."
+           % (path, s.id[:8], " from before turn %s" % upto if upto else ""))
+    folder = s.cwd if s.cwd and os.path.isdir(s.cwd) else os.getcwd()
+    if dry:
+        print("cd %s && claude %s" % (shlex.quote(folder), shlex.quote(ask)))
+        return 0
+    if not shutil.which("claude"):
+        sys.exit("claude isn't on your PATH. The opening is in %s" % path)
+    w = ways_back(s, level or "auto", opening=len(open(path).read()) // CHARS)
+    if s.window and w["fresh_usd"] is not None and w["back_usd"] is not None:
+        print("Starting fresh: about %dk tokens, $%.2f at list price, against $%.2f to go back%s." % (
+            w["fresh"] // 1000, w["fresh_usd"], w["back_usd"],
+            " (it's still warm, so going back was the cheaper way)" if w["back_first"] else ""))
+    os.chdir(folder)
+    os.execvp("claude", ["claude", ask])
+
+
+def check(s):
+    """Every tool call and every tool result in the file opens, and opens to exactly the text the file holds"""
+    uses, results = set(), {}
+    codex = {}
+    for line_no, e in entries(s.path, codex):
+        if e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
+            continue
+        content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
+        for x in content if isinstance(content, list) else []:
+            if isinstance(x, dict) and x.get("type") == "tool_use":
+                uses.add(x.get("id"))
+            elif isinstance(x, dict) and x.get("type") == "tool_result":
+                results[x.get("tool_use_id")] = (line_no, text_of(x.get("content")))
+    calls = {c.id: c for t in s.turns for c in t.calls()}
+    missing = uses - set(calls)
+    unopened = [k for k in results if k not in calls]
+    wrong = [k for k, (line_no, body) in results.items() if k in calls and
+             (calls[k].result != body or calls[k].result_line != line_no)]
+    return {"calls": len(uses), "results": len(results), "missing_calls": len(missing),
+            "unopened_results": len(unopened), "wrong_results": len(wrong)}
+
+
+def folder_key(path):
+    """The name Claude Code gives a folder's sessions directory: every character but letters and digits becomes -"""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def here(cwd=None):
+    """This folder's sessions, newest first, leaving out empty ones and the Claude Code session this runs inside"""
+    d = os.path.join(ROOT, folder_key(os.path.abspath(cwd or os.getcwd())))
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return [p for p in sorted(glob.glob(os.path.join(d, "*.jsonl")), key=os.path.getmtime, reverse=True)
+            if os.path.getsize(p) > 2000 and os.path.basename(p)[:-len(".jsonl")] != me]
+
+
+def newest_here(cwd=None):
+    found = here(cwd)
+    if not found:
+        sys.exit("No Claude Code sessions for this folder. Run it in a project folder, or name a session.")
+    return found[0]
+
+
+def find_session(arg):
+    """A session's log by id, id prefix (6 or more characters) or path; None when not exactly one matches"""
+    if arg.endswith(".jsonl") and os.path.exists(arg):
+        return arg
+    found = glob.glob(os.path.join(ROOT, "*", glob.escape(arg) + "*.jsonl")) if len(arg) >= 6 else []
+    if not found and len(arg) >= 6:  # a Codex CLI session, by the id at the end of its file's name
+        found = glob.glob(os.path.join(CODEX, "**", "*" + glob.escape(arg) + "*.jsonl"), recursive=True)
+    return found[0] if len(found) == 1 else None
+
+
+def locate(arg):
+    if not arg:
+        return newest_here()
+    path = find_session(arg)
+    if not path:
+        sys.exit("No single session matches %r; give 6 or more characters of its id, or its path" % arg)
+    return path
+
+
+def recent_paths(days, project=None):
+    since = time.time() - days * 86400
+    return sorted((p for p in glob.glob(os.path.join(ROOT, "*", "*.jsonl"))
+                   if os.path.getmtime(p) >= since and (not project or project in os.path.dirname(p))),
+                  key=os.path.getmtime)
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    head, rest = __doc__.split("\n\n", 1)
+    ap = argparse.ArgumentParser(prog="ctxtree", description=head, epilog=rest,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, usage="ctxtree [COMMAND] [SESSION]")
+    ap.add_argument("--version", action="version", version="ctxtree " + __version__)
+    sub = ap.add_subparsers(dest="verb", metavar="COMMAND")
+    upto = argparse.ArgumentParser(add_help=False)
+    upto.add_argument("--upto", help="see the session only as it stood before this turn, such as t29")
+    lv = argparse.ArgumentParser(add_help=False)
+    lv.add_argument("--level", help="auto, low, medium, high, xhigh, max, or a size such as 30k (tokens)")
+    for verb, parents in (("card", [upto, lv]), ("show", [upto, lv]), ("prime", [upto, lv]), ("levels", [upto])):
+        p = sub.add_parser(verb, parents=parents)
+        p.add_argument("session", nargs="?")
+        if verb == "show":
+            p.add_argument("--opening", action="store_true", help="the exact opening message a new session gets")
+    p = sub.add_parser("resume", parents=[lv, upto])
+    p.add_argument("session", nargs="?")
+    p.add_argument("--dry-run", action="store_true", help="write the opening and print the command, but don't start")
+    sub.add_parser("open", parents=[upto]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    p = sub.add_parser("search", parents=[upto])
+    p.add_argument("args", nargs="+", metavar="[SESSION] PATTERN")
+    p.add_argument("--here", action="store_true", help="every session in this folder from the last 30 days")
+    sub.add_parser("level").add_argument("name", nargs="?")
+    p = sub.add_parser("status", parents=[lv])
+    p.add_argument("session", nargs="*")
+    p.add_argument("--json", action="store_true")
+    sub.add_parser("hook")
+    p = sub.add_parser("sessions")
+    p.add_argument("--days", type=float, default=7)
+    p.add_argument("--project")
+    p.add_argument("--min", type=float, default=1.0, help="leave out sessions under this many million characters")
+    sub.add_parser("titles").add_argument("session", nargs="?")
+    sub.add_parser("statusline")
+    sub.add_parser("mcp")
+    p = sub.add_parser("report")
+    p.add_argument("--days", type=float, default=7)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("check")
+    p.add_argument("session", nargs="*")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--days", type=float, default=7)
+    if argv and not argv[0].startswith("-") and argv[0] not in sub.choices:
+        argv = ["card"] + list(argv)  # ctxtree <session>: that session's card
+    a = ap.parse_args(argv)
+
+    if a.verb == "hook":
+        try:
+            out = hook(json.loads(sys.stdin.read() or "{}"))
+        except Exception:  # noqa: BLE001 - a hook must never get in the way of a session starting
+            out = None
+        if out:
+            print(json.dumps(out))
+        return 0
+    if a.verb == "status":
+        level = level_in_force(a.level)
+        paths = [p for p in map(find_session, a.session) if p] if a.session else here()[:1]
+        rows = [status_of(p, level) for p in paths]
+        if not rows and not a.json:
+            print("No other Claude Code session in this folder to say anything about.")
+        if a.json:
+            print(json.dumps(rows))
+        for r in rows if not a.json else []:
+            left = r["last"] + r["ttl"] - time.time()
+            print("%s  %-16s  %s  window %dk%s" % (
+                r["session"][:8], os.path.basename(r["cwd"] or "?")[:16],
+                "warm %dm" % (left // 60 + 1) if left > 0 else "cooled %s" % ago(-left),
+                r["window"] // 1000, "  back $%.2f, fresh $%.2f" % (r["cold_usd"], r["fresh_usd"])
+                if left <= 0 and r["cold_usd"] is not None and r["fresh_usd"] is not None else ""))
+        return 0
+    if a.verb == "search" and a.here:
+        print(search_here(os.getcwd(), a.args[-1]))
+        return 0
+    if a.verb == "mcp":
+        mcp(sys.stdin, sys.stdout)
+        return 0
+    if a.verb == "sessions":
+        level = level_in_force()
+        print("Opening at level %s. words: every turn folded, as a share of the whole history." % level)
+        print("%-8s  %-16s  %-12s  %5s  %8s  %7s  %7s  %7s" %
+              ("session", "folder", "last", "turns", "history", "words", "window", "opening"))
+        shown = 0
+        for path in recent_paths(a.days, a.project):
+            s = Session(path)
+            if s.chars < a.min * 1e6 or not s.turns:
+                continue
+            print("%-8s  %-16s  %-12s  %5d  %7.1fM  %6.1f%%  %6dk  %6.1fk" % (
+                s.id[:8], os.path.basename(s.cwd or "?")[:16], stamp(os.path.getmtime(path)), len(s.turns),
+                s.chars / 1e6, 100 * len(fold(s, None)[0]) / s.chars, s.window / 1e3,
+                len(prime(s, tokens_for(level, s)[1])[0]) / (CHARS * 1000)))
+            shown += 1
+        if not shown:
+            print("(none yet: no session in the last %d days has a history over %gM characters)" % (a.days, a.min))
+        return 0
+    if a.verb == "level":
+        if a.name:
+            try:
+                budget(a.name)
+            except ValueError as e:
+                sys.exit(str(e))
+            os.makedirs(os.path.dirname(config_path()), exist_ok=True)
+            with open(config_path(), "w") as f:
+                f.write("# ctxtree: how much the opening message holds. auto, low, medium, high, xhigh, max or a "
+                        "size such as 30k.\nlevel = %s\n" % a.name)
+            print(slider(a.name))
+            print("Saved in %s. --level or CTXTREE_LEVEL still win for one run." % short(config_path(), 120))
+        else:
+            level = level_in_force()
+            source = "CTXTREE_LEVEL" if os.environ.get("CTXTREE_LEVEL") else \
+                short(config_path(), 120) if os.path.exists(config_path()) else "the default"
+            found = here()
+            s = Session(found[0]) if found else None
+            print(slider(level, s))
+            if s is not None:
+                print("\nWhat each would hold for the session here (%s):\n%s" % (s.id[:8], levels_table(s, level)))
+            print("\nFrom %s. Change it with: %s level <%s|30k>" % (source, YOU, "|".join(NAMES)))
+        return 0
+    if a.verb == "statusline":
+        try:
+            print(statusline(json.loads(sys.stdin.read() or "{}")))
+        except Exception:  # noqa: BLE001 - a status line must never show an error
+            print("")
+        return 0
+    if a.verb == "report":
+        r = report(a.days)
+        print(json.dumps(r) if a.json else say_report(r))
+        return 0
+    if a.verb == "check":
+        paths = recent_paths(a.days) if a.all else [locate(x) for x in a.session] or [newest_here()]
+        bad = 0
+        for path in paths:
+            s = Session(path)
+            r = check(s)
+            lost = r["missing_calls"] + r["unopened_results"] + r["wrong_results"]
+            bad += lost > 0
+            if lost or not a.all:
+                print("%s  %d calls, %d results: %d calls missing, %d results that don't open, %d that open wrong"
+                      % (s.id[:8], r["calls"], r["results"], r["missing_calls"],
+                         r["unopened_results"], r["wrong_results"]))
+        print("%d of %d sessions lossless" % (len(paths) - bad, len(paths)))
+        return 1 if bad else 0
+
+    rest = None
+    if a.verb in ("open", "search"):
+        if len(a.args) > 2:
+            sys.exit("give at most a session and a %s" % ("node" if a.verb == "open" else "pattern"))
+        session, rest = (a.args[0], a.args[1]) if len(a.args) == 2 else (None, a.args[0])
+    else:
+        session = getattr(a, "session", None)
+    if a.verb in (None, "card") and session is None and not here():
+        # The card has nothing to say yet; that isn't an error (and /ctxtree:where would fail on one)
+        print("No Claude Code sessions for this folder yet. Run it in a folder where you've used Claude Code.")
+        return 0
+    s = Session(locate(session))
+    if getattr(a, "upto", None):
+        m = re.fullmatch(r"t(\d+)", a.upto)
+        if not m:
+            sys.exit("--upto takes a turn, such as t29")
+        s.turns = s.turns[:int(m.group(1)) - 1]
+    if a.verb in (None, "card"):
+        print(card(s, level_in_force(getattr(a, "level", None)), live(), named=session is not None))
+    elif a.verb == "resume":
+        return resume(s, tokens_for(a.level, s)[1], a.dry_run, a.upto, level_in_force(a.level))
+    elif a.verb == "show" and not a.opening:
+        print(masked(fold(s, tokens_for(a.level, s)[1])[0]))
+    elif a.verb in ("show", "prime"):
+        print(masked(prime(s, tokens_for(a.level, s)[1])[0]))
+    elif a.verb == "levels":
+        print(levels_table(s, level_in_force()))
+        if not a.upto:
+            print("Its window held %dk tokens at the last reply: what coming back after a lapse re-caches."
+                  % (s.window // 1000))
+    elif a.verb == "search":
+        print(masked("\n".join(search(s, rest))) or "nothing matches")
+    elif a.verb == "titles":
+        if not shutil.which("claude"):
+            sys.exit("titles asks Claude through your claude command, and it isn't on your PATH")
+        titles, new, usage = make_titles(s)
+        print("Named %d stretch%s of work (%d named in all)%s." % (
+            new, "" if new == 1 else "es", len(titles), ", with %dk tokens in and %d out on Haiku" % (
+                (usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
+                 + usage.get("cache_read_input_tokens", 0)) // 1000, usage.get("output_tokens", 0)) if usage else ""))
+        for i, ep in enumerate(s.episodes(), 1):
+            print(episode_line(i, ep, titles.get(span(ep))))
+    else:
+        out = open_node(s, rest)
+        if out is None:
+            sys.exit("no node %r: try e1 (an episode), t1 (a turn) or t1.1 (a tool call)" % rest)
+        print(out)
+    return 0
+
+
+def statusline(info, now=None):
+    """One line for Claude Code's status line, from the JSON it passes: how long the cache stays warm, and near the end
+    what each way back will cost. Reads nothing while there's time left, since a status line runs often."""
+    now = now or time.time()
+    cache = info.get("prompt_cache") if isinstance(info.get("prompt_cache"), dict) else {}
+    expires, tokens = cache.get("expires_at"), cache.get("recache_tokens_if_cold")
+    if not expires or not tokens:
+        return ""
+    left = expires - now
+    if left > 600:
+        return "cache warm %dm" % (left // 60)
+    model = info.get("model")
+    model = model.get("id") if isinstance(model, dict) else model
+    write, path = WRITE.get(model), info.get("transcript_path") or ""
+    back = "$%.2f" % (tokens * write / 1e6) if write else "%dk tokens" % (tokens // 1000)
+    fresh = ""
+    if write and os.path.exists(path):
+        f = start_tokens(os.path.dirname(path)) + opening_tokens(path, level_in_force())
+        fresh = ", /clear starts fresh for $%.2f" % (f * write / 1e6)
+    if left > 0:
+        return "cache cools in %dm: then %s to come back%s" % (left // 60 + 1, back, fresh)
+    return "cache cooled: the next message re-caches %s%s" % (back, fresh)
+
+
+def search_here(cwd, pattern, days=30):
+    """Every session in a folder from the last `days`, newest first, searched; each hit names its session and node"""
+    folder = os.path.join(ROOT, folder_key(os.path.abspath(cwd)))
+    paths = [p for p in sorted(glob.glob(os.path.join(folder, "*.jsonl")), key=os.path.getmtime, reverse=True)
+             if os.path.getsize(p) > 2000 and os.path.getmtime(p) > time.time() - days * 86400][:15]
+    hits = []
+    for path in paths:
+        hits += ["%s %s" % (os.path.basename(path)[:8], h) for h in search(Session(path), pattern, most=20)
+                 if not h.startswith("…")]
+    return masked("\n".join(hits[:60]) + ("\n… and %d more" % (len(hits) - 60) if len(hits) > 60 else "")
+                  if hits else "nothing matches")
+
+
+MCP_TOOLS = [
+    {"name": "search", "description": "Search a folder's Claude Code sessions from the last 30 days, word for word, "
+     "including turns that were compacted away. Each hit starts with its session's id and node; open a node with the "
+     "open tool.", "inputSchema": {"type": "object", "required": ["pattern"], "properties": {
+         "pattern": {"type": "string", "description": "a word or regular expression"},
+         "folder": {"type": "string", "description": "the project folder; the server's own folder if left out"}}}},
+    {"name": "open", "description": "One part of a session, word for word: e3 an episode, t12 a turn, t12.3 one tool "
+     "call with its full input and output.", "inputSchema": {"type": "object", "required": ["session", "node"],
+                                                             "properties": {
+         "session": {"type": "string", "description": "a session id, or its first 6 or more characters"},
+         "node": {"type": "string", "description": "e3, t12 or t12.3"}}}},
+    {"name": "show", "description": "A session folded: a map of its work, then its last turns word for word. The newest "
+     "session in the folder if no session is given.", "inputSchema": {"type": "object", "properties": {
+         "session": {"type": "string"}, "folder": {"type": "string"},
+         "opening": {"type": "boolean", "description": "the exact opening message a new session would get"}}}},
+    {"name": "report", "description": "How often sessions were picked up after their cache had cooled lately, and what "
+     "that cost at list price.", "inputSchema": {"type": "object", "properties": {"days": {"type": "number"}}}},
+]
+
+
+def session_id(value):
+    """A session as an MCP client names it: an id or its start, never a path, so a client can't point it at other files"""
+    value = str(value or "")
+    if not re.fullmatch(r"[0-9A-Za-z-]{6,64}", value):
+        raise ValueError("give a session id, or its first 6 or more characters")
+    return value
+
+
+def mcp_call(name, args):
+    if name == "search":
+        return search_here(args.get("folder") or os.getcwd(), args["pattern"])
+    if name == "open":
+        out = open_node(Session(locate(session_id(args["session"]))), args["node"])
+        if out is None:
+            raise ValueError("no node %r: try e1 (an episode), t1 (a turn) or t1.1 (a tool call)" % args["node"])
+        return out
+    if name == "show":
+        found = [locate(session_id(args["session"]))] if args.get("session") else here(args.get("folder"))
+        if not found:
+            raise ValueError("no Claude Code sessions for that folder")
+        s = Session(found[0])
+        tokens = budget(level_in_force(), s)
+        return masked(prime(s, tokens)[0] if args.get("opening") else fold(s, tokens)[0])
+    if name == "report":
+        return say_report(report(float(args.get("days") or 7)))
+    raise ValueError("no tool %r" % name)
+
+
+def mcp(stdin, stdout):
+    """ctxtree as an MCP server on stdio: search, open, show and report. A tool that fails answers with an error; the
+    server keeps going."""
+    for line in stdin:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict) or msg.get("id") is None:
+            continue  # a notification: nothing to answer
+        method, params = msg.get("method"), msg.get("params") or {}
+        if method == "initialize":
+            result = {"protocolVersion": params.get("protocolVersion") or "2025-06-18", "capabilities": {"tools": {}},
+                      "serverInfo": {"name": "ctxtree", "version": __version__}}
+        elif method == "tools/list":
+            result = {"tools": MCP_TOOLS}
+        elif method == "tools/call":
+            try:
+                text, failed = mcp_call(params.get("name"), params.get("arguments") or {}), False
+            except (SystemExit, ValueError, KeyError, OSError, re.error) as e:
+                text, failed = str(e) or type(e).__name__, True
+            result = {"content": [{"type": "text", "text": text}], "isError": failed}
+        elif method == "ping":
+            result = {}
+        else:
+            stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                                     "error": {"code": -32601, "message": "no method %s" % method}}) + "\n")
+            stdout.flush()
+            continue
+        stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+        stdout.flush()
+
+
+def report(days=7, root=None, now=None):
+    """Every time a session was picked up after its cache had cooled, over the last `days`: how often, what re-caching
+    cost against reading a warm cache, and the share of all usage that was, at list price. A cache lapsed when a reply
+    came after the cache's life (an hour if the last write asked for one, else 5 minutes) and read much less from it
+    than the reply before had left there."""
+    now, root = now or time.time(), root or ROOT
+    since = now - days * 86400
+    spend, lapses = 0.0, []
+    for path in glob.glob(os.path.join(root, "*", "*.jsonl")):
+        if os.path.getmtime(path) < since:
+            continue
+        replies, order, folder, after_compact = {}, [], None, False
+        with open(path, errors="replace") as f:
+            for line in f:
+                if '"assistant"' not in line and '"compact_boundary"' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("isSidechain"):
+                    continue
+                if isinstance(e.get("cwd"), str) and not folder:
+                    folder = os.path.basename(e["cwd"].rstrip("/"))
+                if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
+                    after_compact = True
+                    continue
+                m = e.get("message") if isinstance(e.get("message"), dict) else {}
+                if e.get("type") != "assistant":
+                    continue
+                mid = m.get("id") or e.get("uuid")
+                if mid not in replies:
+                    replies[mid] = {"t": when(e), "usage": {}, "model": None, "compacted": after_compact}
+                    after_compact = False
+                    order.append(mid)
+                if isinstance(m.get("usage"), dict):
+                    replies[mid]["usage"] = m["usage"]
+                replies[mid]["model"] = m.get("model") or replies[mid]["model"]
+        last = None
+        for mid in order:
+            r = replies[mid]
+            u, t, p = r["usage"], r["t"], prices(r["model"])
+            if not u or t is None or not p:
+                continue
+            num = lambda k: u.get(k) if isinstance(u.get(k), (int, float)) else 0
+            made = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else {}
+            write, read = num("cache_creation_input_tokens"), num("cache_read_input_tokens")
+            hour = min(write, made.get("ephemeral_1h_input_tokens") or 0)
+            size = num("input_tokens") + read + write
+            if t >= since:
+                spend += (num("input_tokens") * p[0] + num("output_tokens") * p[1] + read * p[2]
+                          + (write - hour) * p[3] + hour * p[4]) / 1e6
+            if last and t >= since and not r["compacted"]:
+                gone = last["size"] - read
+                if t - last["t"] > (3600 if last["hour"] else 300) and gone >= 2000 and gone * 20 > last["size"]:
+                    lapses.append({"folder": folder or "?", "t": t, "tokens": gone,
+                                   "usd": gone * ((p[4] if last["hour"] else p[3]) - p[2]) / 1e6})
+            last = {"t": t, "size": size, "hour": hour > 0 if write else (last["hour"] if last else False)}
+    lapses.sort(key=lambda x: -x["usd"])
+    return {"days": days, "spend_usd": spend, "lapses": len(lapses), "lapse_usd": sum(x["usd"] for x in lapses),
+            "biggest": lapses[:3]}
+
+
+def say_report(r):
+    if not r["spend_usd"]:
+        return "No Claude Code use in the last %g days to report on." % r["days"]
+    share = 100 * r["lapse_usd"] / r["spend_usd"]
+    out = ["Last %g days, at list price (on a Claude plan, this is usage against your limits, not a bill):" % r["days"],
+           "  Claude Code used about $%s of tokens." % format(round(r["spend_usd"]), ","),
+           "  %d time%s, you went back to a session after its cache had cooled. Reading %s back in cost about $%s"
+           " more than a warm cache would have: %.0f%% of the total." % (
+               r["lapses"], "" if r["lapses"] == 1 else "s", "it" if r["lapses"] == 1 else "those",
+               format(round(r["lapse_usd"]), ","), share)]
+    if r["biggest"]:
+        out.append("  The biggest:")
+        out += ["    %-18s %5dk tokens   about %-8s %s" % (x["folder"][:18], x["tokens"] // 1000, "$%.2f" % x["usd"],
+                                                         stamp(x["t"])) for x in r["biggest"]]
+        out += ["", "Next time, type ctxtree in the folder first: it says when starting fresh from the folded view is "
+                    "the cheaper way."]
+    return "\n".join(out)
+
+
+def entry():
+    """The ctxtree command"""
+    import signal
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # piped into head: stop quietly
+    sys.exit(main(sys.argv[1:]))
+
+
+if __name__ == "__main__":
+    entry()

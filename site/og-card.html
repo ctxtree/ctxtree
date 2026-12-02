@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<title>ctxtree share card</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,600&family=DM+Serif+Display&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/site.css">
+<style>
+  :root { color-scheme: light; }
+  html, body { margin: 0; }
+  body { width: 1200px; height: 630px; overflow: hidden; background: #f4f3ee; display: grid; grid-template-columns: 1fr 560px;
+    gap: 30px; padding: 64px 64px 56px 72px; box-sizing: border-box; align-items: center; }
+  .brand { font-size: 32px; gap: 14px; } .brand img { width: 50px; height: 50px; }
+  h1 { font-size: 62px; line-height: 1.04; margin: 30px 0 20px; }
+  .lead { font-size: 25px; color: #625f5b; margin: 0; line-height: 1.35; }
+  .fold3d { grid-template-columns: 1fr 40px 1.3fr; }
+  .iso { height: 330px; } .pile { width: 170px; height: 170px; }
+  .bk { font-size: 15px; } .bk b { font-size: 14px; }
+  .f-cap { font-size: 15px; } .f-cap b { font-size: 17px; }
+  .f-arrow svg { width: 40px; }
+</style></head>
+<body>
+  <div>
+    <div class="brand"><img src="/favicon.svg" alt="">ctxtree</div>
+    <h1>Pick up where you left off. Spend a lot less.</h1>
+    <p class="lead">Claude Code sessions, folded on your own machine into buckets a new session opens on demand.</p>
+  </div>
+  <div class="fold3d">
+    <div>
+      <div class="iso"><div class="pile">
+      <i style="--i:0"></i>
+      <i style="--i:1"></i>
+      <i style="--i:2"></i>
+      <i class="said" style="--i:3"></i>
+      <i style="--i:4"></i>
+      <i style="--i:5"></i>
+      <i style="--i:6"></i>
+      <i style="--i:7"></i>
+      <i class="said" style="--i:8"></i>
+      <i style="--i:9"></i>
+      <i style="--i:10"></i>
+      <i style="--i:11"></i>
+      <i class="said" style="--i:12"></i>
+      <i style="--i:13"></i>
+      <i style="--i:14"></i>
+      <i style="--i:15"></i>
+      </div></div>
+      <p class="f-cap"><b>Old session</b>612k tokens</p>
+    </div>
+    <div class="f-arrow"><svg viewBox="0 0 52 26"><path d="M2 13h44M37 4l9 9-9 9" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <div>
+      <div class="buckets">
+        <div class="bk"><b>e1</b><span>set up the queue</span></div>
+        <div class="bk"><b>e2</b><span>moved two webhooks</span></div>
+        <div class="bk open"><b>e3</b> <span>the retry handler</span>
+          <div class="bk-in">
+            <div class="bk2"><b>t14</b> "make retries use it"</div>
+            <div class="bk3"><b>t14.2 · opened</b><code>$ npm test
+12 passed</code></div>
+          </div>
+        </div>
+      </div>
+      <p class="f-cap"><b>Fresh start</b>about 52k tokens, nothing lost</p>
+    </div>
+  </div>
+</body></html>

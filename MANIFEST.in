@@ -1,0 +1,3 @@
+prune plugin
+prune tests
+prune site

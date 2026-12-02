@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctxtree"
+version = "0.2.0"
+description = "Pick up a Claude Code session from a folded, lossless view of its history, instead of re-caching its whole window"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.8"
+authors = [{name = "CodeWheel"}]
+keywords = ["claude-code", "claude", "prompt-cache", "context", "agents"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://ctxtree.com"
+
+[project.scripts]
+ctxtree = "ctxtree:entry"
+
+[tool.setuptools]
+py-modules = ["ctxtree"]

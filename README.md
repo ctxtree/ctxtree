@@ -1,0 +1,99 @@
+# ctxtree
+
+Pick up a Claude Code session from a folded, lossless view of its history, instead of paying to take its whole window
+in again.
+
+Claude Code's prompt cache lasts an hour on a Claude subscription (five minutes on an API key). Come back to a long
+session after that, and its whole window is processed again: often hundreds of thousands of tokens. Most of that window
+is tool output from long ago; the conversation itself is a small part of it.
+
+ctxtree reads the session's log and folds it into a tree: stretches of work, the turns in them, and one line for each
+tool call. A new session starts from a short opening message (a map of the work, and the current task word for word)
+and opens the rest when it needs to. Nothing is summarized away: every part opens back to the exact text in the log.
+
+## Install
+
+```sh
+pipx install ctxtree       # recommended
+npx ctxtree                # nothing to install; needs Node, and Python 3.8 or newer
+```
+
+If you use uv, `uvx ctxtree` runs it without installing it. No pipx yet? `brew install pipx` on a Mac, `sudo apt install pipx` on Ubuntu or Debian, then `pipx ensurepath`. A plain
+`pip install ctxtree` works inside a virtual environment; many systems (Ubuntu 24.04, Homebrew's Python) block it
+outside one. Step by step, with pictures: https://ctxtree.com/install/
+
+## Use
+
+In a project folder, type `ctxtree`. It says what your last Claude Code session there was doing, and which way back is
+cheaper right now, at list price:
+
+```
+api: your last session here (3f9a1c02) was active Nov 30 14:02, 3 hours ago.
+The task: "move the billing webhooks to the new queue"
+
+Cheaper now: start fresh from the folded view: about 52k tokens, about $0.42 at list price, with every word still reachable.
+  ctxtree resume
+Going back instead re-caches its whole window: 612k tokens, about $4.90 at list price.
+
+  ctxtree show   read the folded view yourself
+  ctxtree level   see or change how much it holds (now auto)
+```
+
+`ctxtree resume` starts Claude Code there, told to read the folded view first (`--upto t21` starts again from before
+turn 21). Every command works on the newest session in the folder you're in, unless you give a session id (or its
+first 6 characters); `ctxtree <id>` shows that session's card. To see what cooled caches cost you lately:
+
+```
+ctxtree report
+```
+
+The rest, mostly for the agent in the new session:
+
+```sh
+ctxtree search 'webhook'     # where a word or regex appears, in what was said and in tool output
+ctxtree open t21.3           # e3 a stretch of work, t21 a turn, t21.3 one tool call with its full input and output
+ctxtree search --here 'queue'  # every session in this folder from the last 30 days
+ctxtree status --json        # warm or cooled, and what each way back costs, read fast from the end of each log
+ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds
+ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices
+ctxtree mcp                  # search, open, show and report as an MCP server, for any MCP client
+ctxtree titles               # name each stretch of work in a few words (opt-in: asks Claude Haiku, see below)
+```
+
+With the Claude Code plugin, it also works without a command: after a compaction Claude is told the dropped turns still
+open word for word, and after `/clear` on a big session the fresh one is pointed at the folded map of the one you
+cleared. Codex CLI sessions work too: give ctxtree a Codex session's id.
+
+**How much the opening holds** works like Claude Code's effort setting. `auto`, the default, holds the current task
+word for word and a map of the rest, about 8k to 24k tokens. `low`, `medium`, `high`, `xhigh` and `max` hold about 2k,
+8k, 24k, 64k tokens, or every turn; a size such as `30k` works too. `ctxtree level` shows what each would hold for
+the session here; `ctxtree level high` saves one.
+
+## Does it work?
+
+In two small blind tests on five real sessions, an agent was asked 50 questions about earlier work.
+
+- **Working from the folded view, with `search` and `open`:** 49 answered right, at about a fifth of the cost of
+  resuming, in total ($3.39 against about $17 at list price).
+- **Resuming the old session:** 32 answered right. That was all 20 where nothing had been compacted, and 12 of 30 where
+  compaction had dropped the older work.
+
+It's a small sample, so treat it as a sign, not a proof.
+
+## What it touches
+
+- **It reads** Claude Code's session logs in `~/.claude/projects` (and Codex's in `~/.codex/sessions`, when you name
+  one) and prints. It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
+  work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command.
+- **It writes** a few small things:
+  - the level you save, in `~/.config/ctxtree/config`
+  - the opening message for `resume` and `/clear`, in `~/.local/state/ctxtree/`, readable by you only
+  - the sizes of fresh starts, and titles if you ask for them, in `~/.cache/ctxtree/`
+- **It masks** anything shaped like a key or token in the views it prints or writes; `open` still gives the exact text.
+- **It never watches** what you type.
+- **Limits:** it knows Claude Code's and Codex CLI's log formats. It leaves out sub-agents' own steps; each one's result
+  shows as the tool call that started it. Prices are list prices for current Claude models.
+
+## License
+
+Apache-2.0

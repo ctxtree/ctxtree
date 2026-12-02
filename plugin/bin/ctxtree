@@ -1,0 +1,6 @@
+#!/bin/sh
+# ctxtree as the plugin ships it: Claude Code puts this folder on its Bash tool's PATH (not on yours),
+# and the hook calls it by its full path. It runs the ctxtree.py beside the plugin.
+here=$(cd "${0%/*}" && pwd)
+command -v python3 >/dev/null 2>&1 || { echo "ctxtree needs Python 3.8 or newer, and python3 wasn't found." >&2; exit 1; }
+CTXTREE_PLUGIN_BIN=$here exec python3 "$here/../ctxtree.py" "$@"

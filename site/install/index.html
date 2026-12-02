@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en" class="no-repo">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install ctxtree</title>
+<meta name="description" content="Install ctxtree in one line with pipx or npx, then type ctxtree in a project folder.">
+<link rel="canonical" href="https://ctxtree.com/install/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ctxtree.com/install/">
+<meta property="og:title" content="Install ctxtree in one line">
+<meta property="og:description" content="pipx install ctxtree, then type ctxtree in a project folder.">
+<meta property="og:image" content="https://ctxtree.com/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://ctxtree.com/og.png">
+<meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,600&family=DM+Serif+Display&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="star" viewBox="0 0 24 24"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></symbol>
+</svg>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="">ctxtree</a>
+    <nav class="links">
+      <a class="hide-s" href="/#how">How it works</a>
+      <a href="/install/">Install</a>
+      <a class="btn btn-star needs-repo" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>Star</a>
+    </nav>
+  </header>
+
+  <main>
+    <div style="padding:28px 0 40px">
+      <p class="eyebrow">Install</p>
+      <h1>Install ctxtree in one line</h1>
+      <p class="lead" style="max-width:40rem">Pick the one that fits. Then type <code>ctxtree</code> in any folder where you've
+        used Claude Code.</p>
+    </div>
+
+    <div class="paths">
+      <div class="path best">
+        <span class="tag">Recommended</span>
+        <h3>With pipx</h3>
+        <div class="copy"><code>pipx install ctxtree</code><button type="button">Copy</button></div>
+        <ul>
+          <li>No pipx yet? On a Mac: <code>brew install pipx</code>. On Ubuntu or Debian: <code>sudo apt install pipx</code>.</li>
+          <li>Then run <code>pipx ensurepath</code> once, and open a new terminal.</li>
+        </ul>
+      </div>
+      <div class="path">
+        <span class="tag">Nothing to install</span>
+        <h3>With npx</h3>
+        <div class="copy"><code>npx ctxtree</code><button type="button">Copy</button></div>
+        <ul>
+          <li>Runs it straight from npm each time.</li>
+          <li>Needs Node, and Python 3.8 or newer.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="path needs-repo" style="margin-top:18px">
+      <span class="tag">Inside Claude Code</span>
+      <h3>Add the Claude Code plugin too</h3>
+      <div class="copy slash"><code>/plugin install ctxtree --marketplace ctxtree/ctxtree</code><button type="button">Copy</button></div>
+      <ul>
+        <li>Claude can then search and open your old sessions on its own, and you get <code>/ctxtree:where</code>.</li>
+        <li>When you go back to a big session whose cache has cooled, it tells you the cheaper way.</li>
+        <li>Type it in Claude Code 2.1.275 or newer. It brings its own copy of ctxtree for Claude; Python 3.8 or newer is still needed.</li>
+      </ul>
+    </div>
+    <details class="more">
+      <summary>Other ways</summary>
+      <p>Try it once without installing it:</p>
+      <div class="copy"><code>pipx run ctxtree</code><button type="button">Copy</button></div>
+      <p>Or, if you use uv, run it without installing it:</p>
+      <div class="copy"><code>uvx ctxtree</code><button type="button">Copy</button></div>
+      <p>Or inside a Python virtual environment:</p>
+      <div class="copy"><code>pip install ctxtree</code><button type="button">Copy</button></div>
+      <p class="muted small">Why not plain pip? Many systems, like Ubuntu 24.04 and Homebrew's Python, block <code>pip install</code>
+        outside a virtual environment. pipx handles that for you.</p>
+    </details>
+
+    <div style="padding:56px 0 8px">
+      <h2>Then it's three steps</h2>
+      <p class="muted needs-repo">And a bonus one, if you liked it.</p>
+    </div>
+
+    <div class="step">
+      <div>
+        <h3><span class="num">1</span>See your own number</h3>
+        <p>Run this anywhere. It reads your Claude Code logs on your machine and tells you how often you went back to a
+          cooled session last week, and what that cost.</p>
+      </div>
+      <div>
+        <div class="term">
+          <div class="bar3"><i></i><i></i><i></i><span>~</span></div>
+<pre><span class="p">$</span> ctxtree report
+Last 7 days, at list price (on a Claude plan, this is usage against your limits, not a bill):
+  Claude Code used about $412 of tokens.
+  38 times, you went back to a session after its cache had cooled. Reading those back in cost about $96 more than a warm cache would have: 23% of the total.
+  The biggest:
+    api                  612k tokens   about $4.90    Nov 28 09:14
+    web                  455k tokens   about $3.64    Nov 26 16:02
+    infra                301k tokens   about $2.41    Nov 27 11:30
+
+<span class="d">Next time, type ctxtree in the folder first: it says when starting fresh from the folded view is the cheaper way.</span></pre>
+        </div>
+        <p class="term-cap">An example for a made-up user. Yours will differ.</p>
+      </div>
+    </div>
+
+    <div class="step wide">
+      <div>
+        <h3><span class="num">2</span>In a project, type ctxtree</h3>
+        <p>Use any folder where you've worked with Claude Code. It says what you were doing, and the cheaper way back.
+          Then <code>ctxtree resume</code> opens Claude Code with the folded view.</p>
+        <p class="muted small">Using npx? Type <code>npx ctxtree</code> and <code>npx ctxtree resume</code>.</p>
+      </div>
+      <div>
+        <div class="term">
+          <div class="bar3"><i></i><i></i><i></i><span>~/code/api</span></div>
+<pre><span class="p">$</span> ctxtree
+api: your last session here (3f9a1c02) was active Nov 30 14:02, 3 hours ago.
+The task: "move the billing webhooks to the new queue"
+
+<span class="s">Cheaper now:</span> start fresh from the folded view: about 52k tokens, about $0.42 at list price, with every word still reachable.
+  ctxtree resume
+Going back instead re-caches its whole window: 612k tokens, about $4.90 at list price.
+
+<span class="d">  ctxtree show   read the folded view yourself
+  ctxtree level   see or change how much it holds (now auto)</span>
+
+<span class="p">$</span> ctxtree resume
+Starting fresh: about 52k tokens, $0.42 at list price, against $4.90 to go back.
+<span class="d">● Read(~/.local/state/ctxtree/opening-3f9a1c02.md)</span>
+<span class="s">●</span> You were moving the billing webhooks to the new queue. Two handlers are moved and tested. The retry handler is next; its last test run failed on a timeout.</pre>
+        </div>
+        <p class="term-cap">A made-up project, so you know what to expect.</p>
+      </div>
+    </div>
+
+    <div class="step">
+      <div>
+        <h3><span class="num">3</span>Ask about anything from before</h3>
+        <p>Claude searches the old session and opens the part it needs, word for word. You don't type anything special.</p>
+      </div>
+      <div>
+        <div class="term">
+          <div class="bar3"><i></i><i></i><i></i><span>Claude Code</span></div>
+<pre><span class="p">&gt;</span> what did we pick for the retry timeout, and why?
+<span class="d">● Bash(ctxtree search 3f9a1c02 'timeout')
+● Bash(ctxtree open 3f9a1c02 t9)</span>
+<span class="s">●</span> In turn 9 you picked 30 seconds with 3 tries, because the payment provider starts refusing calls after 5 in a row.</pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="step needs-repo">
+      <div>
+        <h3><span class="num"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" style="fill:currentColor"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></svg></span>Bonus: star it on GitHub</h3>
+        <p>Optional, and one click. It tells us people want this. It's also the only thing on this page that costs $0.00 and
+          never cools.</p>
+      </div>
+      <div class="starpic">
+        <a class="btn btn-star needs-repo" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>Star ctxtree on GitHub</a>
+        <span class="muted small">We check the count more often than we'd like to admit.</span>
+      </div>
+    </div>
+
+    <div style="padding:48px 0 8px"><h2>Good to know</h2></div>
+    <div class="facts">
+      <div class="card">
+        <h3>Where it works</h3>
+        <p>Made and tested on Linux. It's plain Python with nothing else to install, so a Mac should work too. Windows isn't
+          tested yet.</p>
+      </div>
+      <div class="card">
+        <h3>How much it holds</h3>
+        <p><code>ctxtree level</code> shows the setting. <b>auto</b> is the default and right for most people.
+          <code>ctxtree level high</code> holds more.</p>
+      </div>
+      <div class="card">
+        <h3>To remove it</h3>
+        <p><code>pipx uninstall ctxtree</code>, then delete <code>~/.config/ctxtree</code>, <code>~/.local/state/ctxtree</code> and
+          <code>~/.cache/ctxtree</code>.</p>
+      </div>
+    </div>
+    <p class="needs-repo" style="margin:28px 0 64px">Something not working? <a href="https://github.com/ctxtree/ctxtree/issues">Tell us on GitHub</a>.
+      You'll be right next to the star button.</p>
+  </main>
+
+  <footer class="bottom">
+    <div>
+      <p>ctxtree is a free CodeWheel tool. Apache-2.0.</p>
+      <p>An independent tool for Claude Code. Not made by Anthropic.</p>
+    </div>
+    <div>
+      <p><a href="/">Home</a> · <a href="https://pypi.org/project/ctxtree/">PyPI</a> · <a href="https://www.npmjs.com/package/ctxtree">npm</a><span class="needs-repo"> · <a href="https://github.com/ctxtree/ctxtree">GitHub</a></span></p>
+      <p class="needs-repo">Your cache lasts an hour. Your star lasts forever.</p>
+    </div>
+  </footer>
+</div>
+<script src="/assets/site.js" defer></script>
+</body>
+</html>

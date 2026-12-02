@@ -1,0 +1,16 @@
+{
+  "name": "ctxtree",
+  "description": "ctxtree for Claude Code: pick up where you left off, for a lot less.",
+  "owner": {
+    "name": "CodeWheel",
+    "url": "https://ctxtree.com"
+  },
+  "plugins": [
+    {
+      "name": "ctxtree",
+      "version": "0.2.0",
+      "source": "./plugin",
+      "description": "The ctxtree command for Claude, a skill to search and open earlier sessions, /ctxtree:where, and a start-up note when a big session has cooled. Needs Python 3.8 or newer."
+    }
+  ]
+}

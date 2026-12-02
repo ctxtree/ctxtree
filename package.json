@@ -1,0 +1,17 @@
+{
+  "name": "ctxtree",
+  "version": "0.2.0",
+  "description": "Pick up a Claude Code session from a folded, lossless view of its history, instead of re-caching its whole window",
+  "bin": {
+    "ctxtree": "ctxtree.py"
+  },
+  "files": [
+    "ctxtree.py",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": ["claude-code", "claude", "prompt-cache", "context", "agents"],
+  "author": "CodeWheel",
+  "license": "Apache-2.0",
+  "homepage": "https://ctxtree.com"
+}

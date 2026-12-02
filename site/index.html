@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en" class="no-repo">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ctxtree: pick up where you left off in Claude Code, for less</title>
+<meta name="description" content="After an hour away, Claude Code reads your whole old session again. ctxtree folds it on your own machine, for free, into small buckets a new session can open on demand. Nothing is lost.">
+<link rel="canonical" href="https://ctxtree.com/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ctxtree.com/">
+<meta property="og:title" content="ctxtree: pick up where you left off, for less">
+<meta property="og:description" content="Start a new Claude Code session from a small, folded map of the old one. Every word is still there to open.">
+<meta property="og:image" content="https://ctxtree.com/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://ctxtree.com/og.png">
+<meta name="color-scheme" content="light dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,600&family=DM+Serif+Display&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="star" viewBox="0 0 24 24"><path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z"/></symbol>
+</svg>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="">ctxtree</a>
+    <nav class="links">
+      <a class="hide-s" href="#how">How it works</a>
+      <a href="/install/">Install</a>
+      <a class="btn btn-star needs-repo" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>Star</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div>
+        <p class="eyebrow">For Claude Code</p>
+        <h1>Pick up where you left off. Spend a lot less.</h1>
+        <p class="lead">After an hour away, Claude Code reads your whole old session again. ctxtree folds that session
+          on your own machine, for free, into small buckets. A new session starts from those, and opens any of them when
+          it needs to.</p>
+        <div class="cta">
+          <a class="btn btn-main" href="/install/">Install in one line</a>
+          <div class="with-note needs-repo">
+            <a class="btn btn-star" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>Star on GitHub</a>
+            <span class="note">$0.00 at list price</span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="fold3d" role="img" aria-label="A tall pile of 612k tokens of old session, folded on your machine into three buckets. The newest bucket is open, showing one turn and one tool call with its exact output.">
+          <div>
+            <div class="iso"><div class="pile">
+          <i style="--i:0"></i>
+          <i style="--i:1"></i>
+          <i style="--i:2"></i>
+          <i class="said" style="--i:3"></i>
+          <i style="--i:4"></i>
+          <i style="--i:5"></i>
+          <i style="--i:6"></i>
+          <i style="--i:7"></i>
+          <i class="said" style="--i:8"></i>
+          <i style="--i:9"></i>
+          <i style="--i:10"></i>
+          <i style="--i:11"></i>
+          <i class="said" style="--i:12"></i>
+          <i style="--i:13"></i>
+          <i style="--i:14"></i>
+          <i style="--i:15"></i>
+            </div></div>
+            <p class="f-cap"><b>Your old session</b>612k tokens</p>
+          </div>
+          <div class="f-arrow"><svg viewBox="0 0 52 26" aria-hidden="true"><path d="M2 13h44M37 4l9 9-9 9" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>folds on<br>your machine</div>
+          <div>
+            <div class="buckets">
+              <div class="bk"><b>e1</b><span>set up the new queue</span></div>
+              <div class="bk"><b>e2</b><span>moved two webhooks</span></div>
+              <div class="bk open"><b>e3</b> <span>the retry handler</span>
+                <div class="bk-in">
+                  <div class="bk2"><b>t14</b> "make retries use the queue"</div>
+                  <div class="bk3"><b>t14.2 · opened</b><code>$ npm test
+12 passed, 0 failed</code></div>
+                </div>
+              </div>
+            </div>
+            <p class="f-cap"><b>A new session starts here</b>about 52k tokens, every word inside</p>
+          </div>
+        </div>
+        <div class="legend"><span><i></i>files, commands, tool output</span><span><i class="said"></i>what you and Claude said</span></div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<section>
+  <div class="wrap fomo">
+    <div class="bignum">107<small>times in one week</small></div>
+    <div>
+      <h2>We kept paying to re-read old sessions</h2>
+      <p>In one week of our own Claude Code use, we went back to a session after its cache had cooled 107 times. Each time,
+        Claude read the whole session again.</p>
+      <div class="quarter"><div class="pie" role="img" aria-label="A quarter of the circle is highlighted."></div>
+        <p style="margin:0">That was <b>about a quarter</b> of everything we used that week.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap two" style="align-items:center">
+    <div>
+      <h2>How much is it costing you?</h2>
+      <p>One command reads your own Claude Code logs and tells you. It runs on your machine and sends nothing anywhere.</p>
+      <div class="copy" style="max-width:22rem"><code>ctxtree report</code><button type="button">Copy</button></div>
+      <p class="muted small">Not installed yet? <a href="/install/">It's one line.</a></p>
+    </div>
+    <div>
+      <div class="term">
+        <div class="bar3"><i></i><i></i><i></i><span>~</span></div>
+<pre><span class="p">$</span> ctxtree report
+Last 7 days, at list price (on a Claude plan, this is usage against your limits, not a bill):
+  Claude Code used about $412 of tokens.
+  38 times, you went back to a session after its cache had cooled. Reading those back in cost about $96 more than a warm cache would have: 23% of the total.
+  The biggest:
+    api                  612k tokens   about $4.90    Nov 28 09:14
+    web                  455k tokens   about $3.64    Nov 26 16:02
+    infra                301k tokens   about $2.41    Nov 27 11:30
+
+<span class="d">Next time, type ctxtree in the folder first: it says when starting fresh from the folded view is the cheaper way.</span></pre>
+      </div>
+      <p class="term-cap">An example for a made-up user. Yours will differ.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="intro">
+      <h2>The hour that costs you</h2>
+      <p>Claude Code keeps a cache of your session. It lasts an hour on a Claude plan, and five minutes on an API key.</p>
+    </div>
+    <div class="timer">
+      <div class="tcard">
+        <div class="ring" style="--left:62%"><span>37m</span></div>
+        <h3>You work</h3>
+        <p>The cache is warm. Each new message is cheap.</p>
+      </div>
+      <div class="tcard cold">
+        <div class="ring" style="--left:0%"><span>0m</span></div>
+        <h3>You take a break</h3>
+        <p>An hour goes by. The cache cools.</p>
+      </div>
+      <div class="tcard pay">
+        <div class="mini-pile" aria-hidden="true"><i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i></div>
+        <h3>You come back</h3>
+        <p>Claude reads all of it again. For a 612k-token session, about $4.90 at list price.</p>
+      </div>
+    </div>
+    <p class="center needs-repo" style="margin-top:30px"><a class="star-link" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>Caches cool in an hour. A GitHub star never does.</a></p>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <div class="intro">
+      <h2>It folds a session into buckets</h2>
+      <p>Most of a long session is old tool output. ctxtree keeps one line for each tool call, groups the turns into
+        stretches of work, and keeps the task you were on word for word.</p>
+    </div>
+    <figure class="chart">
+      <p class="title">What fills a big session</p>
+      <p class="sub">Share of the context in our own big Claude Code sessions, measured in November 2026</p>
+      <div class="bars" role="img" aria-label="File reads 52 percent, tool inputs 21 percent, command output 18 percent, what you and Claude said 6 percent, other 3 percent.">
+        <span class="name">Files Claude read</span><span class="track" title="Files Claude read: 52%"><span class="bar" style="--w:100%"></span><span class="val">52%</span></span>
+        <span class="name">What Claude sent to tools</span><span class="track" title="What Claude sent to tools: 21%"><span class="bar" style="--w:40.4%"></span><span class="val">21%</span></span>
+        <span class="name">Command output</span><span class="track" title="Command output: 18%"><span class="bar" style="--w:34.6%"></span><span class="val">18%</span></span>
+        <span class="name"><b>What you and Claude said</b></span><span class="track" title="What you and Claude said: 6%"><span class="bar hi" style="--w:11.5%"></span><span class="val">6%</span></span>
+        <span class="name">Other</span><span class="track" title="Other: 3%"><span class="bar" style="--w:5.8%"></span><span class="val">3%</span></span>
+      </div>
+      <details><summary>See the numbers</summary>
+        <table><tr><th>Part</th><th>Share</th></tr><tr><td>Files Claude read</td><td>52%</td></tr><tr><td>What Claude sent to tools</td><td>21%</td></tr>
+          <tr><td>Command output</td><td>18%</td></tr><tr><td>What you and Claude said</td><td>6%</td></tr><tr><td>Other</td><td>3%</td></tr></table>
+      </details>
+    </figure>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="intro">
+      <h2>Any bucket opens when Claude needs it</h2>
+      <p>Ask about something from before. Claude searches the old session, finds the bucket, and opens it to the exact
+        words. Nothing was summed up or thrown away.</p>
+    </div>
+    <div class="unfold">
+      <div class="drawer" role="img" aria-label="A search for timeout lights up one bucket, t9, out of eight.">
+        <div class="searchbar"><span>$</span> ctxtree search 3f9a1c02 'timeout'</div>
+        <div class="chips">
+          <div class="chip"><b>t3</b><span>queue setup</span></div>
+          <div class="chip"><b>t5</b><span>first handler</span></div>
+          <div class="chip"><b>t7</b><span>tests</span></div>
+          <div class="chip hit"><b>t9</b><span>retries</span></div>
+          <div class="chip"><b>t11</b><span>webhook 2</span></div>
+          <div class="chip"><b>t12</b><span>docs</span></div>
+          <div class="chip"><b>t14</b><span>retry handler</span></div>
+          <div class="chip"><b>t15</b><span>deploy</span></div>
+        </div>
+      </div>
+      <div class="opened">
+        <div class="head"><b>t9</b>opened word for word</div>
+        <div class="body">
+          <p><span class="who">you</span>Let's give retries 30 seconds, 3 tries. The payment provider starts refusing calls after 5 in a row.</p>
+          <p><span class="who">Claude</span>Done: timeout 30s, max 3 tries, with backoff. Tests pass.</p>
+        </div>
+      </div>
+    </div>
+    <p class="term-cap" style="margin-top:12px">A made-up project.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="intro">
+      <h2>One real session, two ways back</h2>
+      <p>A big session, 891k tokens, left alone for 18 days. Here is what each way back cost.</p>
+    </div>
+    <figure class="chart">
+      <p class="title">Cost of the first message back</p>
+      <p class="sub">One real session, at list price. Yours will depend on its size.</p>
+      <div class="bars" role="img" aria-label="Going back to the old session cost 7 dollars 13. Starting from the folded view cost 52 cents.">
+        <span class="name">Go back to the old session</span><span class="track" title="Go back to the old session: $7.13"><span class="bar" style="--w:100%"></span><span class="val">$7.13</span></span>
+        <span class="name"><b>Start from the buckets</b></span><span class="track" title="Start from the buckets: $0.52"><span class="bar hi" style="--w:7.3%"></span><span class="val">$0.52</span></span>
+        <div class="joke needs-repo"><a href="https://github.com/ctxtree/ctxtree">Star ctxtree on GitHub</a><span>$0.00</span></div>
+      </div>
+      <details><summary>See the numbers</summary>
+        <table><tr><th>Way back</th><th>Cost</th></tr><tr><td>Go back to the old session (891k tokens re-read)</td><td>$7.13</td></tr>
+          <tr><td>Start from the folded view</td><td>$0.52</td></tr></table>
+      </details>
+    </figure>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="intro">
+      <h2>Does Claude still know the old work?</h2>
+      <p>We asked 50 questions about earlier work in five real sessions, and graded the answers blind.</p>
+    </div>
+    <div class="two">
+      <figure class="chart">
+        <p class="title">Right answers, out of 50</p>
+        <p class="sub">Same questions, three ways</p>
+        <div class="bars" role="img" aria-label="Buckets with search and open: 49 of 50. Going back to the old session: 32 of 50. The map alone, with no search: 0 of 50.">
+          <span class="name"><b>Buckets, with search</b></span><span class="track" title="Buckets, with search: 49 of 50"><span class="bar hi" style="--w:98%"></span><span class="val">49</span></span>
+          <span class="name">Go back to the session</span><span class="track" title="Go back to the session: 32 of 50"><span class="bar" style="--w:64%"></span><span class="val">32</span></span>
+          <span class="name">The map alone, no search</span><span class="track" title="The map alone, no search: 0 of 50"><span class="val">0</span></span>
+        </div>
+        <details><summary>See the numbers</summary>
+          <table><tr><th>Way</th><th>Right</th></tr><tr><td>Folded view, with search and open</td><td>49 of 50</td></tr>
+            <tr><td>Go back to the old session</td><td>32 of 50</td></tr><tr><td>The folded map alone</td><td>0 of 50</td></tr></table>
+        </details>
+      </figure>
+      <figure class="chart">
+        <p class="title">What the test cost, in total</p>
+        <p class="sub">At list price, about a fifth as much</p>
+        <div class="bars" role="img" aria-label="Going back to the old sessions cost about 17 dollars in total. The buckets cost 3 dollars 39.">
+          <span class="name">Go back to the session</span><span class="track" title="Go back to the session: about $17"><span class="bar" style="--w:100%"></span><span class="val">about $17</span></span>
+          <span class="name"><b>Buckets, with search</b></span><span class="track" title="Buckets, with search: $3.39"><span class="bar hi" style="--w:19.8%"></span><span class="val">$3.39</span></span>
+        </div>
+        <details><summary>See the numbers</summary>
+          <table><tr><th>Way</th><th>Cost</th></tr><tr><td>Go back to the old sessions</td><td>about $17.14</td></tr><tr><td>Folded view, with search and open</td><td>$3.39</td></tr></table>
+          <p>The going-back runs were measured at $22.18. Four of them also sent about 630k tokens of tool descriptions that a
+            normal return to a session doesn't send; that part, about $5.04, is taken out here.</p>
+        </details>
+      </figure>
+    </div>
+    <p class="chart-note">Going back got all 20 right where nothing had been compacted, but only 12 of 30 where compaction had
+      dropped older work. It's a small test, so take it as a good sign, not as proof.</p>
+    <p class="needs-repo"><a class="star-link" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>It got 49 of 50. Your star would make it 50.</a></p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap local">
+    <div class="laptop" role="img" aria-label="A laptop with the folded buckets inside it, and a crossed-out cloud: the folding happens on your machine.">
+      <svg viewBox="0 0 380 250" aria-hidden="true">
+        <rect class="l-ink" x="60" y="40" width="260" height="160" rx="12"/>
+        <path class="l-ink" d="M30 214h320l-22 18H52z"/>
+        <g transform="translate(92 66)">
+          <rect class="l-card" x="0" y="0" width="196" height="30" rx="7"/><rect class="l-gray" x="12" y="12" width="20" height="7" rx="3"/><rect class="l-gray" x="42" y="12" width="110" height="7" rx="3"/>
+          <rect class="l-card" x="0" y="38" width="196" height="30" rx="7"/><rect class="l-gray" x="12" y="50" width="20" height="7" rx="3"/><rect class="l-gray" x="42" y="50" width="90" height="7" rx="3"/>
+          <rect class="l-card" x="0" y="76" width="196" height="44" rx="7" style="stroke:var(--mark);stroke-width:2"/><rect class="l-acc" x="12" y="88" width="20" height="7" rx="3"/><rect class="l-gray" x="42" y="88" width="120" height="7" rx="3"/><rect class="l-gray" x="42" y="102" width="80" height="7" rx="3"/>
+        </g>
+        <g transform="translate(300 8)"><path class="l-ink" d="M10 34a12 12 0 0 1 3-23 16 16 0 0 1 30 4 10 10 0 0 1 2 19z" style="stroke:var(--mark-2)"/><path class="l-x" d="M6 4l46 38"/></g>
+      </svg>
+    </div>
+    <div>
+      <h2>The folding runs on your machine, for free</h2>
+      <p>ctxtree reads Claude Code's logs on your disk and folds them right there. You only pay for what the new session reads.</p>
+      <div class="free">
+        <div><b>0 tokens</b><span>to fold a session</span></div>
+        <div><b>0 calls</b><span>to any server</span></div>
+        <div><b>Never</b><span>watches what you type</span></div>
+        <div><b>A few small files</b><span>it writes: your level, an opening, sizes, and titles if you ask</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="intro"><span class="badge">New in 0.2</span><h2>The cheap way, by default</h2></div>
+    <div class="newin">
+      <div class="card"><h3><code>/clear</code> keeps the thread</h3><p>Clear a big session, and the fresh one is pointed at the buckets of the one you just cleared.</p></div>
+      <div class="card"><h3>Compaction keeps receipts</h3><p>After Claude Code compacts, Claude is told the dropped turns still open word for word.</p></div>
+      <div class="card"><h3>A status line</h3><p><code>ctxtree statusline</code> shows the minutes left on your cache, and both prices.</p></div>
+      <div class="card"><h3>Codex CLI too</h3><p>Give ctxtree a Codex session's id, and it folds that one the same way.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap two" style="align-items:center">
+    <div>
+      <h2>You pick how much it holds</h2>
+      <p>It works like Claude Code's effort setting. The default, <b>auto</b>, holds the task you were on word for word and a
+        map of the rest. Hold more, and Claude opens less later.</p>
+      <p class="muted small">Change it with <code>ctxtree level high</code>. A size such as <code>30k</code> works too.</p>
+    </div>
+    <div class="slider" role="img" aria-label="A slider with six settings: low 2k, medium 8k, auto 8k to 24k (the default), high 24k, xhigh 64k, max every turn.">
+      <div class="rail"></div>
+      <div class="stops">
+        <div class="stop"><div class="dot"></div><b>low</b><span>2k</span></div>
+        <div class="stop"><div class="dot"></div><b>medium</b><span>8k</span></div>
+        <div class="stop on"><div class="dot"></div><b>auto</b><span>8k to 24k</span></div>
+        <div class="stop"><div class="dot"></div><b>high</b><span>24k</span></div>
+        <div class="stop"><div class="dot"></div><b>xhigh</b><span>64k</span></div>
+        <div class="stop"><div class="dot"></div><b>max</b><span>every turn</span></div>
+      </div>
+      <div class="ends"><span>smaller, cheaper start</span><span>more held up front</span></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="band">
+      <h2>See your number. It's one line.</h2>
+      <div class="copy"><code>pipx install ctxtree</code><button type="button">Copy</button></div>
+      <p class="muted small" style="margin:0 0 18px">Then run <code>ctxtree report</code>.</p>
+      <div class="cta">
+        <a class="btn btn-main" href="/install/">Full install guide</a>
+        <div class="with-note needs-repo">
+          <a class="btn btn-star" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>Star on GitHub</a>
+          <span class="note">Still $0.00</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="wrap">
+  <footer class="bottom">
+    <div>
+      <p>ctxtree is a free CodeWheel tool. Apache-2.0.</p>
+      <p>An independent tool for Claude Code. Not made by Anthropic.</p>
+    </div>
+    <div>
+      <p><a href="/install/">Install</a> · <a href="https://pypi.org/project/ctxtree/">PyPI</a> · <a href="https://www.npmjs.com/package/ctxtree">npm</a><span class="needs-repo"> · <a href="https://github.com/ctxtree/ctxtree">GitHub</a></span></p>
+      <p class="needs-repo">Your cache lasts an hour. Your star lasts forever.</p>
+    </div>
+  </footer>
+</div>
+<script src="/assets/site.js" defer></script>
+</body>
+</html>

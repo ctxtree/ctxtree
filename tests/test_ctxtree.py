@@ -1,0 +1,699 @@
+"""Tests on a small made-up transcript in Claude Code's shape. Run: python3 -m unittest discover -s tests"""
+import json, os, re, sys, tempfile, time, unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import ctxtree  # noqa: E402
+
+BIG = "x" * 20000
+
+
+def ts(minutes):
+    from datetime import datetime, timedelta
+    t = datetime(2026, 11, 30, 10) + timedelta(minutes=minutes)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def human(text, m):
+    return {"type": "user", "timestamp": ts(m), "origin": {"kind": "human"}, "promptSource": "typed",
+            "message": {"role": "user", "content": text}}
+
+
+def says(mid, text, m):
+    return {"type": "assistant", "timestamp": ts(m),
+            "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def use(mid, uid, name, args, m, side=False):
+    e = {"type": "assistant", "timestamp": ts(m),
+         "message": {"id": mid, "role": "assistant", "content": [{"type": "tool_use", "id": uid, "name": name,
+                                                                   "input": args}]}}
+    if side:
+        e["isSidechain"] = True
+    return e
+
+
+def result(uid, body, m, error=False):
+    return {"type": "user", "timestamp": ts(m),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": uid, "content": body,
+                                                     "is_error": error}]}}
+
+
+FIXTURE = [
+    human("fix the tray icon", 0),
+    says("m1", "Looking at the tray code.", 1),
+    use("m1", "u1", "Read", {"file_path": "/repo/src/tray.rs"}, 1),
+    result("u1", "line1\nline2\nSECRET_WORD here\n", 2),
+    use("m2", "u2", "Edit", {"file_path": "/repo/src/tray.rs", "old_string": "a\nb", "new_string": "a\nb\nc"}, 3),
+    result("u2", "The file was updated", 3),
+    use("m3", "u3", "Bash", {"command": "git commit -m 'tray: fix icon'", "description": "Commit the tray fix"}, 4),
+    result("u3", "[rust abc123] tray: fix icon", 4),
+    {"type": "user", "isMeta": True, "timestamp": ts(5),
+     "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback: all good"}]}},
+    human("now the dock badge", 10),
+    use("m4", "u4", "Bash", {"command": "cargo test", "description": "Run the tests"}, 11),
+    result("u4", "error: 1 test failed", 12, error=True),
+    use("m5", "u5", "Read", {"file_path": "/repo/side.rs"}, 12, side=True),
+    use("m6", "u6", "Bash", {"command": "cat big.log", "description": "Read the big log"}, 13),
+    result("u6", BIG, 13),
+    human("and the menu", 200),
+    {"type": "system", "subtype": "compact_boundary", "timestamp": ts(205),
+     "compactMetadata": {"trigger": "auto", "preTokens": 900000}},
+    {"type": "user", "isCompactSummary": True, "timestamp": ts(205),
+     "message": {"role": "user", "content": "This session is being continued from a previous conversation."}},
+    human("after compaction", 206),
+    {"type": "user", "timestamp": ts(207), "origin": {"kind": "task-notification"}, "promptSource": "system",
+     "message": {"role": "user", "content": "<task-notification><summary>Build finished</summary></task-notification>"}},
+]
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "abcdef12-0000-0000-0000-000000000000.jsonl")
+        self.write(FIXTURE)
+        self.s = ctxtree.Session(self.path)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, entries, mode="w"):
+        with open(self.path, mode) as f:
+            for e in entries:
+                f.write(json.dumps(e) + "\n")
+
+    def test_who_starts_a_turn(self):
+        self.assertEqual([t.who for t in self.s.turns], ["you", "you", "you", "you", "task"])
+        self.assertEqual(self.s.turns[0].words, "fix the tray icon")
+
+    def test_calls_fold_to_one_line_each(self):
+        g = [ctxtree.gist(c) for c in self.s.turns[0].calls()]
+        self.assertEqual(g[0], "t1.1 Read: /repo/src/tray.rs → 3 lines")
+        self.assertEqual(g[1], "t1.2 Edit: /repo/src/tray.rs (-2 +3 lines) → ok")
+        self.assertEqual(g[2], "t1.3 Bash: Commit the tray fix → 1 line")
+        self.assertIn("error: error: 1 test failed", ctxtree.gist(self.s.turns[1].calls()[0]))
+
+    def test_episodes_split_at_commits_pauses_and_compactions(self):
+        self.assertEqual(self.s.turns[0].commits, 1)
+        self.assertEqual([[t.node for t in ep] for ep in self.s.episodes()],
+                         [["t1"], ["t2"], ["t3"], ["t4", "t5"]])
+
+    def test_a_tool_call_opens_to_exactly_what_the_transcript_holds(self):
+        out = ctxtree.open_node(self.s, "t1.1")
+        self.assertIn('"file_path": "/repo/src/tray.rs"', out)
+        self.assertTrue(out.endswith("line1\nline2\nSECRET_WORD here\n"))
+        self.assertIn(BIG, ctxtree.open_node(self.s, "t2.2"))
+
+    def test_a_turn_opens_with_its_injected_notes(self):
+        self.assertNotIn("Stop hook feedback", ctxtree.render_turn(self.s.turns[0]))
+        self.assertIn("Stop hook feedback: all good", ctxtree.open_node(self.s, "t1"))
+        self.assertIn("task notification: Build finished", ctxtree.open_node(self.s, "e4"))
+        self.assertIsNone(ctxtree.open_node(self.s, "t9"))
+
+    def test_search_reaches_tool_output(self):
+        hits = ctxtree.search(self.s, "secret_word")
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(hits[0].startswith("t1.1 output:"))
+
+    def test_sidechains_are_left_out(self):
+        self.assertNotIn("u5", [c.id for t in self.s.turns for c in t.calls()])
+
+    def test_the_folded_view_is_much_smaller_and_keeps_every_word(self):
+        folded = ctxtree.fold(self.s, None)[0]
+        self.assertLess(len(folded), self.s.chars / 10)
+        for words in ("fix the tray icon", "now the dock badge", "Looking at the tray code."):
+            self.assertIn(words, folded)
+        self.assertNotIn(BIG, folded)
+
+    def test_check_proves_nothing_is_lost_and_catches_a_stray_result(self):
+        r = ctxtree.check(self.s)
+        self.assertEqual((r["calls"], r["missing_calls"], r["unopened_results"], r["wrong_results"]), (5, 0, 0, 0))
+        self.write([result("nobody", "orphan", 300)], mode="a")
+        self.assertEqual(ctxtree.check(ctxtree.Session(self.path))["unopened_results"], 1)
+
+    def test_nodes_keep_their_ids_as_the_session_grows(self):
+        before = {c.node: ctxtree.gist(c) for t in self.s.turns for c in t.calls()}
+        self.write([human("one more thing", 300), use("m9", "u9", "Read", {"file_path": "/repo/x.rs"}, 301),
+                    result("u9", "x", 302)], mode="a")
+        after = {c.node: ctxtree.gist(c) for t in ctxtree.Session(self.path).turns for c in t.calls()}
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertIn("t6.1", after)
+
+    def test_upto_hides_later_turns_from_every_view(self):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ctxtree.main(["search", self.path, "dock badge|SECRET_WORD", "--upto", "t2"])
+        self.assertIn("t1.1 output", out.getvalue())
+        self.assertNotIn("dock badge", out.getvalue())
+        with self.assertRaises(SystemExit):
+            ctxtree.main(["open", self.path, "t3", "--upto", "t2"])
+
+    def test_prime_tells_the_new_session_how_to_open_and_search(self):
+        p = ctxtree.prime(self.s)[0]
+        self.assertIn("open abcdef12 <node>", p)
+        self.assertIn("search abcdef12", p)
+        self.assertIn("## Map", p)
+
+
+class Slider(unittest.TestCase):
+    """A longer session, so the levels have something to choose between"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "fedcba98-0000-0000-0000-000000000000.jsonl")
+        entries = []
+        for i in range(40):
+            entries += [human("step %d of the work" % (i + 1), i * 60), says("m%d" % i, ("note %d " % i) * 300, i * 60 + 1)]
+        with open(self.path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+        self.s = ctxtree.Session(self.path)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_each_level_holds_more_and_keeps_to_its_size(self):
+        sizes = []
+        for name, tokens in ctxtree.FIXED:
+            text, n, cut, mapped = ctxtree.prime(self.s, tokens)
+            sizes.append(len(text))
+            self.assertIn("### t40 ", text, name)  # the latest turn always shows
+            if tokens:
+                self.assertLessEqual(len(text), tokens * ctxtree.CHARS, name)
+        self.assertEqual(sizes, sorted(sizes))
+        self.assertLess(sizes[0], sizes[-1] / 5)
+        self.assertEqual(ctxtree.prime(self.s, None)[1], 40)
+
+    def test_a_turn_too_big_for_the_level_is_cut_with_a_way_to_open_it(self):
+        with open(self.path, "a") as f:
+            f.write(json.dumps(human("one more", 2500)) + "\n" + json.dumps(says("mx", "y" * 50000, 2501)) + "\n")
+        text, n, cut, _ = ctxtree.prime(ctxtree.Session(self.path), 2000)
+        self.assertTrue(cut)
+        self.assertEqual(n, 1)
+        self.assertIn("characters left out here: open t41 for all of it", text)
+
+    def test_the_map_keeps_its_newest_episodes_when_it_must_be_cut(self):
+        text = ctxtree.fold(self.s, 1000)[0]
+        self.assertIn("older episodes; `show --level max` lists them all", text)
+        self.assertIn("e40 ·", text)
+
+    def test_level_names_sizes_and_what_wins(self):
+        self.assertEqual(ctxtree.budget("high"), 24000)
+        self.assertEqual(ctxtree.budget("30k"), 30000)
+        self.assertIsNone(ctxtree.budget("max"))
+        with self.assertRaises(ValueError):
+            ctxtree.budget("loud")
+        from unittest import mock
+        import contextlib, io
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.dir.name, "CTXTREE_LEVEL": ""}):
+            self.assertEqual(ctxtree.level_in_force(), "auto")
+            with contextlib.redirect_stdout(io.StringIO()):
+                ctxtree.main(["level", "xhigh"])
+            self.assertEqual(ctxtree.level_in_force(), "xhigh")
+            with mock.patch.dict(os.environ, {"CTXTREE_LEVEL": "low"}):
+                self.assertEqual(ctxtree.level_in_force(), "low")
+                self.assertEqual(ctxtree.level_in_force("max"), "max")
+        self.assertIn("[high]", ctxtree.slider("high"))
+
+
+def write_session(path, entries):
+    with open(path, "w") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in entries))
+    return ctxtree.Session(path)
+
+
+def iso(t):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+class ForPeople(unittest.TestCase):
+    """The defaults a person gets without choosing anything"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def session(self, minutes_ago, window=500000):
+        t = time.time() - minutes_ago * 60
+        reply = says("m1", "Done: the badge now counts agents that need you.", 0)
+        reply["timestamp"] = iso(t)
+        reply["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": window,
+                                                                "cache_creation_input_tokens": 0})
+        entries = [dict(human("yes", 0), timestamp=iso(t - 120)),
+                   dict(human("make the dock badge count the agents that need you", 0), timestamp=iso(t - 60)),
+                   reply, dict(human("ok", 0), timestamp=iso(t - 1))]
+        return write_session(os.path.join(self.dir.name, "aaaabbbb-%d.jsonl" % minutes_ago), entries)
+
+    def test_the_card_says_where_you_left_off_and_what_each_way_back_costs(self):
+        cooled = ctxtree.card(self.session(180), "auto")
+        self.assertIn('The task: "make the dock badge count the agents that need you"', cooled)
+        self.assertIn('Last you said: "ok"', cooled)
+        lines = cooled.splitlines()
+        lead = next(i for i, line in enumerate(lines) if line.startswith("Cheaper now"))
+        self.assertIn("start fresh from the folded view", lines[lead])
+        self.assertEqual(lines[lead + 1].strip(), "ctxtree resume")
+        self.assertIn("Going back instead re-caches its whole window: 500k tokens, about $4.00", cooled)
+        warm = ctxtree.card(self.session(10), "auto")
+        self.assertIn("Cheaper now: go straight back while its cache is warm, about 50 more minutes: about $0.10", warm)
+        self.assertIn("claude --resume aaaabbbb", warm)
+        self.assertNotIn("cooled", warm)
+
+    def test_auto_holds_the_current_task_and_stays_in_its_range(self):
+        entries = []
+        for i in range(10):  # one long task: a turn every 5 minutes, so one episode
+            entries += [human("part %d of the task" % i, i * 5), says("m%d" % i, ("detail %d " % i) * 300, i * 5 + 1)]
+        s = write_session(os.path.join(self.dir.name, "cccc.jsonl"), entries)
+        tokens = ctxtree.budget("auto", s)
+        self.assertTrue(8000 <= tokens <= 24000, tokens)
+        text, n, cut, _ = ctxtree.prime(s, tokens)
+        self.assertEqual((n, cut), (10, False))
+        self.assertEqual(ctxtree.budget("auto"), 8000)
+
+    def test_the_default_session_is_the_newest_in_this_folder(self):
+        from unittest import mock
+        folder = os.path.join(self.dir.name, "projects", ctxtree.folder_key("/home/me/work.app"))
+        os.makedirs(folder)
+        old, new, tiny = (os.path.join(folder, n + ".jsonl") for n in ("old", "new", "tiny"))
+        for path, size, t in ((old, 5000, 100), (new, 5000, 200), (tiny, 10, 300)):
+            with open(path, "w") as f:
+                f.write("x" * size)
+            os.utime(path, (t, t))
+        self.assertEqual(ctxtree.folder_key("/home/me/work.app"), "-home-me-work-app")
+        with mock.patch.object(ctxtree, "ROOT", os.path.join(self.dir.name, "projects")):
+            self.assertEqual(ctxtree.newest_here("/home/me/work.app"), new)
+            with self.assertRaises(SystemExit):
+                ctxtree.newest_here("/nowhere")
+
+    def test_resume_writes_a_private_opening_and_starts_claude_there(self):
+        from unittest import mock
+        import contextlib, io, stat
+        s = self.session(180)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}), contextlib.redirect_stdout(out):
+            ctxtree.resume(s, 8000, dry=True)
+        opening = os.path.join(self.dir.name, "ctxtree", "opening-%s.md" % s.id[:8])
+        self.assertEqual(stat.S_IMODE(os.stat(opening).st_mode), 0o600)
+        with open(opening) as f:
+            self.assertIn("## Map", f.read())
+        self.assertIn("claude", out.getvalue())
+        self.assertIn(opening, out.getvalue())
+
+    def test_a_map_line_names_the_task_not_a_reply(self):
+        s = self.session(180)
+        self.assertIn('"make the dock badge count the agents that need you"', ctxtree.episode_line(1, s.turns))
+        self.assertEqual(ctxtree.ago(30), "just now")
+        self.assertEqual(ctxtree.ago(3 * 3600), "3 hours ago")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class Graceful(unittest.TestCase):
+    """The parts that run on their own: status for deskblock, the plugin's hook, runwatch's live sessions"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.dir.name, "projects")
+        self.folder = os.path.join(self.root, ctxtree.folder_key("/home/me/app"))
+        os.makedirs(self.folder)
+        self.patches = [mock.patch.object(ctxtree, "ROOT", self.root),
+                        mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.dir.name, "CTXTREE_LEVEL": "",
+                                                     "XDG_CONFIG_HOME": self.dir.name, "CLAUDE_CODE_SESSION_ID": ""})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.dir.cleanup()
+
+    def session(self, sid, minutes_ago, window=500000, said="make the dock badge count the agents that need you"):
+        t = time.time() - minutes_ago * 60
+        reply = says("m-" + sid, "Done.", 0)
+        reply["timestamp"] = iso(t)
+        reply["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": window,
+                                                                "cache_creation_input_tokens": 0})
+        entries = [dict(human(said, 0), timestamp=iso(t - 60), cwd="/home/me/app"), reply]
+        entries.insert(1, dict(says("m-pad-" + sid, "padding " * 400, 0), timestamp=iso(t - 30)))  # over 2 KB
+        path = os.path.join(self.folder, sid + ".jsonl")
+        write_session(path, entries)
+        os.utime(path, (t, t))
+        return path
+
+    def test_tail_reads_the_end_of_a_log_for_warm_or_cooled(self):
+        path = self.session("s1", 90)
+        i = ctxtree.tail(path)
+        self.assertEqual((i["window"], i["model"], i["cwd"]), (500000, "claude-opus-5-5", "/home/me/app"))
+        self.assertIn("dock badge", i["said"])
+        self.assertAlmostEqual(i["last"], time.time() - 90 * 60, delta=5)
+        self.assertEqual(ctxtree.tail(path, size=100)["model"], None)  # a cut that holds no whole reply: nothing made up
+
+    def test_status_prices_each_way_back_and_remembers_the_opening(self):
+        cooled = ctxtree.status_of(self.session("s1", 90), "auto")
+        self.assertEqual((cooled["warm_usd"], cooled["cold_usd"]), (0.1, 4.0))
+        self.assertGreater(cooled["fresh_tokens"], ctxtree.START)
+        self.assertTrue(os.path.exists(ctxtree.cache_file()))
+        warm = ctxtree.status_of(self.session("s2", 10), "auto")
+        self.assertIsNone(warm["fresh_tokens"])  # warm: going back is the cheaper way, no need to price a fresh start
+
+    def test_the_hook_speaks_only_when_it_helps(self):
+        cooled = self.session("old1", 180)
+        note = ctxtree.hook({"source": "startup", "cwd": "/home/me/app", "session_id": "new1"})
+        context = note["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("old1", context)
+        self.assertIn("search --here", context)
+        self.assertIn("dock badge", context)
+        self.assertIsNone(ctxtree.hook({"source": "startup", "cwd": "/home/me/app", "session_id": "old1"}))
+        self.session("small", 120, window=30000)  # the newest is small: nothing worth a note
+        self.assertIsNone(ctxtree.hook({"source": "startup", "cwd": "/home/me/app", "session_id": "new1"}))
+        said = ctxtree.hook({"source": "resume", "transcript_path": cooled, "context_tokens": 500000,
+                             "prompt_cache_likely_expired": True, "estimated_cache_write_usd": 4.0})
+        self.assertIn("re-caches 500k tokens, about $4.00", said["systemMessage"])
+        self.assertIn("resume old1", said["systemMessage"])
+        self.assertIsNone(ctxtree.hook({"source": "resume", "transcript_path": cooled, "context_tokens": 500000,
+                                        "prompt_cache_likely_expired": False}))
+        self.assertIsNone(ctxtree.hook({"source": "compact"}))
+
+    def test_after_a_compaction_claude_hears_every_turn_still_opens(self):
+        note = ctxtree.hook({"source": "compact", "session_id": "abcdef1234", "cwd": "/home/me/app"})
+        text = note["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("search abcdef12 '<regex>'", text)
+        self.assertIn("open abcdef12 <node>", text)
+
+    def test_after_clear_a_big_session_leaves_its_map_and_a_small_one_nothing(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}), \
+                mock.patch.object(ctxtree.os, "getcwd", return_value="/home/me/app"):
+            self.session("big1", 1)
+            out = ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": "/home/me/app"})
+            note = out["hookSpecificOutput"]["additionalContext"]
+            path = re.search(r"read (\S+opening-big1\.md) first", note).group(1)
+            self.assertTrue(os.path.exists(path))
+            if os.name == "posix":
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertIn("dock badge", note)
+            self.assertIn("ready", out["systemMessage"])
+            self.session("big1", 1, window=20000)
+            self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": "/home/me/app"}))
+            self.session("big1", 30)  # cleared long ago: not this /clear
+            self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": "/home/me/app"}))
+
+    def test_the_hook_command_never_fails_a_session(self):
+        from unittest import mock
+        import contextlib, io
+        for stdin in ("not json", '{"source": "startup", "cwd": "/nowhere"}', ""):
+            out = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out):
+                self.assertEqual(ctxtree.main(["hook"]), 0)
+            self.assertEqual(out.getvalue(), "")
+
+    def test_inside_a_session_this_folder_means_the_others(self):
+        from unittest import mock
+        self.session("aaa111", 30)
+        self.session("bbb222", 5)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "bbb222"}):
+            self.assertEqual(os.path.basename(ctxtree.newest_here("/home/me/app")), "aaa111.jsonl")
+        self.assertEqual(os.path.basename(ctxtree.newest_here("/home/me/app")), "bbb222.jsonl")
+
+    def test_without_runwatch_nothing_is_live_and_the_card_still_works(self):
+        from unittest import mock
+        with mock.patch.object(ctxtree.shutil, "which", return_value=None), \
+                mock.patch.object(ctxtree.os.path, "expanduser", return_value="/no/such/runwatch"):
+            self.assertEqual(ctxtree.live(), {})
+        s = ctxtree.Session(self.session("s1", 90))
+        row = {"state": "needs-input", "reach": {"kind": "tmux", "target": "app:1.1"}}
+        card = ctxtree.card(s, "auto", {"s1": row})
+        self.assertIn("It's still open in tmux session app, waiting for you.", card)
+        self.assertNotIn("still open", ctxtree.card(s, "auto", {}))
+
+    def test_a_fresh_start_is_measured_from_the_folders_own_sessions(self):
+        self.session("a1", 50, window=40000)
+        self.session("a2", 40, window=44000)
+        self.assertEqual(ctxtree.start_tokens(self.folder), ctxtree.START)  # two are too few to go by
+        self.session("a3", 30, window=42000)
+        self.session("resumed", 20, window=500000)  # a resumed session starts big: not a fresh start
+        self.assertEqual(ctxtree.start_tokens(self.folder), 42000)
+
+    def test_one_huge_turn_in_the_middle_doesnt_leave_the_level_empty(self):
+        from unittest import mock
+        path = os.path.join(self.folder, "huge.jsonl")
+        write_session(path, [human("first, small", 0), says("m1", "ok", 1),
+                             human("then a long run", 10), says("m2", "z" * 60000, 11),
+                             human("last, small", 20), says("m3", "done", 21)])
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}):
+            text, n, cut, _ = ctxtree.fold(ctxtree.Session(path), 8000)
+        self.assertTrue(cut)
+        self.assertEqual(n, 2)  # the last turn whole, the huge one cut to fit
+        self.assertIn("characters left out here: open t2 for all of it", text)
+        self.assertGreater(len(text), 8000 * ctxtree.CHARS * 0.8)  # the room is used, not left empty
+
+    def test_status_and_level_work_with_no_session_given(self):
+        from unittest import mock
+        import contextlib, io
+        self.session("s1", 90)
+        out = io.StringIO()
+        with mock.patch.object(ctxtree.os, "getcwd", return_value="/home/me/app"), contextlib.redirect_stdout(out):
+            ctxtree.main(["status", "--json"])
+            ctxtree.main(["level"])
+        rows = json.loads(out.getvalue().splitlines()[0])
+        self.assertEqual(rows[0]["session"], "s1")
+        self.assertIn("[auto]", out.getvalue())
+
+
+class Npx(unittest.TestCase):
+    def test_under_npx_people_are_told_npx_and_agents_get_the_full_path(self):
+        import importlib, shutil
+        from unittest import mock
+        try:
+            with mock.patch.dict(os.environ, {"npm_lifecycle_event": "npx"}), \
+                    mock.patch.object(shutil, "which", return_value="/cache/_npx/1/node_modules/.bin/ctxtree"):
+                importlib.reload(ctxtree)
+                self.assertEqual(ctxtree.YOU, "npx ctxtree")
+                self.assertTrue(ctxtree.ME.startswith("python3 ") and ctxtree.ME.endswith("ctxtree.py"))
+        finally:
+            importlib.reload(ctxtree)
+        self.assertEqual(ctxtree.YOU, ctxtree.ME)
+
+
+class Plugin(unittest.TestCase):
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    @unittest.skipUnless(os.name == "posix", "the plugin's launcher is a sh script")
+    def test_the_plugin_runs_this_same_file(self):
+        import subprocess
+        link = os.path.join(self.ROOT, "plugin", "ctxtree.py")
+        self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(self.ROOT, "ctxtree.py")))
+        out = subprocess.run([os.path.join(self.ROOT, "plugin", "bin", "ctxtree"), "--version"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(out, "ctxtree " + ctxtree.__version__)
+
+    def test_every_version_number_agrees(self):
+        import re
+        def r(*p):
+            with open(os.path.join(self.ROOT, *p)) as f:
+                return f.read()
+        found = {"package.json": json.loads(r("package.json"))["version"],
+                 "pyproject.toml": re.search(r'^version = "([^"]+)"', r("pyproject.toml"), re.M).group(1),
+                 "plugin.json": json.loads(r("plugin", ".claude-plugin", "plugin.json"))["version"],
+                 "marketplace.json": json.loads(r(".claude-plugin", "marketplace.json"))["plugins"][0]["version"]}
+        self.assertEqual(found, {k: ctxtree.__version__ for k in found})
+
+    def test_under_the_plugin_claude_gets_ctxtree_and_people_the_full_path(self):
+        import importlib, shutil
+        from unittest import mock
+        try:
+            with mock.patch.dict(os.environ, {"CTXTREE_PLUGIN_BIN": "/cache/ctxtree/bin"}), \
+                    mock.patch.object(shutil, "which", return_value=None):
+                importlib.reload(ctxtree)
+                self.assertEqual(ctxtree.ME, "ctxtree")
+                self.assertEqual(ctxtree.YOU, ctxtree.FULL)
+        finally:
+            importlib.reload(ctxtree)
+
+    def test_the_card_with_no_sessions_says_so_and_succeeds(self):
+        import contextlib, io, tempfile
+        from unittest import mock
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(ctxtree, "ROOT", root), \
+                mock.patch.object(ctxtree.os, "getcwd", return_value="/nowhere"), contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main([]), 0)
+        self.assertIn("No Claude Code sessions for this folder yet", out.getvalue())
+
+
+class Shape(unittest.TestCase):
+    """The commands as people meet them: the card for a named session, help, show --opening, level"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def run_main(self, argv):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ctxtree.main(argv)
+        return code, out.getvalue()
+
+    def test_a_named_session_card_names_it_in_its_commands(self):
+        s = write_session(os.path.join(self.dir.name, "abcdef12.jsonl"),
+                          [human("make the dock badge count the agents that need you", 0), says("m1", "x" * 3000, 1)])
+        s.window = 500000
+        text = ctxtree.card(s, "auto", named=True)
+        self.assertIn("ctxtree resume abcdef12", text)
+        self.assertIn("ctxtree show abcdef12", text)
+
+    def test_the_task_skips_stretches_of_background_notices(self):
+        notice = human("<task-notification><summary>job done</summary></task-notification>", 200)
+        notice["origin"] = {"kind": "task-notification"}
+        s = write_session(os.path.join(self.dir.name, "bbbb.jsonl"),
+                          [human("move the billing webhooks to the new queue", 0), says("m1", "ok " * 900, 1), notice])
+        self.assertIn('The task: "move the billing webhooks to the new queue"', ctxtree.card(s, "auto"))
+
+    def test_help_lists_commands_for_you_and_for_tools(self):
+        code, out = self.run_main(["--help"])
+        self.assertEqual(code, 0)
+        self.assertLess(out.index("For you:"), out.index("For Claude and other tools:"))
+        self.assertNotIn("positional arguments", out)
+
+
+class Report(unittest.TestCase):
+    def reply(self, mid, m, read, write, hour=True, model="claude-opus-5-5"):
+        e = says(mid, "ok", m)
+        e["message"].update(model=model, usage={"input_tokens": 0, "output_tokens": 100, "cache_read_input_tokens": read,
+                                                "cache_creation_input_tokens": write,
+                                                "cache_creation": {"ephemeral_1h_input_tokens": write if hour else 0}})
+        return e
+
+    def test_a_return_after_the_hour_is_a_lapse_and_a_warm_one_is_not(self):
+        import time as _t
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as root:
+            folder = os.path.join(root, "-home-me-app")
+            os.makedirs(folder)
+            entries = [dict(self.reply("a", 0, 0, 400000), cwd="/home/me/app"),
+                       self.reply("b", 30, 400000, 1000),             # 30 minutes later: warm, read back
+                       self.reply("c", 150, 0, 401000),               # two hours later: re-cached, a lapse
+                       {"type": "system", "subtype": "compact_boundary", "timestamp": ts(151)},
+                       self.reply("d", 400, 0, 50000)]                # after a compaction: not counted
+            with open(os.path.join(folder, "s1.jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(e) for e in entries) + "\n")
+            now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc).timestamp() + 401 * 60
+            r = ctxtree.report(7, root=root, now=now)
+        self.assertEqual(r["lapses"], 1)
+        self.assertEqual(r["biggest"][0]["folder"], "app")
+        self.assertAlmostEqual(r["lapse_usd"], 401000 * (8 - 0.2) / 1e6, places=4)
+        self.assertIn("1 time, you went back to a session after its cache had cooled. Reading it back", ctxtree.say_report(r))
+
+
+class Secrets(unittest.TestCase):
+    def test_views_mask_keys_and_tokens_and_open_keeps_them(self):
+        key = "sk-ant-" + "a1B2c3D4e5" * 4
+        text = ctxtree.masked("curl -H 'x-api-key: %s' https://x ; export GH=ghp_%s ; db?password=hunter2hunter2&x=1" %
+                              (key, "Z" * 36))
+        self.assertNotIn(key, text)
+        self.assertNotIn("ghp_", text)
+        self.assertNotIn("hunter2hunter2", text)
+        self.assertEqual(text.count("[masked: open its node for the exact text]"), 3)
+        self.assertEqual(ctxtree.masked("a plain sentence about sk- prefixes and tokens"),
+                         "a plain sentence about sk- prefixes and tokens")
+        with tempfile.TemporaryDirectory() as d:
+            s = write_session(os.path.join(d, "abc123.jsonl"), [human("use key %s" % key, 0), says("m1", "ok", 1)])
+            self.assertIn(key, ctxtree.open_node(s, "t1"))
+
+
+class StatusLine(unittest.TestCase):
+    def test_warm_then_near_the_end_then_cooled(self):
+        now = 1_800_000_000
+        info = {"model": {"id": "claude-opus-5-5"}, "transcript_path": "/no/such/file.jsonl",
+                "prompt_cache": {"expires_at": now + 23 * 60 + 5, "recache_tokens_if_cold": 612000}}
+        self.assertEqual(ctxtree.statusline(info, now), "cache warm 23m")
+        info["prompt_cache"]["expires_at"] = now + 5 * 60
+        self.assertEqual(ctxtree.statusline(info, now), "cache cools in 6m: then $4.90 to come back")
+        info["prompt_cache"]["expires_at"] = now - 60
+        self.assertEqual(ctxtree.statusline(info, now), "cache cooled: the next message re-caches $4.90")
+        self.assertEqual(ctxtree.statusline({}, now), "")
+
+
+class Mcp(unittest.TestCase):
+    def test_the_server_lists_its_tools_answers_calls_and_survives_a_bad_one(self):
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            write_session(os.path.join(d, "abcdef12.jsonl"), [human("move the billing webhooks", 0), says("m1", "ok", 1)])
+            lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                     {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                     {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                     {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                      "params": {"name": "open", "arguments": {"session": "/no/such.jsonl", "node": "t1"}}},
+                     {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                      "params": {"name": "open", "arguments": {"session": "abcdef12", "node": "t1"}}},
+                     {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                      "params": {"name": "show", "arguments": {"session": os.path.join(d, "abcdef12.jsonl")}}}]
+            out = io.StringIO()
+            from unittest import mock
+            with mock.patch.object(ctxtree, "ROOT", os.path.dirname(d)), \
+                    mock.patch.object(ctxtree, "find_session", lambda arg: os.path.join(d, "abcdef12.jsonl") if arg == "abcdef12" else None):
+                ctxtree.mcp(io.StringIO("\n".join(json.dumps(x) for x in lines) + "\n"), out)
+        replies = [json.loads(x) for x in out.getvalue().splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1, 2, 3, 4, 5])
+        self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "ctxtree")
+        self.assertEqual([t["name"] for t in replies[1]["result"]["tools"]], ["search", "open", "show", "report"])
+        self.assertTrue(replies[2]["result"]["isError"])
+        self.assertIn("billing webhooks", replies[3]["result"]["content"][0]["text"])
+        self.assertTrue(replies[4]["result"]["isError"])  # a path, not an id: refused
+
+
+class Titles(unittest.TestCase):
+    def test_titles_name_each_stretch_once_and_the_map_keeps_the_exact_words(self):
+        from unittest import mock
+        sent = []
+
+        def fake_claude(text):
+            sent.append(text)
+            return json.dumps({"result": '```json\n{"e1": "Moved billing webhooks to queue"}\n```',
+                               "usage": {"input_tokens": 900, "output_tokens": 20}})
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            key = "sk-ant-" + "x1Y2z3" * 5
+            s = write_session(os.path.join(d, "abcdef12.jsonl"),
+                              [human("move the billing webhooks to the new queue, key %s" % key, 0), says("m1", "ok", 1)])
+            titles, new, usage = ctxtree.make_titles(s, run=fake_claude)
+            self.assertEqual((new, usage["output_tokens"]), (1, 20))
+            self.assertNotIn(key, sent[0])
+            self.assertEqual(ctxtree.make_titles(s, run=fake_claude)[1], 0)  # nothing new: no second call
+            self.assertEqual(len(sent), 1)
+            line = ctxtree.episode_line(1, s.episodes()[0], titles[ctxtree.span(s.episodes()[0])])
+        self.assertIn("Moved billing webhooks to queue", line)
+        self.assertIn('"move the billing webhooks', line)
+
+
+class Codex(unittest.TestCase):
+    def test_a_codex_log_reads_like_a_claude_one_and_opens_exactly(self):
+        rows = [{"type": "session_meta", "timestamp": "2026-11-30T10:00:00Z",
+                 "payload": {"id": "019abcde-1111-2222-3333-444455556666", "cwd": "/home/me/app"}},
+                {"type": "turn_context", "timestamp": "2026-11-30T10:00:01Z", "payload": {"cwd": "/home/me/app", "model": "gpt-5"}},
+                {"type": "event_msg", "timestamp": "2026-11-30T10:00:02Z",
+                 "payload": {"type": "user_message", "message": "move the billing webhooks to the new queue"}},
+                {"type": "response_item", "timestamp": "2026-11-30T10:00:03Z",
+                 "payload": {"type": "function_call", "id": "fc1", "call_id": "c1", "name": "shell",
+                             "arguments": json.dumps({"command": ["npm", "test"]})}},
+                {"type": "response_item", "timestamp": "2026-11-30T10:00:04Z",
+                 "payload": {"type": "function_call_output", "call_id": "c1", "output": "12 passed"}},
+                {"type": "event_msg", "timestamp": "2026-11-30T10:00:05Z",
+                 "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 182000}}}},
+                {"type": "response_item", "timestamp": "2026-11-30T10:00:06Z",
+                 "payload": {"type": "message", "role": "assistant", "id": "m1", "content": [{"type": "output_text", "text": "Tests pass."}]}}]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "rollout-2026-11-30T10-00-00-019abcde-1111-2222-3333-444455556666.jsonl")
+            with open(path, "w") as f:
+                f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+            s = ctxtree.Session(path)
+            self.assertEqual((s.id[:8], s.cwd, s.window, s.model), ("019abcde", "/home/me/app", 182000, "gpt-5"))
+            self.assertEqual(s.turns[0].who, "you")
+            self.assertIn("12 passed", ctxtree.open_node(s, "t1.1"))
+            r = ctxtree.check(s)
+            self.assertEqual((r["calls"], r["missing_calls"], r["unopened_results"], r["wrong_results"]), (1, 0, 0, 0))

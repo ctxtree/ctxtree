@@ -1,0 +1,18 @@
+{
+  "name": "ctxtree",
+  "description": "Pick up a cooled Claude Code session from a folded, lossless map instead of re-reading its whole window, and let Claude search earlier sessions word for word. Nothing is summarized away.",
+  "version": "0.2.0",
+  "author": {
+    "name": "CodeWheel"
+  },
+  "homepage": "https://ctxtree.com",
+  "repository": "https://github.com/ctxtree/ctxtree",
+  "license": "Apache-2.0",
+  "keywords": [
+    "context",
+    "prompt-cache",
+    "history",
+    "sessions",
+    "resume"
+  ]
+}
