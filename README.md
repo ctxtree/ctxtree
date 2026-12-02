@@ -15,7 +15,7 @@ and opens the rest when it needs to. Nothing is summarized away: every part open
 
 ```sh
 pipx install ctxtree       # recommended
-npx ctxtree                # nothing to install; needs Node, and Python 3.8 or newer
+npx ctxtree                # nothing to install; needs Node, and Python 3.8 or newer (on Windows, use pipx)
 ```
 
 If you use uv, `uvx ctxtree` runs it without installing it. In Claude Code 2.1.275 or newer, the plugin adds the history skill, `/ctxtree:where` and the start-up hook, and

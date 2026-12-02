@@ -10,10 +10,8 @@ jobs:
           - { os: ubuntu-latest, python: "3.12" }
           - { os: ubuntu-latest, python: "3.13" }
           - { os: macos-latest, python: "3.12" }
-          - { os: windows-latest, python: "3.12", untested: true }
+          - { os: windows-latest, python: "3.12" }
     runs-on: ${{ matrix.os }}
-    # Windows is here to learn where it breaks (folder names, the plugin's sh launcher); it can't fail the build yet
-    continue-on-error: ${{ matrix.untested == true }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
