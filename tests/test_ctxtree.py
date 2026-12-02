@@ -4,6 +4,10 @@ import json, os, re, sys, tempfile, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ctxtree  # noqa: E402
 
+# Made-up project folders, absolute the way this system writes them (D:\home\me\app on Windows)
+APP = os.path.abspath("/home/me/app")
+WORK_APP = os.path.abspath("/home/me/work.app")
+
 BIG = "x" * 20000
 
 
@@ -276,16 +280,16 @@ class ForPeople(unittest.TestCase):
 
     def test_the_default_session_is_the_newest_in_this_folder(self):
         from unittest import mock
-        folder = os.path.join(self.dir.name, "projects", ctxtree.folder_key("/home/me/work.app"))
+        folder = os.path.join(self.dir.name, "projects", ctxtree.folder_key(WORK_APP))
         os.makedirs(folder)
         old, new, tiny = (os.path.join(folder, n + ".jsonl") for n in ("old", "new", "tiny"))
         for path, size, t in ((old, 5000, 100), (new, 5000, 200), (tiny, 10, 300)):
             with open(path, "w") as f:
                 f.write("x" * size)
             os.utime(path, (t, t))
-        self.assertEqual(ctxtree.folder_key("/home/me/work.app"), "-home-me-work-app")
+        self.assertEqual(ctxtree.folder_key(WORK_APP), "-home-me-work-app")
         with mock.patch.object(ctxtree, "ROOT", os.path.join(self.dir.name, "projects")):
-            self.assertEqual(ctxtree.newest_here("/home/me/work.app"), new)
+            self.assertEqual(ctxtree.newest_here(WORK_APP), new)
             with self.assertRaises(SystemExit):
                 ctxtree.newest_here("/nowhere")
 
@@ -297,7 +301,8 @@ class ForPeople(unittest.TestCase):
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}), contextlib.redirect_stdout(out):
             ctxtree.resume(s, 8000, dry=True)
         opening = os.path.join(self.dir.name, "ctxtree", "opening-%s.md" % s.id[:8])
-        self.assertEqual(stat.S_IMODE(os.stat(opening).st_mode), 0o600)
+        if os.name == "posix":  # Windows has no such modes; its user folders are private by their own rules
+            self.assertEqual(stat.S_IMODE(os.stat(opening).st_mode), 0o600)
         with open(opening) as f:
             self.assertIn("## Map", f.read())
         self.assertIn("claude", out.getvalue())
@@ -321,7 +326,7 @@ class Graceful(unittest.TestCase):
         from unittest import mock
         self.dir = tempfile.TemporaryDirectory()
         self.root = os.path.join(self.dir.name, "projects")
-        self.folder = os.path.join(self.root, ctxtree.folder_key("/home/me/app"))
+        self.folder = os.path.join(self.root, ctxtree.folder_key(APP))
         os.makedirs(self.folder)
         self.patches = [mock.patch.object(ctxtree, "ROOT", self.root),
                         mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.dir.name, "CTXTREE_LEVEL": "",
@@ -340,7 +345,7 @@ class Graceful(unittest.TestCase):
         reply["timestamp"] = iso(t)
         reply["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": window,
                                                                 "cache_creation_input_tokens": 0})
-        entries = [dict(human(said, 0), timestamp=iso(t - 60), cwd="/home/me/app"), reply]
+        entries = [dict(human(said, 0), timestamp=iso(t - 60), cwd=APP), reply]
         entries.insert(1, dict(says("m-pad-" + sid, "padding " * 400, 0), timestamp=iso(t - 30)))  # over 2 KB
         path = os.path.join(self.folder, sid + ".jsonl")
         write_session(path, entries)
@@ -350,7 +355,7 @@ class Graceful(unittest.TestCase):
     def test_tail_reads_the_end_of_a_log_for_warm_or_cooled(self):
         path = self.session("s1", 90)
         i = ctxtree.tail(path)
-        self.assertEqual((i["window"], i["model"], i["cwd"]), (500000, "claude-opus-5-5", "/home/me/app"))
+        self.assertEqual((i["window"], i["model"], i["cwd"]), (500000, "claude-opus-5-5", APP))
         self.assertIn("dock badge", i["said"])
         self.assertAlmostEqual(i["last"], time.time() - 90 * 60, delta=5)
         self.assertEqual(ctxtree.tail(path, size=100)["model"], None)  # a cut that holds no whole reply: nothing made up
@@ -365,14 +370,14 @@ class Graceful(unittest.TestCase):
 
     def test_the_hook_speaks_only_when_it_helps(self):
         cooled = self.session("old1", 180)
-        note = ctxtree.hook({"source": "startup", "cwd": "/home/me/app", "session_id": "new1"})
+        note = ctxtree.hook({"source": "startup", "cwd": APP, "session_id": "new1"})
         context = note["hookSpecificOutput"]["additionalContext"]
         self.assertIn("old1", context)
         self.assertIn("search --here", context)
         self.assertIn("dock badge", context)
-        self.assertIsNone(ctxtree.hook({"source": "startup", "cwd": "/home/me/app", "session_id": "old1"}))
+        self.assertIsNone(ctxtree.hook({"source": "startup", "cwd": APP, "session_id": "old1"}))
         self.session("small", 120, window=30000)  # the newest is small: nothing worth a note
-        self.assertIsNone(ctxtree.hook({"source": "startup", "cwd": "/home/me/app", "session_id": "new1"}))
+        self.assertIsNone(ctxtree.hook({"source": "startup", "cwd": APP, "session_id": "new1"}))
         said = ctxtree.hook({"source": "resume", "transcript_path": cooled, "context_tokens": 500000,
                              "prompt_cache_likely_expired": True, "estimated_cache_write_usd": 4.0})
         self.assertIn("re-caches 500k tokens, about $4.00", said["systemMessage"])
@@ -382,7 +387,7 @@ class Graceful(unittest.TestCase):
         self.assertIsNone(ctxtree.hook({"source": "compact"}))
 
     def test_after_a_compaction_claude_hears_every_turn_still_opens(self):
-        note = ctxtree.hook({"source": "compact", "session_id": "abcdef1234", "cwd": "/home/me/app"})
+        note = ctxtree.hook({"source": "compact", "session_id": "abcdef1234", "cwd": APP})
         text = note["hookSpecificOutput"]["additionalContext"]
         self.assertIn("search abcdef12 '<regex>'", text)
         self.assertIn("open abcdef12 <node>", text)
@@ -390,9 +395,9 @@ class Graceful(unittest.TestCase):
     def test_after_clear_a_big_session_leaves_its_map_and_a_small_one_nothing(self):
         from unittest import mock
         with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}), \
-                mock.patch.object(ctxtree.os, "getcwd", return_value="/home/me/app"):
+                mock.patch.object(ctxtree.os, "getcwd", return_value=APP):
             self.session("big1", 1)
-            out = ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": "/home/me/app"})
+            out = ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": APP})
             note = out["hookSpecificOutput"]["additionalContext"]
             path = re.search(r"read (\S+opening-big1\.md) first", note).group(1)
             self.assertTrue(os.path.exists(path))
@@ -401,9 +406,9 @@ class Graceful(unittest.TestCase):
             self.assertIn("dock badge", note)
             self.assertIn("ready", out["systemMessage"])
             self.session("big1", 1, window=20000)
-            self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": "/home/me/app"}))
+            self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": APP}))
             self.session("big1", 30)  # cleared long ago: not this /clear
-            self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": "/home/me/app"}))
+            self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": APP}))
 
     def test_the_hook_command_never_fails_a_session(self):
         from unittest import mock
@@ -419,8 +424,8 @@ class Graceful(unittest.TestCase):
         self.session("aaa111", 30)
         self.session("bbb222", 5)
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "bbb222"}):
-            self.assertEqual(os.path.basename(ctxtree.newest_here("/home/me/app")), "aaa111.jsonl")
-        self.assertEqual(os.path.basename(ctxtree.newest_here("/home/me/app")), "bbb222.jsonl")
+            self.assertEqual(os.path.basename(ctxtree.newest_here(APP)), "aaa111.jsonl")
+        self.assertEqual(os.path.basename(ctxtree.newest_here(APP)), "bbb222.jsonl")
 
     def test_without_runwatch_nothing_is_live_and_the_card_still_works(self):
         from unittest import mock
@@ -459,7 +464,7 @@ class Graceful(unittest.TestCase):
         import contextlib, io
         self.session("s1", 90)
         out = io.StringIO()
-        with mock.patch.object(ctxtree.os, "getcwd", return_value="/home/me/app"), contextlib.redirect_stdout(out):
+        with mock.patch.object(ctxtree.os, "getcwd", return_value=APP), contextlib.redirect_stdout(out):
             ctxtree.main(["status", "--json"])
             ctxtree.main(["level"])
         rows = json.loads(out.getvalue().splitlines()[0])
@@ -582,7 +587,7 @@ class Report(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             folder = os.path.join(root, "-home-me-app")
             os.makedirs(folder)
-            entries = [dict(self.reply("a", 0, 0, 400000), cwd="/home/me/app"),
+            entries = [dict(self.reply("a", 0, 0, 400000), cwd=APP),
                        self.reply("b", 30, 400000, 1000),             # 30 minutes later: warm, read back
                        self.reply("c", 150, 0, 401000),               # two hours later: re-cached, a lapse
                        {"type": "system", "subtype": "compact_boundary", "timestamp": ts(151)},
@@ -680,8 +685,8 @@ class Titles(unittest.TestCase):
 class Codex(unittest.TestCase):
     def test_a_codex_log_reads_like_a_claude_one_and_opens_exactly(self):
         rows = [{"type": "session_meta", "timestamp": "2026-11-30T10:00:00Z",
-                 "payload": {"id": "019abcde-1111-2222-3333-444455556666", "cwd": "/home/me/app"}},
-                {"type": "turn_context", "timestamp": "2026-11-30T10:00:01Z", "payload": {"cwd": "/home/me/app", "model": "gpt-5"}},
+                 "payload": {"id": "019abcde-1111-2222-3333-444455556666", "cwd": APP}},
+                {"type": "turn_context", "timestamp": "2026-11-30T10:00:01Z", "payload": {"cwd": APP, "model": "gpt-5"}},
                 {"type": "event_msg", "timestamp": "2026-11-30T10:00:02Z",
                  "payload": {"type": "user_message", "message": "move the billing webhooks to the new queue"}},
                 {"type": "response_item", "timestamp": "2026-11-30T10:00:03Z",

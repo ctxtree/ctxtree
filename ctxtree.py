@@ -53,7 +53,8 @@ def installed():
     return shutil.which("ctxtree", path=os.pathsep.join(dirs))
 
 
-FULL = "python3 " + HERE.replace(os.path.expanduser("~"), "~", 1)
+# The command that runs this file: on Windows, python (python3 is often missing there) and the full path (no ~)
+FULL = ("python \"%s\"" % HERE) if os.name == "nt" else "python3 " + HERE.replace(os.path.expanduser("~"), "~", 1)
 # How an agent runs this: plain ctxtree when it's on its PATH (installed, or the plugin's), else this file in full
 ME = "ctxtree" if (PLUGIN_BIN or installed()) and not NPX else FULL
 # How a person runs it again
@@ -160,7 +161,7 @@ def entries(path, codex=None):
     its lines, into the shape Claude Code writes, so everything else reads both; `codex` collects its id, model and
     window."""
     state = codex if codex is not None else {}
-    with open(path, errors="replace") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line_no, line in enumerate(f, 1):
             try:
                 e = json.loads(line)
@@ -449,7 +450,7 @@ def level_in_force(flag=None):
     if os.environ.get("CTXTREE_LEVEL"):
         return os.environ["CTXTREE_LEVEL"]
     try:
-        with open(config_path()) as f:
+        with open(config_path(), encoding="utf-8") as f:
             for line in f:
                 key, _, value = line.partition("=")
                 if key.strip() == "level" and value.strip():
@@ -726,7 +727,7 @@ def titles_file():
 
 def load_titles(sid):
     try:
-        with open(titles_file()) as f:
+        with open(titles_file(), encoding="utf-8") as f:
             return json.load(f).get(sid, {})
     except (OSError, ValueError):
         return {}
@@ -758,13 +759,13 @@ def make_titles(s, run=None):
     got = json.loads(text[text.index("{"):text.rindex("}") + 1])
     new = {span(ep): one_line(str(got["e%d" % i]), 60) for i, ep in todo if got.get("e%d" % i)}
     try:
-        with open(titles_file()) as f:
+        with open(titles_file(), encoding="utf-8") as f:
             everything = json.load(f)
     except (OSError, ValueError):
         everything = {}
     everything.setdefault(s.id, {}).update(new)
     os.makedirs(os.path.dirname(titles_file()), exist_ok=True)
-    with open(titles_file(), "w") as f:
+    with open(titles_file(), "w", encoding="utf-8") as f:
         json.dump(everything, f)
     return everything[s.id], len(new), reply.get("usage") or {}
 
@@ -781,7 +782,7 @@ def start_tokens(folder):
     sizes = []
     for path in sorted(glob.glob(os.path.join(folder, "*.jsonl")), key=os.path.getmtime, reverse=True)[:12]:
         try:
-            with open(path, errors="replace") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 for line in f:
                     if '"usage"' not in line:
                         continue
@@ -806,7 +807,7 @@ def opening_tokens(path, level):
     size and level, so a session that has stopped changing is read in full once. The file keeps only numbers."""
     key, st = os.path.realpath(path), os.stat(path)
     try:
-        with open(cache_file()) as f:
+        with open(cache_file(), encoding="utf-8") as f:
             known = json.load(f)
     except (OSError, ValueError):
         known = {}
@@ -817,7 +818,7 @@ def opening_tokens(path, level):
     known = {k: v for k, v in known.items() if os.path.exists(k)}
     known[key] = [st.st_size, int(st.st_mtime), level, tokens]
     os.makedirs(os.path.dirname(cache_file()), mode=0o700, exist_ok=True)
-    with open(cache_file() + ".new", "w") as f:
+    with open(cache_file() + ".new", "w", encoding="utf-8") as f:
         json.dump(known, f)
     os.replace(cache_file() + ".new", cache_file())
     return tokens
@@ -923,7 +924,7 @@ def masked(text):
 def write_opening(s, tokens):
     """The opening message, in a file only you can read (it can be bigger than a command line holds)"""
     path = os.path.join(state_dir(), "opening-%s.md" % s.id[:8])
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         f.write(masked(prime(s, tokens)[0]))
     os.chmod(path, 0o600)
     return path
@@ -948,12 +949,14 @@ def resume(s, tokens, dry=False, upto=None, level=None):
         return 0
     if not shutil.which("claude"):
         sys.exit("claude isn't on your PATH. The opening is in %s" % path)
-    w = ways_back(s, level or "auto", opening=len(open(path).read()) // CHARS)
+    w = ways_back(s, level or "auto", opening=len(open(path, encoding="utf-8").read()) // CHARS)
     if s.window and w["fresh_usd"] is not None and w["back_usd"] is not None:
         print("Starting fresh: about %dk tokens, $%.2f at list price, against $%.2f to go back%s." % (
             w["fresh"] // 1000, w["fresh_usd"], w["back_usd"],
             " (it's still warm, so going back was the cheaper way)" if w["back_first"] else ""))
     os.chdir(folder)
+    if os.name == "nt":  # Windows has no exec: run Claude Code as a child, and end when it ends
+        sys.exit(subprocess.call([shutil.which("claude"), ask]))
     os.execvp("claude", ["claude", ask])
 
 
@@ -1128,7 +1131,7 @@ def main(argv):
             except ValueError as e:
                 sys.exit(str(e))
             os.makedirs(os.path.dirname(config_path()), exist_ok=True)
-            with open(config_path(), "w") as f:
+            with open(config_path(), "w", encoding="utf-8") as f:
                 f.write("# ctxtree: how much the opening message holds. auto, low, medium, high, xhigh, max or a "
                         "size such as 30k.\nlevel = %s\n" % a.name)
             print(slider(a.name))
@@ -1349,7 +1352,7 @@ def report(days=7, root=None, now=None):
         if os.path.getmtime(path) < since:
             continue
         replies, order, folder, after_compact = {}, [], None, False
-        with open(path, errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if '"assistant"' not in line and '"compact_boundary"' not in line:
                     continue
@@ -1424,6 +1427,9 @@ def entry():
     import signal
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # piped into head: stop quietly
+    for stream in (sys.stdout, sys.stderr):  # a console that can't show a character gets a ? instead of an error
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     sys.exit(main(sys.argv[1:]))
 
 
