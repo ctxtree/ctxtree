@@ -1,6 +1,7 @@
 name: publish
-# A version tag (v0.2.2) publishes that version to PyPI and npm. No token is stored anywhere: both registries trust
-# this workflow (trusted publishing), set up once on pypi.org and npmjs.com for ctxtree/ctxtree, publish.yml.
+# A version tag (v0.2.2) publishes that version to PyPI, and stages it on npm for the owner to approve there. No token
+# is stored anywhere: both registries trust this workflow (trusted publishing), set up once on pypi.org and npmjs.com
+# for ctxtree/ctxtree, publish.yml. On npm the workflow may only stage (publish and dist-tag left unchecked).
 on:
   push:
     tags: ["v*"]

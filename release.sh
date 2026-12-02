@@ -13,3 +13,4 @@ python3 -m unittest discover -s tests   # includes: every version number agrees
 git tag "v$v"
 git push origin "v$v"
 echo "== v$v tagged and pushed. It publishes here: https://github.com/ctxtree/ctxtree/actions/workflows/publish.yml"
+echo "   PyPI gets it directly. npm stages it: approve it at https://www.npmjs.com/package/ctxtree to publish it."
