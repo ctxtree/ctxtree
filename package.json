@@ -10,8 +10,19 @@
     "README.md",
     "LICENSE"
   ],
-  "keywords": ["claude-code", "claude", "prompt-cache", "context", "agents"],
+  "keywords": [
+    "claude-code",
+    "claude",
+    "prompt-cache",
+    "context",
+    "agents"
+  ],
   "author": "CodeWheel",
   "license": "Apache-2.0",
-  "homepage": "https://ctxtree.com"
+  "homepage": "https://ctxtree.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ctxtree/ctxtree.git"
+  },
+  "bugs": "https://github.com/ctxtree/ctxtree/issues"
 }

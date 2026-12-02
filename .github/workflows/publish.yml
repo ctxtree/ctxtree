@@ -1,7 +1,10 @@
 name: publish
-# A version tag (v0.2.2) publishes that version to PyPI, and stages it on npm for the owner to approve there. No token
-# is stored anywhere: both registries trust this workflow (trusted publishing), set up once on pypi.org and npmjs.com
-# for ctxtree/ctxtree, publish.yml. On npm the workflow may only stage (publish and dist-tag left unchecked).
+# A version tag (v0.2.2) stages that version on npm for the owner to approve there, then publishes it to PyPI. No
+# token is stored anywhere: both registries trust this workflow (trusted publishing), set up once on pypi.org and
+# npmjs.com for ctxtree/ctxtree, publish.yml, environment release. On npm the workflow may only stage (publish and
+# dist-tag left unchecked), so the command is `npm stage publish`: a plain `npm publish` is refused there.
+# npm goes first because a staged version can be rejected and a PyPI version can never be taken back: if staging
+# fails, nothing has gone out.
 on:
   push:
     tags: ["v*"]
@@ -23,10 +26,10 @@ jobs:
           test "v$(python -c 'import json; print(json.load(open("package.json"))["version"])')" = "$GITHUB_REF_NAME"
       - name: Build
         run: python -m pip install build && python -m build
-      - uses: pypa/gh-action-pypi-publish@release/v1
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
-      - name: Publish to npm
-        run: npm install -g npm@latest && npm publish --provenance --access public
+      - name: Stage on npm (the owner approves it on npmjs.com)
+        run: npm install -g npm@latest && npm stage publish --provenance --access public
+      - uses: pypa/gh-action-pypi-publish@release/v1

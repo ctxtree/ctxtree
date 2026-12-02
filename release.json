@@ -1,0 +1,29 @@
+{
+  "name": "ctxtree",
+  "session": "ctxtree",
+  "remote": "origin",
+  "branch": "main",
+  "version": "python3 -c \"import json; print(json.load(open('package.json'))['version'])\"",
+  "tag": "v{version}",
+  "sawbuck": "0.2.11",
+  "preflight": [
+    {"what": "the tests (every version number agrees)", "run": "python3 -m unittest discover -s tests"},
+    {"what": "ctxtree.py says {version}", "run": "test \"$(python3 ctxtree.py --version)\" = \"ctxtree {version}\""},
+    {"what": "CI passed for this commit on every system (test.yml)", "run": "test \"$(gh run list -R ctxtree/ctxtree --workflow test.yml --commit \"$(git rev-parse HEAD)\" --json conclusion -q 'map(.conclusion) | (length > 0 and all(. == \"success\"))')\" = true", "real_only": true}
+  ],
+  "ships": "npm pack --dry-run 2>&1 | tail -40",
+  "after": [
+    {"what": "the publish workflow for v{version} ended in success", "run": "c=$(gh run list -R ctxtree/ctxtree --workflow publish.yml --branch v{version} --limit 1 --json conclusion -q '.[0].conclusion // \"\"'); [ \"$c\" = success ] && exit 0; [ -z \"$c\" ] && exit 75; echo \"the publish run ended: $c\"; exit 1", "stops": true},
+    {"what": "PyPI serves {version}", "run": "curl -fsS https://pypi.org/pypi/ctxtree/{version}/json > /dev/null"},
+    {"what": "a fresh install from PyPI runs {version}", "run": "test \"$(pipx run --no-cache --spec ctxtree=={version} ctxtree --version 2>/dev/null)\" = \"ctxtree {version}\""},
+    {"what": "npm serves {version} (after the owner approves the staged version on npmjs.com)", "run": "test \"$(npm view ctxtree@{version} version)\" = {version}"},
+    {"what": "npx runs {version}", "run": "test \"$(npx -y ctxtree@{version} --version 2>/dev/null)\" = \"ctxtree {version}\""},
+    {"what": "ctxtree.com serves this commit's home page", "run": "test \"$(curl -fsS https://ctxtree.com/ | sha256sum)\" = \"$(sha256sum < site/index.html)\""}
+  ],
+  "after_minutes": 30,
+  "way_back": [
+    "PyPI: yank {version} at https://pypi.org/manage/project/ctxtree/releases/ (a version number is never free again)",
+    "npm, while it is only staged: reject {version} at https://www.npmjs.com/package/ctxtree",
+    "npm, once it is out: npm deprecate ctxtree@{version} \"<why>\""
+  ]
+}
