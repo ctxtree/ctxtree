@@ -9,7 +9,7 @@
   "metrics": [
     {
       "name": "tests_pass",
-      "cmd": "pytest -q",
+      "cmd": "python3 -m unittest discover -s tests",
       "extract": "exit",
       "direction": "pass",
       "guard": true
