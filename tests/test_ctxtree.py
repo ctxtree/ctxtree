@@ -11,6 +11,17 @@ WORK_APP = os.path.abspath("/home/me/work.app")
 BIG = "x" * 20000
 
 
+def plain_environment(test):
+    """For a test that reloads ctxtree: start without the variables npx and the plugin's launcher set, so the suite
+    passes however it was started (npx sets npm_lifecycle_event for everything it runs)"""
+    from unittest import mock
+    env = mock.patch.dict(os.environ)
+    env.start()
+    test.addCleanup(env.stop)
+    for name in ("npm_lifecycle_event", "CTXTREE_PLUGIN_BIN"):
+        os.environ.pop(name, None)
+
+
 def ts(minutes):
     from datetime import datetime, timedelta
     t = datetime(2026, 11, 30, 10) + timedelta(minutes=minutes)
@@ -477,6 +488,7 @@ class Npx(unittest.TestCase):
     def test_under_npx_people_are_told_npx_and_agents_get_the_full_path(self):
         import importlib, shutil
         from unittest import mock
+        plain_environment(self)
         try:
             with mock.patch.dict(os.environ, {"npm_lifecycle_event": "npx"}), \
                     mock.patch.object(shutil, "which", return_value="/cache/_npx/1/node_modules/.bin/ctxtree"):
@@ -514,6 +526,7 @@ class Plugin(unittest.TestCase):
     def test_under_the_plugin_claude_gets_ctxtree_and_people_the_full_path(self):
         import importlib, shutil
         from unittest import mock
+        plain_environment(self)
         try:
             with mock.patch.dict(os.environ, {"CTXTREE_PLUGIN_BIN": "/cache/ctxtree/bin"}), \
                     mock.patch.object(shutil, "which", return_value=None):
