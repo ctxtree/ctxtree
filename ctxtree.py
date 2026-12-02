@@ -753,7 +753,8 @@ def make_titles(s, run=None):
         # no tools and no MCP servers: with tools off, Claude Code sends every MCP tool's full description instead of
         # loading them on demand (measured here: 247k tokens for a two-word prompt, 4.5k without them)
         ["claude", "-p", "--model", "claude-haiku-5-5", "--no-session-persistence", "--tools", "", "--strict-mcp-config",
-         "--mcp-config", '{"mcpServers":{}}', "--output-format", "json"], input=text, capture_output=True, text=True, timeout=300, cwd=os.path.expanduser("~")).stdout)
+         "--mcp-config", '{"mcpServers":{}}', "--output-format", "json"],
+        input=text, capture_output=True, text=True, timeout=300, cwd=os.path.expanduser("~")).stdout)
     reply = json.loads(run(ask))
     text = reply.get("result") or ""
     got = json.loads(text[text.index("{"):text.rindex("}") + 1])
@@ -764,9 +765,9 @@ def make_titles(s, run=None):
     except (OSError, ValueError):
         everything = {}
     everything.setdefault(s.id, {}).update(new)
-    os.makedirs(os.path.dirname(titles_file()), exist_ok=True)
-    with open(titles_file(), "w", encoding="utf-8") as f:
-        json.dump(everything, f)
+    os.makedirs(os.path.dirname(titles_file()), mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(titles_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(everything, f)  # titles say what was worked on: for you only
     return everything[s.id], len(new), reply.get("usage") or {}
 
 
@@ -912,8 +913,15 @@ SECRETS = re.compile("|".join([
     r"\bgithub_pat_[A-Za-z0-9_]{40,}", r"\bAKIA[0-9A-Z]{16}\b", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}",
     r"\b[rs]k_live_[A-Za-z0-9]{20,}", r"\bAIza[0-9A-Za-z_\-]{35}\b", r"\bnpm_[A-Za-z0-9]{36}\b",
     r"\bpypi-[A-Za-z0-9_\-]{50,}", r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
+    # more services' own shapes: GitLab, Hugging Face, Doppler, Tailscale, SendGrid, Vercel, and GitHub's server tokens
+    r"\bglpat-[A-Za-z0-9_\-]{20,}", r"\bhf_[A-Za-z0-9]{30,}", r"\bdp\.[a-z]{2,5}\.[A-Za-z0-9]{40,}",
+    r"\btskey-[a-z]+-[A-Za-z0-9\-]{20,}", r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}",
+    r"\bvc[a-z]_[A-Za-z0-9]{24,}", r"\bghs_[A-Za-z0-9]{30,}",
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
-    r"(?i:(?<=password=)|(?<=secret=)|(?<=token=))[^\s'\"&]{8,}"]))
+    # by where it stands, whatever its shape: after Bearer, as the password in an address, as a named value
+    r"(?i:(?<=bearer ))[A-Za-z0-9._~+/=\-]{20,}", r"(?<=://)[^\s/:@'\"]+:[^\s/@'\"]{6,}(?=@)",
+    r"(?i:(?<=password=)|(?<=secret=)|(?<=token=)|(?<=api_key=)|(?<=apikey=))[^\s'\"&]{8,}",
+    r"(?i:(?<=\"password\": \")|(?<=\"secret\": \")|(?<=\"token\": \")|(?<=\"api_key\": \"))[^\"\s]{8,}"]))
 
 
 def masked(text):
@@ -1384,7 +1392,7 @@ def report(days=7, root=None, now=None):
             u, t, p = r["usage"], r["t"], prices(r["model"])
             if not u or t is None or not p:
                 continue
-            num = lambda k: u.get(k) if isinstance(u.get(k), (int, float)) else 0
+            num = lambda k, u=u: u.get(k) if isinstance(u.get(k), (int, float)) else 0
             made = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else {}
             write, read = num("cache_creation_input_tokens"), num("cache_read_input_tokens")
             hour = min(write, made.get("ephemeral_1h_input_tokens") or 0)

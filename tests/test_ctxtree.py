@@ -596,7 +596,6 @@ class Report(unittest.TestCase):
         return e
 
     def test_a_return_after_the_hour_is_a_lapse_and_a_warm_one_is_not(self):
-        import time as _t
         from datetime import datetime, timezone
         with tempfile.TemporaryDirectory() as root:
             folder = os.path.join(root, "-home-me-app")
@@ -630,6 +629,27 @@ class Secrets(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             s = write_session(os.path.join(d, "abc123.jsonl"), [human("use key %s" % key, 0), says("m1", "ok", 1)])
             self.assertIn(key, ctxtree.open_node(s, "t1"))
+
+    def test_more_shapes_and_places_are_masked_and_plain_text_is_not(self):
+        x = "aB3dE5gH7j" * 6  # made here, so no real-looking token is written in this file
+        secret = {
+            "GitLab": "glpat-" + x[:24], "Hugging Face": "hf_" + x[:34], "Doppler": "dp.pt." + x[:43],
+            "Tailscale": "tskey-auth-" + x[:30], "SendGrid": "SG." + x[:22] + "." + x[:40],
+            "GitHub server": "ghs_" + x[:36], "after Bearer": "Authorization: Bearer " + x[:40],
+            "in an address": "postgres://app:" + x[:16] + "@db.internal:5432/main",
+            "a named value": "API_KEY=" + x[:20], "in JSON": '{"password": "' + x[:14] + '"}'}
+        for what, text in secret.items():
+            out = ctxtree.masked("run with " + text + " now")
+            self.assertIn("[masked: open its node for the exact text]", out, what)
+            self.assertNotIn(x[:14], out, what)
+        # what stands around a masked value stays readable
+        self.assertEqual(ctxtree.masked("postgres://app:%s@db.internal:5432/main" % x[:16]),
+                         "postgres://[masked: open its node for the exact text]@db.internal:5432/main")
+        for plain in ("see https://ctxtree.com/install/ and git@github.com:ctxtree/ctxtree.git",
+                      "the bearer of this note, a token of thanks, password=short",
+                      "ssh wavecutter@192.168.0.105 and http://localhost:3001/a:b",
+                      "version 0.2.2 at 96466e8197, sha256 d686ac980642427baf79ba227794fec4c35812a4b37b70d6b4b4dd2406d8931e"):
+            self.assertEqual(ctxtree.masked(plain), plain)
 
 
 class StatusLine(unittest.TestCase):
