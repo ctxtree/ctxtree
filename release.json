@@ -18,9 +18,14 @@
     {"what": "a fresh install from PyPI runs {version}", "run": "test \"$(cd \"$(mktemp -d)\" && pipx run --no-cache --spec ctxtree=={version} ctxtree --version 2>/dev/null)\" = \"ctxtree {version}\""},
     {"what": "npm serves {version} (after the owner approves the staged version on npmjs.com)", "run": "test \"$(npm view ctxtree@{version} version)\" = {version}"},
     {"what": "npx runs {version}", "run": "test \"$(cd \"$(mktemp -d)\" && npx -y ctxtree@{version} --version 2>/dev/null)\" = \"ctxtree {version}\""},
-    {"what": "ctxtree.com serves this commit's home page", "run": "test \"$(curl -fsS https://ctxtree.com/ | sha256sum)\" = \"$(sha256sum < site/index.html)\""}
+    {"what": "ctxtree.com serves this commit's home page", "run": "test \"$(curl -fsS https://ctxtree.com/ | sha256sum)\" = \"$(sha256sum < site/index.html)\"", "in": "repo"}
   ],
   "after_minutes": 30,
+  "owner_after_tag": [
+    "approve the publish job on GitHub: https://github.com/ctxtree/ctxtree/actions/workflows/publish.yml",
+    "approve the staged {version} on npm: https://www.npmjs.com/package/ctxtree"
+  ],
+  "again": "gh run rerun \"$(gh run list -R ctxtree/ctxtree --workflow publish.yml --branch {tag} --limit 1 --json databaseId -q '.[0].databaseId')\" --failed -R ctxtree/ctxtree",
   "way_back": [
     "PyPI: yank {version} at https://pypi.org/manage/project/ctxtree/releases/ (a version number is never free again)",
     "npm, while it is only staged: reject {version} at https://www.npmjs.com/package/ctxtree",
