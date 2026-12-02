@@ -8,11 +8,11 @@
   "preflight": [
     {"what": "the tests (every version number agrees)", "run": "python3 -m unittest discover -s tests"},
     {"what": "ctxtree.py says {version}", "run": "test \"$(python3 ctxtree.py --version)\" = \"ctxtree {version}\""},
-    {"what": "CI passed for this commit on every system (test.yml)", "run": "test \"$(gh run list --workflow test.yml --commit \"$(git rev-parse HEAD)\" --json conclusion -q 'map(.conclusion) | (length > 0 and all(. == \"success\"))')\" = true"}
+    {"what": "CI passed for this commit on every system (test.yml)", "run": "test \"$(gh run list -R ctxtree/ctxtree --workflow test.yml --commit \"$(git rev-parse HEAD)\" --json conclusion -q 'map(.conclusion) | (length > 0 and all(. == \"success\"))')\" = true"}
   ],
   "ships": "npm pack --dry-run 2>&1 | tail -40",
   "after": [
-    {"what": "the publish workflow for v{version} ended in success", "run": "test \"$(gh run list --workflow publish.yml --branch v{version} --limit 1 --json conclusion -q '.[0].conclusion')\" = success"},
+    {"what": "the publish workflow for v{version} ended in success", "run": "test \"$(gh run list -R ctxtree/ctxtree --workflow publish.yml --branch v{version} --limit 1 --json conclusion -q '.[0].conclusion')\" = success"},
     {"what": "PyPI serves {version}", "run": "curl -fsS https://pypi.org/pypi/ctxtree/{version}/json > /dev/null"},
     {"what": "a fresh install from PyPI runs {version}", "run": "test \"$(pipx run --no-cache --spec ctxtree=={version} ctxtree --version 2>/dev/null)\" = \"ctxtree {version}\""},
     {"what": "npm serves {version} (after the owner approves the staged version on npmjs.com)", "run": "test \"$(npm view ctxtree@{version} version)\" = {version}"},
