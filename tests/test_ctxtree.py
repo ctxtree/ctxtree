@@ -722,3 +722,35 @@ class Codex(unittest.TestCase):
             self.assertIn("12 passed", ctxtree.open_node(s, "t1.1"))
             r = ctxtree.check(s)
             self.assertEqual((r["calls"], r["missing_calls"], r["unopened_results"], r["wrong_results"]), (1, 0, 0, 0))
+
+
+class Releasable(unittest.TestCase):
+    """main is always ready to release: what the release lane reads, and what the packages hold, checked on every push"""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def read(self, *p):
+        with open(os.path.join(self.ROOT, *p), encoding="utf-8") as f:
+            return f.read()
+
+    def test_release_json_names_checks_the_lane_can_run(self):
+        m = json.loads(self.read("release.json"))
+        self.assertEqual((m["name"], m["remote"], m["branch"], m["tag"]), ("ctxtree", "origin", "main", "v{version}"))
+        for kind in ("preflight", "after"):
+            self.assertTrue(m[kind], kind + " names no checks")
+            for c in m[kind]:
+                self.assertTrue(c["what"].strip() and c["run"].strip(), c)
+                # the lane fills in {version} and nothing else: any other {name} would reach the shell as written
+                self.assertEqual(set(re.findall(r"\{([a-z_]+)\}", c["what"] + c["run"])) - {"version"}, set(), c)
+        self.assertGreater(m["after_minutes"], 0)
+        # the lane reads the version from package.json, which test_every_version_number_agrees ties to all the others
+        self.assertIn("package.json", m["version"])
+
+    def test_the_packages_hold_ctxtree_and_nothing_from_the_repo_around_it(self):
+        # npm: only what "files" names (npm adds package.json itself)
+        self.assertEqual(sorted(json.loads(self.read("package.json"))["files"]), ["LICENSE", "README.md", "ctxtree.py"])
+        # PyPI: one module, and the folders beside it kept out of the source package
+        self.assertIn('py-modules = ["ctxtree"]', self.read("pyproject.toml"))
+        pruned = set(re.findall(r"^prune (\S+)", self.read("MANIFEST.in"), re.M))
+        beside = {d for d in os.listdir(self.ROOT) if os.path.isdir(os.path.join(self.ROOT, d))
+                  and not d.startswith(".") and d not in ("__pycache__", "build", "dist") and not d.endswith(".egg-info")}
+        self.assertEqual(beside - pruned, set(), "a folder that MANIFEST.in does not keep out of the PyPI package")
