@@ -19,5 +19,5 @@ npm publish
 echo "== PyPI: ctxtree $v"
 /tmp/ctxtree-release/bin/twine upload dist/*
 
-git tag "v$v"
+git tag "v$v" && git push origin "v$v"
 echo "== Done: ctxtree $v. Tell Claude, and it will check both live."
