@@ -287,7 +287,8 @@ class ForPeople(unittest.TestCase):
             with open(path, "w") as f:
                 f.write("x" * size)
             os.utime(path, (t, t))
-        self.assertEqual(ctxtree.folder_key(WORK_APP), "-home-me-work-app")
+        self.assertEqual(ctxtree.folder_key("/home/me/work.app"), "-home-me-work-app")
+        self.assertEqual(ctxtree.folder_key(r"C:\Users\me\code\api"), "C--Users-me-code-api")  # Windows
         with mock.patch.object(ctxtree, "ROOT", os.path.join(self.dir.name, "projects")):
             self.assertEqual(ctxtree.newest_here(WORK_APP), new)
             with self.assertRaises(SystemExit):
@@ -481,7 +482,7 @@ class Npx(unittest.TestCase):
                     mock.patch.object(shutil, "which", return_value="/cache/_npx/1/node_modules/.bin/ctxtree"):
                 importlib.reload(ctxtree)
                 self.assertEqual(ctxtree.YOU, "npx ctxtree")
-                self.assertTrue(ctxtree.ME.startswith("python3 ") and ctxtree.ME.endswith("ctxtree.py"))
+                self.assertTrue(ctxtree.ME.startswith(("python3 ", "python ")) and "ctxtree.py" in ctxtree.ME)
         finally:
             importlib.reload(ctxtree)
         self.assertEqual(ctxtree.YOU, ctxtree.ME)
@@ -703,7 +704,7 @@ class Codex(unittest.TestCase):
             with open(path, "w") as f:
                 f.write("\n".join(json.dumps(r) for r in rows) + "\n")
             s = ctxtree.Session(path)
-            self.assertEqual((s.id[:8], s.cwd, s.window, s.model), ("019abcde", "/home/me/app", 182000, "gpt-5"))
+            self.assertEqual((s.id[:8], s.cwd, s.window, s.model), ("019abcde", APP, 182000, "gpt-5"))
             self.assertEqual(s.turns[0].who, "you")
             self.assertIn("12 passed", ctxtree.open_node(s, "t1.1"))
             r = ctxtree.check(s)
