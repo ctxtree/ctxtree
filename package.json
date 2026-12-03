@@ -1,6 +1,6 @@
 {
   "name": "ctxtree",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Pick up a Claude Code session from a folded, lossless view of its history, instead of re-caching its whole window",
   "bin": {
     "ctxtree": "ctxtree.py"

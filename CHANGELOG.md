@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.4 (2026-12-02)
 
 - **`ctxtree report` says whether agents look back:** how many times `search`, `open` and `show` ran, in how many
   sessions, how many of the sessions that began from a ctxtree opening looked back at all, and how many compacted
