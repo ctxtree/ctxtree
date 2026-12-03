@@ -5,6 +5,7 @@ For you:
   ctxtree                       where your last session here left off, and the cheaper way back
   ctxtree resume [--upto tN]    start a new Claude Code session from the folded view (or from before turn N)
   ctxtree level [L]             how much the folded view holds: see what each level would hold, or save one
+  ctxtree sweep                 this project's loose ends, by whose move each is; `sweep clear 2 3` when they're done
   ctxtree report [--days N]     how often you went back to a cooled session lately, and what that cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -30,7 +31,7 @@ The level works like effort. auto, the default, holds the current task word for 
 8k and 24k tokens. Or pick low, medium, high, xhigh or max (about 2k, 8k, 24k, 64k tokens, or every turn), or a size
 such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
 """
-import argparse, glob, json, os, re, shlex, shutil, subprocess, sys, time
+import argparse, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
 
 __version__ = "0.2.5"
 from datetime import datetime
@@ -1185,6 +1186,10 @@ def main(argv):
     p = sub.add_parser("report")
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("sweep")
+    p.add_argument("args", nargs="*", metavar="[clear N... | mute KIND | unmute KIND]")
+    p.add_argument("--days", type=float, default=14)
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("check")
     p.add_argument("session", nargs="*")
     p.add_argument("--all", action="store_true")
@@ -1273,6 +1278,16 @@ def main(argv):
     if a.verb == "report":
         r = report(a.days)
         print(json.dumps(r) if a.json else say_report(r))
+        return 0
+    if a.verb == "sweep":
+        if a.args:
+            if a.args[0] not in ("clear", "mute", "unmute") or len(a.args) < 2:
+                sys.exit("sweep takes: clear N..., mute KIND or unmute KIND")
+            print(sweep_act(os.getcwd(), a.args[0], a.args[1:]))
+            return 0
+        r = sweep(days=a.days)
+        remember_sweep(r)
+        print(json.dumps(r) if a.json else say_sweep(r))
         return 0
     if a.verb == "check":
         paths = recent_paths(a.days) if a.all else [locate(x) for x in a.session] or [newest_here()]
@@ -1519,7 +1534,7 @@ def lookups_of(name, args):
     return []
 
 
-def report(days=7, root=None, now=None):
+def report(days=7, root=None, now=None, only=None):
     """Every time a session was picked up after its cache had cooled, over the last `days`: how often, what re-caching
     cost against reading a warm cache, and the share of all usage that was, at list price. A cache lapsed when a reply
     came after the cache's life (an hour if the last write asked for one, else 5 minutes) and read much less from it
@@ -1530,7 +1545,7 @@ def report(days=7, root=None, now=None):
     # whether agents look back: ctxtree search, open and show run per session, and when
     look = {"sessions": 0, "looked": 0, "lookups": 0, "by": dict.fromkeys(LOOK_VERBS, 0), "from_opening": 0,
             "from_opening_looked": 0, "compacted": 0, "compacted_looked": 0}
-    for path in glob.glob(os.path.join(root, "*", "*.jsonl")):
+    for path in glob.glob(os.path.join(only, "*.jsonl") if only else os.path.join(root, "*", "*.jsonl")):  # only: one folder's
         if os.path.getmtime(path) < since:
             continue
         replies, order, folder, after_compact = {}, [], None, False
@@ -1636,6 +1651,241 @@ def say_report(r):
         if more:
             out.append("  " + " ".join(more))
     return "\n".join(out)
+
+
+# The sweep: a project's loose ends, gathered from its sessions and the tools beside them, grouped by whose move each is,
+# for the user to clear in one pass with the agent's help. What is cleared or muted stays so, until it changes.
+ASKS = re.compile(r"(\?\s*$|\bsay (?:the word|go\b|\")|\btell me (?:when|which|if|whether)\b|\bwant me to\b|\bshall i\b"
+                  r"|\bdo you want\b|\byour call\b|\bwhich do you (?:prefer|want)\b|\bon your (?:word|yes)\b)", re.I | re.M)
+WHO = (("you", "YOURS"), ("me", "MINE, on your yes"), ("waiting", "WAITING ON OTHERS"))
+KINDS = ("ask", "cooled", "release", "path", "handoff-in", "handoff-out")
+
+
+def last_ask(path, size=262144):
+    """The question a session's last words from the agent ended on, if no one answered it: (the question, when), else
+    None. Read from the end of the log, fast."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        end = f.tell()
+        f.seek(max(0, end - size))
+        lines = f.read().decode("utf-8", "replace").splitlines()
+    said, at = None, None
+    for line in lines[1:] if end > size else lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        m = e.get("message") if isinstance(e.get("message"), dict) else {}
+        if e.get("type") == "assistant":
+            texts = [c.get("text") or "" for c in m.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
+            if texts and texts[-1].strip():
+                said, at = texts[-1].strip(), when(e)
+        elif e.get("type") == "user" and starter(e) in ("you", "command"):
+            said = None  # someone answered
+    if not said or not ASKS.search(said[-600:]):
+        return None
+    asking = [ln for ln in said.splitlines() if ASKS.search(ln)] or [said.splitlines()[-1]]
+    return re.sub(r"[*_`#>]+", "", asking[-1]).strip(), at
+
+
+def release_state(folder):
+    """A repository's release: its last version tag, the commits since (not merges), whether it publishes a package,
+    and whether it has a release path (a release.json, which the release lane reads). None outside a repository."""
+    def git(*a):
+        try:
+            p = subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, timeout=20)
+            return p.stdout.strip() if p.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+    top = git("rev-parse", "--show-toplevel")
+    if not top:
+        return None
+    top = os.path.normpath(top)
+    tag = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
+    since = (git("log", "--no-merges", "--format=%s", "%s..HEAD" % tag) or "").splitlines() if tag else []
+    publishes = False
+    try:
+        with open(os.path.join(top, "package.json"), encoding="utf-8") as f:
+            publishes = not json.load(f).get("private")
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        with open(os.path.join(top, "pyproject.toml"), encoding="utf-8") as f:
+            publishes = publishes or "[project]" in f.read()
+    except OSError:
+        pass
+    return {"top": top, "tag": tag, "since": since, "publishes": publishes,
+            "path": os.path.exists(os.path.join(top, "release.json"))}
+
+
+def handoffs_now():
+    """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it"""
+    exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
+    try:
+        out = json.loads(subprocess.run([exe, "handoffs", "--json"], capture_output=True, text=True, timeout=8).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    return [h for h in (out.get("handoffs") if isinstance(out, dict) else out) or [] if isinstance(h, dict)]
+
+
+def sweep_file(folder):
+    return os.path.join(state_dir(), "sweep-%s.json" % folder_key(folder)[-80:])
+
+
+def sweep_state(folder):
+    try:
+        with open(sweep_file(folder), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    for k, empty in (("cleared", {}), ("muted", []), ("shown", {}), ("runs", [])):
+        st.setdefault(k, empty)
+    return st
+
+
+def save_sweep(folder, st):
+    with os.fdopen(os.open(sweep_file(folder), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(st, f)
+
+
+def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None):
+    """A project's loose ends: questions an agent left hanging, big sessions whose cache has cooled, commits not
+    released or a package with no release path, and handoffs to or from its sessions. Each has an id that holds what
+    it is, so one that was cleared or muted stays away until it changes."""
+    now, root = now or time.time(), root or ROOT
+    folder = os.path.abspath(folder or os.getcwd())
+    where = os.path.join(root, folder_key(folder))
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    paths = [p for p in glob.glob(os.path.join(where, "*.jsonl")) if os.path.getmtime(p) >= now - days * 86400]
+    ids = {os.path.basename(p)[:-len(".jsonl")] for p in glob.glob(os.path.join(where, "*.jsonl"))}  # this folder's sessions
+    running = live() if running is None else running
+    leaves = []
+
+    def leaf(kind, key, who, what, at, play):
+        leaves.append({"id": "%s:%s" % (kind, hashlib.sha256(key.encode()).hexdigest()[:10]), "kind": kind, "who": who,
+                       "what": what, "at": at, "play": play})
+    for p in sorted(paths, key=os.path.getmtime, reverse=True):
+        sid = os.path.basename(p)[:-len(".jsonl")]
+        if sid == me:
+            continue
+        ask = last_ask(p)
+        if ask and ask[1] and now - ask[1] > TTL:  # left hanging: more than the cache's life ago
+            open_in = (", still open " + where_it_runs(running[sid])) if sid in running else ""
+            leaf("ask", sid + ask[0], "you", "%s asked you something, unanswered%s: \"%s\"" % (sid[:8], open_in,
+                 one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]))
+        i = tail(p)
+        if i["window"] >= 100000 and i["last"] + TTL <= now and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
+            st = status_of(p, level_in_force(), now)
+            prices = " ($%.2f folded, against $%.2f to go back)" % (st["fresh_usd"], st["cold_usd"]) \
+                if st["fresh_usd"] is not None and st["cold_usd"] is not None else ""
+            leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "%s: %dk tokens, cooled, on \"%s\"%s" % (
+                sid[:8], i["window"] // 1000, one_line(masked(i["said"]), 70), (", still open " + where_it_runs(running[sid]))
+                if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices)
+    rel = release_state(folder)
+    if rel and rel["tag"] and rel["since"]:
+        n = len(rel["since"])
+        leaf("release", "%s:%d" % (rel["tag"], n), "me", "%d commit%s since %s: %s" % (
+            n, "" if n == 1 else "s", rel["tag"], one_line("; ".join(rel["since"][:3]), 110)), None,
+            "release them" + (" through the release lane" if rel["path"] else ""))
+    if rel and rel["publishes"] and not rel["path"]:
+        leaf("path", rel["top"], "me", "it publishes a package, and has no release path", None,
+             "release-lane init %s" % short(rel["top"]) if shutil.which("release-lane") else "publish from a version tag")
+    name = os.path.basename(folder.rstrip(os.sep))
+    for h in handoffs_now() if handoffs is None else handoffs:
+        to, frm = str(h.get("to") or ""), str(h.get("from") or "")
+        ours_to = h.get("target") in ids or to == name or (len(to) >= 6 and any(i.startswith(to) for i in ids))
+        ours_from = frm in ids or h.get("from_name") == name
+        title = one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 110)
+        if ours_to and not ours_from:
+            leaf("handoff-in", str(h.get("id")), "me", "a handoff for this project from %s: \"%s\"" % (
+                h.get("from_name") or frm[:8], title), h.get("at"), "read it, act on it, mark it done")
+        elif ours_from and not ours_to:
+            state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
+            leaf("handoff-out", str(h.get("id")), "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
+                 h.get("at"), "nothing yet: nudge it if it stalls")
+    st = sweep_state(folder)
+    kept = [x for x in leaves if x["id"] not in st["cleared"] and x["kind"] not in st["muted"]]
+    order = {w: k for k, (w, _) in enumerate(WHO)}
+    kept.sort(key=lambda x: (order[x["who"]], -(x["at"] or now)))
+    for n, x in enumerate(kept, 1):
+        x["n"] = n
+    lapses = report(7, root=root, now=now, only=where)
+    return {"project": name, "folder": folder, "now": now, "leaves": kept, "muted": st["muted"],
+            "cleared_before": len([x for x in leaves if x["id"] in st["cleared"]]),
+            "last": st["runs"][-1] if st["runs"] else None,
+            "numbers": {"lapses": lapses["lapses"], "lapse_usd": lapses["lapse_usd"], "spend_usd": lapses["spend_usd"],
+                        "looking": lapses["looking"]}}
+
+
+def remember_sweep(r):
+    """Keep what was shown, so `sweep clear 2` means the 2 the user saw, and one line of each sweep for the trend"""
+    st = sweep_state(r["folder"])
+    st["shown"] = {str(x["n"]): {"id": x["id"], "what": x["what"]} for x in r["leaves"]}
+    last = st["runs"][-1] if st["runs"] else None
+    if not last or r["now"] - last["at"] > 600 or last["found"] != len(r["leaves"]):
+        st["runs"] = (st["runs"] + [{"at": r["now"], "found": len(r["leaves"])}])[-50:]
+    save_sweep(r["folder"], st)
+
+
+def say_sweep(r):
+    leaves, last = r["leaves"], r["last"]
+    by = {w: [x for x in leaves if x["who"] == w] for w, _ in WHO}
+    head = "ctxtree sweep · %s · %s" % (r["project"], "first sweep" if not last else "last sweep %s, %d loose end%s then" % (
+        ago(r["now"] - last["at"]), last["found"], "" if last["found"] == 1 else "s"))
+    num, out = r["numbers"], [head, ""]
+    money = "cooled caches here this week: $%s (%d lapse%s)" % (format(round(num["lapse_usd"]), ","), num["lapses"],
+                                                              "" if num["lapses"] == 1 else "s") if num["lapses"] else ""
+    if not leaves:
+        out.append(" 🍂 nothing lying around here.%s" % ("   " + money if money else ""))
+    else:
+        counts = " · ".join("%d %s" % (len(by[w]), {"you": "yours", "me": "mine", "waiting": "waiting"}[w]) for w, _ in WHO if by[w])
+        out.append(" 🍂 %d loose end%s · %s%s" % (len(leaves), "" if len(leaves) == 1 else "s", counts, "      " + money if money else ""))
+        for w, title in WHO:
+            if by[w]:
+                out += ["", " " + title]
+                for x in by[w]:
+                    age = ago(r["now"] - x["at"]).replace(" ago", "") if x["at"] else ""
+                    out.append("  %2d  %s%s" % (x["n"], x["what"], "   (%s)" % age if age else ""))
+                    out.append("      → %s" % x["play"])
+    lk = num["looking"]
+    if lk.get("sessions"):
+        out += ["", " THE NUMBERS   this week here: agents looked back in %d of %d session%s%s" % (
+            lk["looked"], lk["sessions"], "" if lk["sessions"] == 1 else "s",
+            "; %d of %d compacted looked back after it" % (lk["compacted_looked"], lk["compacted"]) if lk["compacted"] else "")]
+    tail_line = []
+    if r["cleared_before"]:
+        tail_line.append("%d cleared before" % r["cleared_before"])
+    if r["muted"]:
+        tail_line.append("muted here: %s" % ", ".join(r["muted"]))
+    if leaves:
+        out += ["", " Reply with: all · all but N · the numbers (1 3) · skip.%s" % ("   " + "; ".join(tail_line) if tail_line else "")]
+    elif tail_line:
+        out += ["", " " + "; ".join(tail_line)]
+    return "\n".join(out)
+
+
+def sweep_act(folder, verb, items):
+    """clear N...: done with, or let go; it stays away until it changes. mute KIND / unmute KIND: stop or start showing a
+    kind of loose end in this project."""
+    st = sweep_state(folder)
+    if verb in ("mute", "unmute"):
+        bad = [k for k in items if k not in KINDS]
+        if bad or not items:
+            sys.exit("the kinds are: %s" % ", ".join(KINDS))
+        st["muted"] = sorted(set(st["muted"]) | set(items)) if verb == "mute" else [k for k in st["muted"] if k not in items]
+        save_sweep(folder, st)
+        return "Muted here: %s" % (", ".join(st["muted"]) or "nothing")
+    done = []
+    for n in items:
+        x = st["shown"].get(str(n)) or next((v for v in st["shown"].values() if v["id"] == n), None)
+        if not x:
+            sys.exit("no %r in the last sweep shown here: run %s sweep first" % (n, YOU))
+        st["cleared"][x["id"]] = {"at": time.time(), "what": x["what"]}
+        done.append(x["what"])
+    save_sweep(folder, st)
+    return "Cleared %d:\n%s" % (len(done), "\n".join("  " + one_line(w, 120) for w in done))
 
 
 def entry():

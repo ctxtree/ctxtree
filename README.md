@@ -55,6 +55,18 @@ whether your agents look back at earlier work at all:
 ctxtree report
 ```
 
+To gather what's lying around in this project and clear it in one pass:
+
+```
+ctxtree sweep
+```
+
+It finds questions an agent left unanswered, big sessions whose cache has cooled, commits not released, a package with
+no release path, and handoffs to or from this project (when runwatch is installed), numbered and grouped by whose move
+each is. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it proposes what to clear, you answer in one
+line (`all`, `1 3`, `skip`), it does its part and tells you yours. `ctxtree sweep clear 2 3` marks items done; they stay
+away until they change. `ctxtree sweep mute cooled` stops showing a kind of loose end in this project.
+
 The rest, mostly for the agent in the new session:
 
 ```sh
