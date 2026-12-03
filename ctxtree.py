@@ -12,6 +12,8 @@ For Claude and other tools:
   ctxtree show [--opening]      the folded view: the map, then recent turns word for word (or the exact opening)
   ctxtree open NODE             e3 an episode, t12 a turn, t12.3 one tool call with its full input and output
   ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
+  ctxtree standing              what is put back after a compaction: your latest words, the pins, the files edited
+  ctxtree pin NODE              keep a node in that block and in every opening (unpin NODE takes it out)
   ctxtree status [--json]       warm or cooled, and what each way back costs, read fast
   ctxtree hook                  for the Claude Code plugin's SessionStart hook (reads its JSON on stdin)
   ctxtree statusline            a line for Claude Code's status line: the cache's minutes left, then both prices
@@ -593,8 +595,98 @@ def prime(s, tokens=8000):
              "and search the whole history with:\n  %s search %s '<words or regex>'\n"
              "Files may have changed since, so read them fresh rather than trusting an old copy.\n\n"
              % (s.id[:8], short(s.cwd), ME, s.id[:8], ME, s.id[:8]))
+    stands = standing(s, words=False)  # the opening's last turns already hold the user's latest words
+    intro += stands + "\n\n" if stands else ""
     text, *rest = fold(s, None if tokens is None else max(500, tokens - len(intro) // CHARS))
     return (intro + text, *rest)
+
+
+STANDING = 6000  # characters, about 1.5k tokens: what is put back after a compaction
+EDITS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+def pins_file(sid):
+    return os.path.join(state_dir(), "pins-%s.json" % sid[:8])
+
+
+def load_pins(sid):
+    try:
+        with open(pins_file(sid), encoding="utf-8") as f:
+            pins = json.load(f)
+        return [p for p in pins if isinstance(p, str)] if isinstance(pins, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_pins(sid, pins):
+    with os.fdopen(os.open(pins_file(sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(pins, f)
+
+
+def standing(s, words=True, chars=STANDING):
+    """What a session stands on, in one capped block: the user's latest words word for word, the nodes pinned in it,
+    and the files it changed (and whether they changed after). Put back after a compaction, where a summary is all
+    that is left of the rest, and carried in every opening. Empty when there is nothing to say."""
+    parts, left = [], chars
+    if words:
+        yours = [t for t in s.turns if t.who == "you" and t.words.strip()
+                 and not t.words.lstrip().startswith(("<", "Base directory for this skill"))]
+        picked, used = [], 0
+        for t in reversed(yours[-8:]):
+            text = t.words.strip()
+            text = text if len(text) <= 700 else text[:700] + " [... open %s for the rest]" % t.node
+            if picked and used + len(text) > chars // 2:
+                break
+            picked.append("  %s (%s): %s" % (t.node, stamp(t.t0) if t.t0 else "?", text.replace("\n", "\n    ")))
+            used += len(text)
+        if picked:
+            parts.append("The user's latest words, word for word, newest last:\n" + "\n".join(reversed(picked)))
+            # a short reply ("yes all", "go") means what it answers: Claude's last words before it
+            before = s.turns[yours[-1].n - 2] if yours[-1].n >= 2 else None
+            said = [x for k, x in before.items if k == "text" and x.strip()] if before else []
+            if said:
+                last = said[-1].strip()
+                last = last if len(last) <= 1500 else last[:1500] + " [... open %s for the rest]" % before.node
+                parts.append("What Claude said just before the user's newest words (%s):\n  %s" % (
+                    before.node, last.replace("\n", "\n  ")))
+    pinned = []
+    for node in load_pins(s.id):
+        body = open_node(s, node)
+        if body:
+            pinned.append("  %s: %s" % (node, (body if len(body) <= 900 else body[:900] + " [... open %s]" % node)
+                                         .replace("\n", "\n    ")))
+    if pinned:
+        parts.append("Pinned in this session (`%s pin <node>` adds one):\n" % ME + "\n".join(pinned))
+    changed = {}
+    for t in s.turns:
+        for c in t.calls():
+            path = (c.args or {}).get(EDITS.get(c.name, ""), "") if isinstance(c.args, dict) else ""
+            if path and not c.error:
+                changed[path] = t.t1 or t.t0
+    files = []
+    inside = lambda p: bool(s.cwd) and p.startswith(s.cwd.rstrip("/") + "/")
+    for path, at in sorted(changed.items(), key=lambda kv: (not inside(kv[0]), -(kv[1] or 0)))[:12]:
+        shown = os.path.relpath(path, s.cwd) if inside(path) else short(path, 100)
+        if not os.path.exists(path):
+            files.append("  %s: gone since" % shown)
+        elif at and os.path.getmtime(path) > at + 5:
+            files.append("  %s: changed after this session last edited it" % shown)
+        else:
+            files.append("  " + shown)
+    if files:
+        parts.append("Files this session edited, this folder's first, newest first (read them fresh, not from memory):\n"
+                     + "\n".join(files))
+    out = []
+    for p in parts:
+        sep = 2 if out else 0  # the blank line between parts counts too
+        if sep + len(p) > left:
+            cut = "\n  [... capped: `%s standing` shows all]" % ME
+            if left - sep - len(cut) > 0:
+                out.append(p[:left - sep - len(cut)] + cut)
+            break
+        out.append(p)
+        left -= sep + len(p)
+    return "\n\n".join(out)
 
 
 def live():
@@ -867,6 +959,13 @@ def hook(event, now=None):
                 "for word. When a detail matters (a decision and its reason, an error, a number), find it with "
                 "`%s search %s '<regex>'` and open the node a hit names with `%s open %s <node>` rather than trusting "
                 "the summary; `%s show %s` maps the session." % (ME, sid, ME, sid, ME, sid))
+        path = event.get("transcript_path") or ""
+        try:  # what a summary tends to lose, put back word for word
+            stands = masked(standing(Session(path))) if os.path.exists(path) else ""
+        except (OSError, ValueError, KeyError, TypeError):
+            stands = ""
+        if stands:
+            note += "\n\nWhat this session stands on, put back by ctxtree:\n\n" + stands
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
     if event.get("source") == "clear":
         return after_clear(event, now)
@@ -1058,6 +1157,9 @@ def main(argv):
     p.add_argument("session", nargs="?")
     p.add_argument("--dry-run", action="store_true", help="write the opening and print the command, but don't start")
     sub.add_parser("open", parents=[upto]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    sub.add_parser("pin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    sub.add_parser("unpin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    sub.add_parser("standing").add_argument("session", nargs="?")
     p = sub.add_parser("search", parents=[upto])
     p.add_argument("args", nargs="+", metavar="[SESSION] PATTERN")
     p.add_argument("--here", action="store_true", help="every session in this folder from the last 30 days")
@@ -1181,9 +1283,9 @@ def main(argv):
         return 1 if bad else 0
 
     rest = None
-    if a.verb in ("open", "search"):
+    if a.verb in ("open", "search", "pin", "unpin"):
         if len(a.args) > 2:
-            sys.exit("give at most a session and a %s" % ("node" if a.verb == "open" else "pattern"))
+            sys.exit("give at most a session and a %s" % ("pattern" if a.verb == "search" else "node"))
         session, rest = (a.args[0], a.args[1]) if len(a.args) == 2 else (None, a.args[0])
     else:
         session = getattr(a, "session", None)
@@ -1212,6 +1314,16 @@ def main(argv):
                   % (s.window // 1000))
     elif a.verb == "search":
         print(masked("\n".join(search(s, rest))) or "nothing matches")
+    elif a.verb in ("pin", "unpin"):
+        if s.find(rest) is None:
+            sys.exit("no node %r: try e1 (an episode), t1 (a turn) or t1.1 (a tool call)" % rest)
+        pins = [p for p in load_pins(s.id) if p != rest] + ([rest] if a.verb == "pin" else [])
+        save_pins(s.id, pins)
+        if a.verb == "pin":
+            print("Pinned %s in %s: it is put back after every compaction and carried in every opening." % (rest, s.id[:8]))
+        print("Pinned now: %s" % (", ".join(pins) or "nothing"))
+    elif a.verb == "standing":
+        print(masked(standing(s, chars=10 ** 9)) or "Nothing yet: no words of yours, no pins, no files edited.")
     elif a.verb == "titles":
         if not shutil.which("claude"):
             sys.exit("titles asks Claude through your claude command, and it isn't on your PATH")

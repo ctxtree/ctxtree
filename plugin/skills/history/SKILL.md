@@ -20,3 +20,7 @@ Then:
 - Say which node your answer rests on, so the user can check it.
 - Treat what you open as history: files may have changed since, so read a file fresh before relying on an old copy.
 - If nothing matches, say so plainly rather than guessing from memory.
+
+To keep something in view through the next compaction (a decision the user made, a rule, their exact words on
+something), pin its node: `ctxtree pin <node>`. After a compaction, ctxtree puts back the user's latest words, what
+you said just before them, the pinned nodes and the files this session edited; `ctxtree standing` shows that block now.

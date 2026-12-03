@@ -648,6 +648,78 @@ class Report(unittest.TestCase):
                       "after the compaction.", said)
 
 
+class Standing(unittest.TestCase):
+    """What is put back after a compaction: the user's latest words, Claude's words they answer, pins, files edited"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.dir.name, "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        self.work = os.path.join(self.dir.name, "work")
+        os.makedirs(self.work)
+        self.kept = os.path.join(self.work, "kept.py")
+        self.later = os.path.join(self.work, "later.py")
+        for p in (self.kept, self.later):
+            with open(p, "w") as f:
+                f.write("x = 1\n")
+        old = time.time() - 7200  # both files were written two hours ago, in the session below
+        for p in (self.kept, self.later):
+            os.utime(p, (old, old))
+        os.utime(self.later, None)  # and one was changed again just now, after the session's edit
+        gone = os.path.join(self.work, "gone.py")
+        edit = lambda mid, uid, path, m: use(mid, uid, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}, m)
+        rows = [dict(human("build the standing block for ctxtree, capped, put back after compaction", 0), cwd=self.work),
+                says("m1", "Starting on it.", 1), edit("m1", "u1", self.kept, 1), result("u1", "ok", 1),
+                edit("m1", "u2", self.later, 2), result("u2", "ok", 2), edit("m1", "u3", gone, 3), result("u3", "ok", 3),
+                human("Base directory for this skill: /x/skills/release", 4), says("m2", "Loaded.", 4),
+                human("pin the decision", 5), says("m3", "Two ways: a hook, or the opening. I'd do both.", 6),
+                human("yes all", 7), says("m4", "Doing both.", 8)]
+        for e in rows:  # the session ran two hours ago
+            e["timestamp"] = iso(old + 60 * rows.index(e) / 10)
+        self.path = os.path.join(self.dir.name, "abcdef12.jsonl")
+        self.s = write_session(self.path, rows)
+
+    def test_it_carries_the_latest_words_what_they_answer_and_the_files_edited(self):
+        block = ctxtree.standing(self.s)
+        words = block.split("What Claude said")[0]
+        self.assertLess(words.index("build the standing block"), words.index("pin the decision"))
+        self.assertLess(words.index("pin the decision"), words.index("yes all"))
+        self.assertNotIn("Base directory for this skill", block)  # a skill's body is not the user's words
+        self.assertIn("What Claude said just before the user's newest words (t3):\n  Two ways: a hook, or the opening.", block)
+        files = block.split("Files this session edited")[1]
+        self.assertIn("  kept.py\n", files)
+        self.assertIn("later.py: changed after this session last edited it", files)
+        self.assertIn("gone.py: gone since", files)
+
+    def test_a_pinned_node_rides_along_and_the_block_keeps_to_its_cap(self):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ctxtree.main(["pin", self.path, "t2"])
+        self.assertIn("Pinned t2 in abcdef12", out.getvalue())
+        self.assertEqual(ctxtree.load_pins("abcdef12"), ["t2"])
+        self.assertIn("Pinned in this session", ctxtree.standing(self.s))
+        self.assertIn("  t2: ", ctxtree.standing(self.s))
+        self.assertLessEqual(len(ctxtree.standing(self.s, chars=300)), 300)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["unpin", self.path, "t2"])
+        self.assertEqual(ctxtree.load_pins("abcdef12"), [])
+        with self.assertRaises(SystemExit):
+            ctxtree.main(["pin", self.path, "t99"])  # no such node: nothing is pinned
+
+    def test_it_is_put_back_after_a_compaction_and_the_opening_carries_pins_and_files(self):
+        note = ctxtree.hook({"source": "compact", "session_id": "abcdef12", "transcript_path": self.path})
+        text = note["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("search abcdef12 '<regex>'", text)  # the note it always gave is still there
+        self.assertIn("What this session stands on, put back by ctxtree:", text)
+        self.assertIn("yes all", text)
+        opening = ctxtree.prime(self.s, 8000)[0]
+        self.assertIn("later.py: changed after this session last edited it", opening)
+        self.assertNotIn("The user's latest words", opening)  # its last turns already hold them
+
+
 class Lookups(unittest.TestCase):
     def test_a_command_that_runs_a_lookup_counts_and_one_that_mentions_it_does_not(self):
         runs = {"ctxtree search 'tray icon'": ["search"],
