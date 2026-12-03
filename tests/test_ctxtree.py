@@ -614,6 +614,63 @@ class Report(unittest.TestCase):
         self.assertAlmostEqual(r["lapse_usd"], 401000 * (8 - 0.2) / 1e6, places=4)
         self.assertIn("1 time, you went back to a session after its cache had cooled. Reading it back", ctxtree.say_report(r))
 
+    def test_it_counts_whether_agents_look_back(self):
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as root:
+            folder = os.path.join(root, "-home-me-app")
+            os.makedirs(folder)
+            resumed = [dict(human("Read /x/opening-abc.md first, all of it: it is a folded view of an earlier session "
+                                  "in this folder (abc).", 0), cwd=APP),
+                       self.reply("a", 1, 0, 40000),
+                       use("b", "u1", "Bash", {"command": "ctxtree search 'tray'"}, 2),
+                       {"type": "system", "subtype": "compact_boundary", "timestamp": ts(3)},
+                       use("c", "u2", "Bash", {"command": "cd /repo && ctxtree open abc t1 | head"}, 4),
+                       use("d", "u3", "mcp__ctxtree__show", {"session": "abc"}, 5),
+                       use("e", "u4", "Bash", {"command": "git commit -m \"ctxtree open gives exact text\""}, 6),
+                       # a tool's output that quotes the opening's words is not an opening
+                       result("u4", "it is a folded view of an earlier session", 7)]
+            fresh = [dict(human("fix the tray icon", 0), cwd=APP), self.reply("f", 1, 0, 40000),
+                     result("x", "Read /x/opening-def.md: it is a folded view of an earlier session", 2),
+                     use("g", "u5", "Bash", {"command": "grep -n 'ctxtree search' README.md"}, 3)]
+            # looked back only before its compaction: compacted, but not looked back after it
+            before = [dict(human("go on", 0), cwd=APP), use("h", "u6", "Bash", {"command": "ctxtree show"}, 1),
+                      {"type": "system", "subtype": "compact_boundary", "timestamp": ts(2)}, self.reply("i", 3, 0, 9000)]
+            for name, rows in (("s1.jsonl", resumed), ("s2.jsonl", fresh), ("s3.jsonl", before)):
+                with open(os.path.join(folder, name), "w") as f:
+                    f.write("\n".join(json.dumps(e) for e in rows) + "\n")
+            now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc).timestamp() + 60 * 60
+            r = ctxtree.report(7, root=root, now=now)
+        self.assertEqual(r["looking"], {"sessions": 3, "looked": 2, "lookups": 4, "by": {"search": 1, "open": 1, "show": 2},
+                                        "from_opening": 1, "from_opening_looked": 1, "compacted": 2, "compacted_looked": 1})
+        said = ctxtree.say_report(r)
+        self.assertIn("Looking back: agents ran ctxtree search, open or show 4 times, in 2 of 3 sessions.", said)
+        self.assertIn("Of 1 session that began from a ctxtree opening, 1 looked back. Of 2 compacted, 1 looked back "
+                      "after the compaction.", said)
+
+
+class Lookups(unittest.TestCase):
+    def test_a_command_that_runs_a_lookup_counts_and_one_that_mentions_it_does_not(self):
+        runs = {"ctxtree search 'tray icon'": ["search"],
+                "python3 ~/IdeaProjects/ctxtree/ctxtree.py open e956eb01 t57": ["open"],
+                "cd /repo && ctxtree show abc123 | head -40": ["show"],
+                "npx -y ctxtree@0.2.3 search tray": ["search"],
+                "x=$(ctxtree open abc123 t3) && echo \"$x\"": ["open"],
+                "CTXTREE_LEVEL=high ctxtree show": ["show"],
+                "pipx run --spec ctxtree==0.2.3 ctxtree search x": ["search"],
+                "/home/me/.claude/plugins/ctxtree/bin/ctxtree search q; ctxtree open s t2": ["search", "open"]}
+        for command, verbs in runs.items():
+            self.assertEqual(ctxtree.lookups_in(command), verbs, command)
+        for command in ("git commit -m \"ctxtree open still gives the exact text\"",
+                        "git commit -q -m \"a line\nctxtree open on its own line\"",
+                        "cat > notes.md <<'EOF'\nRun ctxtree search to find it.\nctxtree open s t1\nEOF",
+                        "echo 'ctxtree show is the folded view'", "grep -n 'ctxtree search' README.md",
+                        "echo 'done; ctxtree open s t1 is next'",
+                        "ctxtree status", "ctxtree abc123", "ctxtree report --days 7", "ctxtree"):
+            self.assertEqual(ctxtree.lookups_in(command), [], command)
+        self.assertEqual(ctxtree.lookups_of("mcp__ctxtree__open", {"session": "abc", "node": "t1"}), ["open"])
+        self.assertEqual(ctxtree.lookups_of("mcp__ctxtree__report", {}), [])
+        self.assertEqual(ctxtree.lookups_of("Read", {"file_path": "/x/ctxtree.py"}), [])
+
 
 class Secrets(unittest.TestCase):
     def test_views_mask_keys_and_tokens_and_open_keeps_them(self):
