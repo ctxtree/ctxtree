@@ -794,7 +794,11 @@ class Sweep(unittest.TestCase):
         said = ctxtree.say_sweep(r)
         self.assertIn("ctxtree sweep · app · first sweep", said)
         self.assertIn("🍂 6 loose ends · 2 yours · 3 mine · 1 waiting", said)
-        self.assertIn(" Reply with: all · all but N · the numbers (1 3) · skip.", said)
+        names = {x["kind"]: x["name"] for x in r["leaves"]}
+        self.assertEqual((names["ask"], names["cooled"], names["release"], names["handoff-in"], names["handoff-out"]),
+                         ("answer aaaa1111", "let dddd4444 go", "release", "read framework's handoff", "nudge framework"))
+        mine = sorted(x["n"] for x in r["leaves"] if x["who"] == "me")[:2]
+        self.assertIn(" Reply in words: all, skip, or which to do, as in `%d release, %d add a release path`." % tuple(mine), said)
 
     def test_cleared_stays_away_until_it_changes_and_muted_kinds_stay_away(self):
         import contextlib, io

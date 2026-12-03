@@ -1763,9 +1763,9 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     running = live() if running is None else running
     leaves = []
 
-    def leaf(kind, key, who, what, at, play):
+    def leaf(kind, key, who, what, at, play, name):  # name: what doing it is called, a few words, for a reply in words
         leaves.append({"id": "%s:%s" % (kind, hashlib.sha256(key.encode()).hexdigest()[:10]), "kind": kind, "who": who,
-                       "what": what, "at": at, "play": play})
+                       "what": what, "at": at, "play": play, "name": name})
     for p in sorted(paths, key=os.path.getmtime, reverse=True):
         sid = os.path.basename(p)[:-len(".jsonl")]
         if sid == me:
@@ -1774,7 +1774,8 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         if ask and ask[1] and now - ask[1] > TTL:  # left hanging: more than the cache's life ago
             open_in = (", still open " + where_it_runs(running[sid])) if sid in running else ""
             leaf("ask", sid + ask[0], "you", "%s asked you something, unanswered%s: \"%s\"" % (sid[:8], open_in,
-                 one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]))
+                 one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]),
+                 "answer %s" % sid[:8])
         i = tail(p)
         if i["window"] >= 100000 and i["last"] + TTL <= now and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
             st = status_of(p, level_in_force(), now)
@@ -1782,16 +1783,17 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
                 if st["fresh_usd"] is not None and st["cold_usd"] is not None else ""
             leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "%s: %dk tokens, cooled, on \"%s\"%s" % (
                 sid[:8], i["window"] // 1000, one_line(masked(i["said"]), 70), (", still open " + where_it_runs(running[sid]))
-                if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices)
+                if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices, "let %s go" % sid[:8])
     rel = release_state(folder)
     if rel and rel["tag"] and rel["since"]:
         n = len(rel["since"])
         leaf("release", "%s:%d" % (rel["tag"], n), "me", "%d commit%s since %s: %s" % (
             n, "" if n == 1 else "s", rel["tag"], one_line("; ".join(rel["since"][:3]), 110)), None,
-            "release them" + (" through the release lane" if rel["path"] else ""))
+            "release them" + (" through the release lane" if rel["path"] else ""), "release")
     if rel and rel["publishes"] and not rel["path"]:
         leaf("path", rel["top"], "me", "it publishes a package, and has no release path", None,
-             "release-lane init %s" % short(rel["top"]) if shutil.which("release-lane") else "publish from a version tag")
+             "release-lane init %s" % short(rel["top"]) if shutil.which("release-lane") else "publish from a version tag",
+             "add a release path")
     name = os.path.basename(folder.rstrip(os.sep))
     for h in handoffs_now() if handoffs is None else handoffs:
         to, frm = str(h.get("to") or ""), str(h.get("from") or "")
@@ -1800,11 +1802,12 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         title = one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 110)
         if ours_to and not ours_from:
             leaf("handoff-in", str(h.get("id")), "me", "a handoff for this project from %s: \"%s\"" % (
-                h.get("from_name") or frm[:8], title), h.get("at"), "read it, act on it, mark it done")
+                h.get("from_name") or frm[:8], title), h.get("at"), "read it, act on it, mark it done",
+                "read %s's handoff" % (h.get("from_name") or frm[:8]))
         elif ours_from and not ours_to:
             state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
             leaf("handoff-out", str(h.get("id")), "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
-                 h.get("at"), "nothing yet: nudge it if it stalls")
+                 h.get("at"), "nothing yet: nudge it if it stalls", "nudge %s" % to)
     st = sweep_state(folder)
     kept = [x for x in leaves if x["id"] not in st["cleared"] and x["kind"] not in st["muted"]]
     order = {w: k for k, (w, _) in enumerate(WHO)}
@@ -1860,7 +1863,11 @@ def say_sweep(r):
     if r["muted"]:
         tail_line.append("muted here: %s" % ", ".join(r["muted"]))
     if leaves:
-        out += ["", " Reply with: all · all but N · the numbers (1 3) · skip.%s" % ("   " + "; ".join(tail_line) if tail_line else "")]
+        pick = sorted(leaves, key=lambda x: x["who"] != "me")[:2]  # an example reply, in words: the agent's moves first
+        out += ["", " Reply in words: all, skip, or which to do, as in `%s`." % ", ".join(
+            "%d %s" % (x["n"], x["name"]) for x in sorted(pick, key=lambda x: x["n"]))]
+        if tail_line:
+            out.append(" " + "; ".join(tail_line))
     elif tail_line:
         out += ["", " " + "; ".join(tail_line)]
     return "\n".join(out)
