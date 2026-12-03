@@ -664,7 +664,14 @@ def standing(s, words=True, chars=STANDING):
             if path and not c.error:
                 changed[path] = t.t1 or t.t0
     files = []
-    inside = lambda p: bool(s.cwd) and p.startswith(s.cwd.rstrip("/") + "/")
+    def inside(p):  # in the session's folder: by the platform's own paths (\ on Windows, and another drive is not)
+        if not s.cwd:
+            return False
+        top = os.path.normcase(os.path.abspath(s.cwd))
+        try:
+            return os.path.normcase(os.path.commonpath([os.path.abspath(p), top])) == top and os.path.abspath(p) != top
+        except ValueError:
+            return False
     for path, at in sorted(changed.items(), key=lambda kv: (not inside(kv[0]), -(kv[1] or 0)))[:12]:
         shown = os.path.relpath(path, s.cwd) if inside(path) else short(path, 100)
         if not os.path.exists(path):
