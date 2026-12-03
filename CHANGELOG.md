@@ -3,6 +3,17 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **`ctxtree sweep`:** a project's loose ends on one screen, to clear in one pass: questions an agent left unanswered
+  (a session whose last word is the agent asking you something), big sessions whose cache has cooled with both prices,
+  commits since the last version tag, a package with no release path, and handoffs to or from the project (read from
+  runwatch, when it is installed). Numbered and grouped by whose move each is: yours, the agent's on your yes, and
+  waiting on others. `sweep clear N` marks one done and it stays away until it changes; `sweep mute <kind>` stops showing
+  a kind in this project.
+- **`/ctxtree:sweep`** in the plugin: Claude shows the field, proposes what to clear, takes your one-line answer, does its
+  part, tells you yours, and shows the count drop.
+
 ## 0.2.5 (2026-12-02)
 
 - **After a compaction, the substance comes back, not only a pointer.** Claude gets one capped block (about 1.5k

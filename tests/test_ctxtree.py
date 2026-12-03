@@ -720,6 +720,134 @@ class Standing(unittest.TestCase):
         self.assertNotIn("The user's latest words", opening)  # its last turns already hold them
 
 
+class Sweep(unittest.TestCase):
+    """A project's loose ends: hanging questions, cooled sessions, releases, handoffs; cleared and muted ones stay away"""
+
+    def setUp(self):
+        import subprocess
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        state = mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.dir.name, "state")})
+        state.start()
+        self.addCleanup(state.stop)
+        self.root = os.path.join(self.dir.name, "projects")
+        self.app = os.path.join(self.dir.name, "app")
+        os.makedirs(self.app)
+        self.git = lambda *a: subprocess.run(["git", "-C", self.app, "-c", "user.email=t@example.com", "-c", "user.name=t",
+                                              "-c", "commit.gpgsign=false", *a], capture_output=True, text=True, check=True)
+        self.git("init", "-q")
+        with open(os.path.join(self.app, "package.json"), "w") as f:
+            json.dump({"name": "app", "version": "0.1.0"}, f)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "first")
+        self.git("tag", "v0.1.0")
+        self.git("commit", "-q", "--allow-empty", "-m", "fix: the tray icon")
+        self.where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(self.app)))
+        os.makedirs(self.where)
+        self.now = time.time()
+        at = lambda minutes_ago: iso(self.now - 60 * minutes_ago)
+
+        def reply(mid, text, minutes_ago, window=0):
+            e = says(mid, text, 0)
+            e["timestamp"] = at(minutes_ago)
+            if window:
+                e["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": window,
+                                                                    "cache_creation_input_tokens": 0, "output_tokens": 10})
+            return e
+
+        def typed(text, minutes_ago):
+            e = dict(human(text, 0), cwd=self.app)
+            e["timestamp"] = at(minutes_ago)
+            return e
+        sessions = {
+            "aaaa1111": [typed("fix the tray icon", 200), reply("m1", "Fixed and tested.\n\n**Want me to release it?**", 180)],
+            "bbbb2222": [typed("fix it", 200), reply("m1", "Want me to release it?", 190), typed("not yet", 185)],  # answered
+            "cccc3333": [typed("go", 20), reply("m1", "Say the word and I'll merge it.", 10)],  # asked 10 minutes ago: not hanging
+            "dddd4444": [typed("refactor the parser", 400), reply("m1", "Done: the parser is split in two.", 300, window=250000)],
+            "eeee5555": [typed("small thing", 400), reply("m1", "Done.", 300, window=30000)]}
+        for sid, rows in sessions.items():
+            write_session(os.path.join(self.where, sid + ".jsonl"), rows)
+        self.handoffs = [  # the one waiting on others comes first here, so the field's grouping is what orders them
+            {"id": "h2", "to": "framework", "target": "ffff0000", "target_state": "working", "from": "aaaa1111",
+             "from_name": "app", "at": self.now - 600, "title": "Work on ice until a date"},
+            {"id": "h1", "to": "app", "target": None, "from": "ffff0000", "from_name": "framework", "at": self.now - 3600,
+             "title": "The lane drafts your kind of tool now"},
+            {"id": "h3", "to": "other", "from": "ffff0000", "from_name": "framework", "at": self.now, "title": "not ours"}]
+
+    def run_sweep(self):
+        return ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=self.handoffs, running={})
+
+    def test_it_finds_each_kind_and_groups_them_by_whose_move_it_is(self):
+        r = self.run_sweep()
+        kinds = [(x["n"], x["who"], x["kind"]) for x in r["leaves"]]
+        self.assertEqual([k for _, _, k in kinds].count("ask"), 1)  # aaaa1111 only: bbbb2222 was answered, cccc3333 is recent
+        self.assertIn("aaaa1111 asked you something, unanswered", " ".join(x["what"] for x in r["leaves"]))
+        self.assertIn("\"Want me to release it?\"", " ".join(x["what"] for x in r["leaves"]))  # without the markdown
+        self.assertEqual([x["what"][:8] for x in r["leaves"] if x["kind"] == "cooled"], ["dddd4444"])  # eeee5555 is small
+        self.assertIn("1 commit since v0.1.0: fix: the tray icon", [x["what"] for x in r["leaves"] if x["kind"] == "release"])
+        self.assertTrue(any(x["kind"] == "path" for x in r["leaves"]))  # it publishes (package.json) and has no release.json
+        self.assertEqual([x["what"].split(":")[0] for x in r["leaves"] if x["kind"].startswith("handoff")],
+                         ["a handoff for this project from framework", "to framework (working)"])
+        self.assertEqual([w for _, w, _ in kinds], sorted([w for _, w, _ in kinds], key=["you", "me", "waiting"].index))
+        self.assertEqual([n for n, _, _ in kinds], list(range(1, len(kinds) + 1)))
+        said = ctxtree.say_sweep(r)
+        self.assertIn("ctxtree sweep · app · first sweep", said)
+        self.assertIn("🍂 6 loose ends · 2 yours · 3 mine · 1 waiting", said)
+        self.assertIn(" Reply with: all · all but N · the numbers (1 3) · skip.", said)
+
+    def test_cleared_stays_away_until_it_changes_and_muted_kinds_stay_away(self):
+        import contextlib, io
+        r = self.run_sweep()
+        ctxtree.remember_sweep(r)
+        n = next(x["n"] for x in r["leaves"] if x["kind"] == "release")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("Cleared 1", ctxtree.sweep_act(self.app, "clear", [str(n)]))
+        r2 = self.run_sweep()
+        self.assertFalse(any(x["kind"] == "release" for x in r2["leaves"]))
+        self.assertEqual(r2["cleared_before"], 1)
+        self.git("commit", "-q", "--allow-empty", "-m", "feat: a new thing")  # it changed: it comes back
+        self.assertIn("2 commits since v0.1.0", " ".join(x["what"] for x in self.run_sweep()["leaves"]))
+        ctxtree.sweep_act(self.app, "mute", ["cooled"])
+        r3 = self.run_sweep()
+        self.assertFalse(any(x["kind"] == "cooled" for x in r3["leaves"]))
+        self.assertIn("muted here: cooled", ctxtree.say_sweep(r3))
+        with self.assertRaises(SystemExit):
+            ctxtree.sweep_act(self.app, "mute", ["leaves"])  # not a kind
+        with self.assertRaises(SystemExit):
+            ctxtree.sweep_act(self.app, "clear", ["99"])  # not in the last sweep shown
+
+    def test_the_session_it_runs_in_is_not_counted_as_every_projects(self):
+        from unittest import mock
+        self.handoffs.append({"id": "h4", "to": "framework", "from": "zzzz9999", "from_name": "ctxtree", "at": self.now,
+                              "title": "sent from the session this runs in, which is another project's"})
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "zzzz9999"}):
+            r = self.run_sweep()
+        self.assertNotIn("sent from the session this runs in", " ".join(x["what"] for x in r["leaves"]))
+
+    def test_an_empty_field_says_so(self):
+        for p in glob_paths(self.where):
+            os.remove(p)
+        r = ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=[], running={})
+        self.assertEqual([x["kind"] for x in r["leaves"]], ["release", "path"])
+        ctxtree.sweep_act(self.app, "mute", ["release", "path"])
+        self.assertIn("🍂 nothing lying around here.", ctxtree.say_sweep(
+            ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=[], running={})))
+
+    def test_what_counts_as_a_question_left_for_the_user(self):
+        for text in ("Want me to merge it?", "Say the word and I'll push.", "Tell me when it's done.", "It's your call.",
+                     "Which do you prefer: the VM or a machine?", "Approve it, then tell me which way it went."):
+            self.assertTrue(ctxtree.ASKS.search(text), text)
+        for text in ("It's done, and every check passed.", "I told the framework; it says it will build it.",
+                     "The question was answered by the owner."):
+            self.assertFalse(ctxtree.ASKS.search(text), text)
+
+
+def glob_paths(folder):
+    import glob
+    return glob.glob(os.path.join(folder, "*.jsonl"))
+
+
 class Lookups(unittest.TestCase):
     def test_a_command_that_runs_a_lookup_counts_and_one_that_mentions_it_does_not(self):
         runs = {"ctxtree search 'tray icon'": ["search"],
