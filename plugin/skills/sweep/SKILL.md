@@ -11,9 +11,11 @@ count drop. Keep it to about two minutes. You guide it; the user decides.
    for a quick read: one headline line, then the loose ends numbered and grouped by whose move each is (theirs, yours
    on their yes, waiting on others), each with its age and a proposed play.
 
-2. **Your call, in one line.** Say which numbers you would clear now and why, briefly: usually the ones in "MINE, on
-   your yes", and any of theirs that only need a link. Then ask for one reply: `all`, `all but N`, the numbers
-   (`1 3`), or `skip`.
+2. **Your call, in one line.** Say which you would clear now and why, briefly: usually the ones in "MINE, on your
+   yes", and any of theirs that only need a link. Name each by what doing it is, never by its number alone: "1, let
+   e956eb01 go, and 2, release". `ctxtree sweep --json` gives each item's `name` for this. Then ask for one reply, in
+   words: `all`, `skip`, or which to do, as in `1 let e956eb01 go, 2 release`. If you draft the reply for the user,
+   draft it that way too: a reply of bare numbers means nothing to someone who has not just read the list.
 
 3. **Carry out their call,** item by item:
    - **Yours (MINE, on your yes):** do the play. For a release, follow the `release` skill if there is one, else say

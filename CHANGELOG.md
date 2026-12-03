@@ -11,6 +11,8 @@ heading, and posts that section as the GitHub release.
   runwatch, when it is installed). Numbered and grouped by whose move each is: yours, the agent's on your yes, and
   waiting on others. `sweep clear N` marks one done and it stays away until it changes; `sweep mute <kind>` stops showing
   a kind in this project.
+- **Replies in words:** each loose end has a short name for what doing it is (`let e956eb01 go`, `release`), and
+  the sweep's hint shows a reply in words, so a reply reads on its own: `1 let e956eb01 go, 2 release`.
 - **`/ctxtree:sweep`** in the plugin: Claude shows the field, proposes what to clear, takes your one-line answer, does its
   part, tells you yours, and shows the count drop.
 
