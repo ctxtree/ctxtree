@@ -1348,6 +1348,58 @@ def mcp(stdin, stdout):
         stdout.flush()
 
 
+LOOK_VERBS = ("search", "open", "show")
+OPENING = "folded view of an earlier session"  # the first words resume gives Claude Code
+HEREDOC = re.compile(r"(<<-?\s*['\"]?(\w+)['\"]?)([^\n]*)\n.*?\n\s*\2[ \t]*(?=\n|$)", re.S)
+
+
+def lookups_in(command):
+    """The ctxtree search, open and show a shell command runs; not those it only mentions, in a heredoc, a quoted
+    string, a commit message or an echo"""
+    text = HEREDOC.sub(lambda m: m.group(3), command)
+    text = re.sub(r"'[^']*'", "''", text)
+    text = re.sub(r'"[^"$`]*"', '""', text)  # a double-quoted string with no $( in it runs nothing
+    found = []
+    for part in re.split(r"\$\(|`|&&|\|\||[;|&\n()]", text):
+        words = part.split()
+        while words and (re.match(r"[A-Za-z_]\w*=", words[0]) or words[0] in ("time", "exec", "command", "nohup", "env")):
+            words.pop(0)
+        if not words:
+            continue
+        first, rest = os.path.basename(words[0].strip('"')), words[1:]
+        if re.fullmatch(r"python[0-9.]*|py", first):
+            rest = rest[1:] if rest[:1] == ["-3"] else rest
+            if not rest or os.path.basename(rest[0].strip('"')) != "ctxtree.py":
+                continue
+            rest = rest[1:]
+        elif first in ("npx", "uvx", "bunx", "pipx"):
+            if first == "pipx":
+                if rest[:1] != ["run"]:
+                    continue
+                rest = rest[1:]
+            while rest and rest[0].startswith("-"):
+                if rest.pop(0) in ("--spec", "--package", "-p", "--from") and rest:
+                    rest.pop(0)
+            if not rest or not re.fullmatch(r"ctxtree(?:[@=][\w.\-=]*)?", rest[0]):
+                continue
+            rest = rest[1:]
+        elif first not in ("ctxtree", "ctxtree.py"):
+            continue
+        if rest and rest[0] in LOOK_VERBS:
+            found.append(rest[0])
+    return found
+
+
+def lookups_of(name, args):
+    """The ctxtree lookups one tool call makes: from the shell, or through ctxtree's MCP server"""
+    if name == "Bash":
+        return lookups_in(str((args or {}).get("command") or ""))
+    if name.startswith("mcp__") and "ctxtree" in name:
+        verb = name.rsplit("__", 1)[-1]
+        return [verb] if verb in LOOK_VERBS else []
+    return []
+
+
 def report(days=7, root=None, now=None):
     """Every time a session was picked up after its cache had cooled, over the last `days`: how often, what re-caching
     cost against reading a warm cache, and the share of all usage that was, at list price. A cache lapsed when a reply
@@ -1356,13 +1408,17 @@ def report(days=7, root=None, now=None):
     now, root = now or time.time(), root or ROOT
     since = now - days * 86400
     spend, lapses = 0.0, []
+    # whether agents look back: ctxtree search, open and show run per session, and when
+    look = {"sessions": 0, "looked": 0, "lookups": 0, "by": dict.fromkeys(LOOK_VERBS, 0), "from_opening": 0,
+            "from_opening_looked": 0, "compacted": 0, "compacted_looked": 0}
     for path in glob.glob(os.path.join(root, "*", "*.jsonl")):
         if os.path.getmtime(path) < since:
             continue
         replies, order, folder, after_compact = {}, [], None, False
+        active, opened, compacted, looked, looked_after = False, False, False, 0, 0
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if '"assistant"' not in line and '"compact_boundary"' not in line:
+                if '"assistant"' not in line and '"compact_boundary"' not in line and OPENING not in line:
                     continue
                 try:
                     e = json.loads(line)
@@ -1373,11 +1429,23 @@ def report(days=7, root=None, now=None):
                 if isinstance(e.get("cwd"), str) and not folder:
                     folder = os.path.basename(e["cwd"].rstrip("/"))
                 if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
-                    after_compact = True
+                    after_compact = compacted = True
                     continue
                 m = e.get("message") if isinstance(e.get("message"), dict) else {}
+                if e.get("type") == "user":  # a message typed to Claude, not a tool's output that quotes the words
+                    opened = opened or (isinstance(m.get("content"), str) and OPENING in m["content"])
+                    continue
                 if e.get("type") != "assistant":
                     continue
+                t = when(e)
+                if t is not None and t >= since:
+                    active = True
+                    for c in m.get("content") if isinstance(m.get("content"), list) else []:
+                        if isinstance(c, dict) and c.get("type") == "tool_use":
+                            for verb in lookups_of(str(c.get("name") or ""), c.get("input")):
+                                look["by"][verb] += 1
+                                looked += 1
+                                looked_after += compacted
                 mid = m.get("id") or e.get("uuid")
                 if mid not in replies:
                     replies[mid] = {"t": when(e), "usage": {}, "model": None, "compacted": after_compact}
@@ -1406,9 +1474,17 @@ def report(days=7, root=None, now=None):
                     lapses.append({"folder": folder or "?", "t": t, "tokens": gone,
                                    "usd": gone * ((p[4] if last["hour"] else p[3]) - p[2]) / 1e6})
             last = {"t": t, "size": size, "hour": hour > 0 if write else (last["hour"] if last else False)}
+        if active:
+            look["sessions"] += 1
+            look["looked"] += looked > 0
+            look["lookups"] += looked
+            look["from_opening"] += opened
+            look["from_opening_looked"] += opened and looked > 0
+            look["compacted"] += compacted
+            look["compacted_looked"] += looked_after > 0
     lapses.sort(key=lambda x: -x["usd"])
     return {"days": days, "spend_usd": spend, "lapses": len(lapses), "lapse_usd": sum(x["usd"] for x in lapses),
-            "biggest": lapses[:3]}
+            "biggest": lapses[:3], "looking": look}
 
 
 def say_report(r):
@@ -1427,6 +1503,19 @@ def say_report(r):
                                                          stamp(x["t"])) for x in r["biggest"]]
         out += ["", "Next time, type ctxtree in the folder first: it says when starting fresh from the folded view is "
                     "the cheaper way."]
+    lk = r.get("looking") or {}
+    if lk.get("sessions"):
+        plural = lambda n, word: "%d %s%s" % (n, word, "" if n == 1 else "s")
+        out += ["", "Looking back: agents ran ctxtree search, open or show %s, in %d of %s." % (
+            plural(lk["lookups"], "time"), lk["looked"], plural(lk["sessions"], "session"))]
+        more = []
+        if lk["from_opening"]:
+            more.append("Of %s that began from a ctxtree opening, %d looked back." % (
+                plural(lk["from_opening"], "session"), lk["from_opening_looked"]))
+        if lk["compacted"]:
+            more.append("Of %d compacted, %d looked back after the compaction." % (lk["compacted"], lk["compacted_looked"]))
+        if more:
+            out.append("  " + " ".join(more))
     return "\n".join(out)
 
 
