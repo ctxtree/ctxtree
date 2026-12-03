@@ -61,6 +61,8 @@ The rest, mostly for the agent in the new session:
 ctxtree search 'webhook'     # where a word or regex appears, in what was said and in tool output
 ctxtree open t21.3           # e3 a stretch of work, t21 a turn, t21.3 one tool call with its full input and output
 ctxtree search --here 'queue'  # every session in this folder from the last 30 days
+ctxtree pin t21               # keep a node in view: put back after every compaction, carried in every opening
+ctxtree standing             # what a compaction leaves in view: your latest words, the pins, the files edited
 ctxtree status --json        # warm or cooled, and what each way back costs, read fast from the end of each log
 ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds
 ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices

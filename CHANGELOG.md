@@ -3,6 +3,17 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **After a compaction, the substance comes back, not only a pointer.** Claude gets one capped block (about 1.5k
+  tokens): the user's latest words word for word, what Claude said just before the newest of them (a short "yes all"
+  means what it answered), the nodes pinned in the session, and the files the session edited, each marked when it
+  changed after the session's edit or is gone. `ctxtree report` showed agents rarely search on their own after a
+  compaction; this does not wait for them to.
+- **`ctxtree pin <node>`** keeps a node in that block and in every opening; `ctxtree unpin <node>` takes it out.
+- **`ctxtree standing`** shows the block as it stands.
+- **The opening** carries the pins and the files edited too.
+
 ## 0.2.4 (2026-12-02)
 
 - **`ctxtree report` says whether agents look back:** how many times `search`, `open` and `show` ran, in how many
