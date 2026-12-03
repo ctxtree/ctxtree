@@ -1,0 +1,55 @@
+# Changelog
+
+Each version's section here is its release notes: the release lane checks that the version being released has a
+heading, and posts that section as the GitHub release.
+
+## 0.2.3 (2026-12-02)
+
+Views mask more kinds of secrets.
+
+- **More services, by the shape of their tokens:** Doppler, Tailscale, Vercel, GitLab, Hugging Face, SendGrid, and
+  GitHub's server tokens.
+- **Values by where they stand, whatever their shape:** after `Bearer`, a password inside an address
+  (`postgres://user:...@host`), `api_key=...`, and `"password": "..."` in JSON.
+- **The titles file is written for its owner only.** It says what each stretch of work was about.
+
+`ctxtree open` still gives the exact text, as before.
+
+## 0.2.2 (2026-12-02)
+
+Nothing changes in what ctxtree does. This version is about how ctxtree reaches you.
+
+- **Published from GitHub, with no stored token.** A version tag starts a workflow that both registries trust by its
+  identity (trusted publishing).
+- **Signed.** The npm package carries a provenance statement, and the PyPI files carry attestations, each tying the
+  package to the commit and workflow that built it.
+- **A person approves each npm version.** The workflow can only stage a version on npm; it is published after the
+  owner approves it there.
+- **The tests pass however they are started**, `npx` included.
+
+## 0.2.1 (2026-12-01)
+
+ctxtree works on Windows, and CI requires it.
+
+- Logs are read as UTF-8 everywhere, so Windows no longer decodes them in its own encoding.
+- Printing a character the console can't show no longer stops ctxtree.
+- `resume` starts Claude Code as a child process on Windows, which has no way to hand over directly.
+- It looks for `python` or `py` where there is no `python3`, in its hints and in the plugin's launcher.
+
+## 0.2.0 (2026-12-01)
+
+- **The card leads with the cheaper way back**, with the one command for it. `ctxtree <id>` shows any session's card.
+- **`ctxtree report`:** how often you went back to a session after its cache had cooled, and what that cost.
+- **After a compaction,** Claude is told the dropped turns still open word for word.
+- **After `/clear` on a big session,** the fresh session gets the old one's folded map.
+- **`ctxtree statusline`:** minutes left on the cache, then both prices.
+- **`ctxtree mcp`:** search, open, show and report as an MCP server.
+- **`ctxtree titles`:** a few words for each stretch of work, from Claude Haiku. Opt-in, and the only command that
+  sends anything anywhere.
+- **Codex CLI sessions,** by id.
+- **Keys and tokens are masked** in printed views.
+- **`resume --upto t21`** starts again from before turn 21.
+
+## 0.1.0 (2026-12-01)
+
+The first release, on PyPI and npm.

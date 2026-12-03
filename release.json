@@ -12,6 +12,8 @@
     {"what": "CI passed for this commit on every system (test.yml)", "run": "test \"$(gh run list -R ctxtree/ctxtree --workflow test.yml --commit \"$(git rev-parse HEAD)\" --json conclusion -q 'map(.conclusion) | (length > 0 and all(. == \"success\"))')\" = true", "real_only": true}
   ],
   "ships": "npm pack --dry-run 2>&1 | tail -40",
+  "notes": "CHANGELOG.md",
+  "github_release": {"repo": "ctxtree/ctxtree"},
   "after": [
     {"what": "the publish workflow for v{version} ended in success", "run": "c=$(gh run list -R ctxtree/ctxtree --workflow publish.yml --branch v{version} --limit 1 --json conclusion -q '.[0].conclusion // \"\"'); [ \"$c\" = success ] && exit 0; [ -z \"$c\" ] && exit 75; echo \"the publish run ended: $c\"; exit 1", "stops": true},
     {"what": "PyPI serves {version}", "run": "curl -fsS https://pypi.org/pypi/ctxtree/{version}/json > /dev/null"},
