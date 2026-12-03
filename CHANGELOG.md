@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.6 (2026-12-03)
 
 - **`ctxtree sweep`:** a project's loose ends on one screen, to clear in one pass: questions an agent left unanswered
   (a session whose last word is the agent asking you something), big sessions whose cache has cooled with both prices,
