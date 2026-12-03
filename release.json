@@ -25,12 +25,12 @@
   "after_minutes": 30,
   "owner_after_tag": [
     "approve the publish job on GitHub: https://github.com/ctxtree/ctxtree/actions/workflows/publish.yml",
-    "approve the staged {version} on npm: https://www.npmjs.com/package/ctxtree"
+    "approve the staged {version} on npm: https://www.npmjs.com/settings/mowens3/staged-packages"
   ],
   "again": "gh run rerun \"$(gh run list -R ctxtree/ctxtree --workflow publish.yml --branch {tag} --limit 1 --json databaseId -q '.[0].databaseId')\" --failed -R ctxtree/ctxtree",
   "way_back": [
     "PyPI: yank {version} at https://pypi.org/manage/project/ctxtree/releases/ (a version number is never free again)",
-    "npm, while it is only staged: reject {version} at https://www.npmjs.com/package/ctxtree",
+    "npm, while it is only staged: reject {version} at https://www.npmjs.com/settings/mowens3/staged-packages",
     "npm, once it is out: npm deprecate ctxtree@{version} \"<why>\""
   ]
 }
