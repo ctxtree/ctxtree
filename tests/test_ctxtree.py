@@ -765,6 +765,12 @@ class Releasable(unittest.TestCase):
         # the lane reads the version from package.json, which test_every_version_number_agrees ties to all the others
         self.assertIn("package.json", m["version"])
 
+    def test_the_changelog_has_this_version(self):
+        # the release lane refuses a version with no heading here, and posts this section as the GitHub release
+        found = re.search(r"(?m)^## %s \(" % re.escape(ctxtree.__version__), self.read("CHANGELOG.md"))
+        self.assertTrue(found, "CHANGELOG.md has no section for %s" % ctxtree.__version__)
+        self.assertEqual(json.loads(self.read("release.json"))["notes"], "CHANGELOG.md")
+
     def test_the_packages_hold_ctxtree_and_nothing_from_the_repo_around_it(self):
         # npm: only what "files" names (npm adds package.json itself)
         self.assertEqual(sorted(json.loads(self.read("package.json"))["files"]), ["LICENSE", "README.md", "ctxtree.py"])
