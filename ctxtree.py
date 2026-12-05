@@ -1957,6 +1957,12 @@ def handoffs_now():
     return [h for h in (out.get("handoffs") if isinstance(out, dict) else out) or [] if isinstance(h, dict)]
 
 
+def first_words(title, n=5):
+    """A title's first few words, to tell two items of one kind apart in a reply"""
+    words = re.sub(r"[*_`\"]+", "", title).split()
+    return " ".join(words[:n]).rstrip(":,;.") + ("…" if len(words) > n else "")
+
+
 def sweep_file(folder):
     return os.path.join(state_dir(), "sweep-%s.json" % folder_key(folder)[-80:])
 
@@ -2030,11 +2036,11 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         if ours_to and not ours_from:
             leaf("handoff-in", str(h.get("id")), "me", "a handoff for this project from %s: \"%s\"" % (
                 h.get("from_name") or frm[:8], title), h.get("at"), "read it, act on it, mark it done",
-                "read %s's handoff" % (h.get("from_name") or frm[:8]))
+                "read \"%s\"" % first_words(title))
         elif ours_from and not ours_to:
             state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
             leaf("handoff-out", str(h.get("id")), "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
-                 h.get("at"), "nothing yet: nudge it if it stalls", "nudge %s" % to)
+                 h.get("at"), "nothing yet: nudge it if it stalls", "nudge %s on \"%s\"" % (to, first_words(title)))
     st = sweep_state(folder)
     kept = [x for x in leaves if x["id"] not in st["cleared"] and x["kind"] not in st["muted"]]
     order = {w: k for k, (w, _) in enumerate(WHO)}

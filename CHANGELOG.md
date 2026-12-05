@@ -3,6 +3,11 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **The sweep names a handoff by its first words** (`read "The tmux step is in…"`), so a reply in words can tell
+  two handoffs from one sender apart.
+
 ## 0.2.7 (2026-12-05)
 
 - **The fill (opt-in):** `ctxtree fill on`, and a message that asks about or refers back to earlier work (a question,
