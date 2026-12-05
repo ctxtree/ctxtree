@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.8 (2026-12-05)
 
 - **The fill on resume:** a session picked up with `ctxtree resume` always searches the session it came from, not only
   when that one is among the newest few in the folder. On the benchmark, the fill took a resumed session from 2.5 to
