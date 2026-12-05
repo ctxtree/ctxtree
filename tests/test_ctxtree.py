@@ -720,6 +720,112 @@ class Standing(unittest.TestCase):
         self.assertNotIn("The user's latest words", opening)  # its last turns already hold them
 
 
+class Fill(unittest.TestCase):
+    """The history a message points at, from what the agent can no longer see, added only when the fill is on and the
+    message asks or refers back"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        env = mock.patch.dict(os.environ, {k: os.path.join(self.dir.name, k) for k in
+                                           ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CTXTREE_FILL", None)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.root = os.path.join(self.dir.name, "projects")
+        root = mock.patch.object(ctxtree, "ROOT", self.root)
+        root.start()
+        self.addCleanup(root.stop)
+        self.where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(APP)))
+        os.makedirs(self.where)
+        key = "sk-ant-" + "q1W2e3R4t5" * 4
+        self.now = time.time()
+        self.rows = [human("fix the loader", 0),
+                     says("m1", "The E401 came from a stale token in .npmrc (%s); the loader now reads it fresh." % key, 1),
+                     use("m1", "u1", "Bash", {"command": "pytest -q"}, 1), result("u1", "13 passed", 2),
+                     {"type": "system", "subtype": "compact_boundary", "timestamp": ts(3)},
+                     human("now the tray icon", 4), says("m2", "On it. " + BIG, 5)]
+        self.key = key
+        self.path = os.path.join(self.where, "aaaa1111.jsonl")
+        write_session(self.path, self.rows)
+        write_session(os.path.join(self.where, "bbbb2222.jsonl"),
+                      [human("point the domain", 0), says("m1", "Done: the CNAME for ctxtree.com points at cname.vercel-dns.com. "
+                                                                  + BIG, 1)])
+
+    def event(self, prompt):
+        return {"hook_event_name": "UserPromptSubmit", "prompt": prompt, "transcript_path": self.path, "cwd": APP,
+                "session_id": "aaaa1111"}
+
+    def test_it_reads_only_what_the_agent_cannot_see_and_labels_earlier_sessions(self):
+        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        labels = [n for n, _ in nodes]
+        self.assertIn("t1", labels)          # before the compaction
+        self.assertIn("t1.1", labels)
+        self.assertNotIn("t2", labels)       # after it: the agent still sees it
+        self.assertIn("bbbb2222 t1", labels)  # an earlier session in the folder, by its id
+        self.assertEqual(where, ["this session, before its compaction", "1 earlier session in this folder"])
+
+    def test_the_first_message_after_a_compaction_already_finds_what_came_before(self):
+        write_session(self.path, self.rows[:5])  # the compaction is the log's last line: no turn after it yet
+        nodes, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        self.assertIn("t1", [n for n, _ in nodes])
+
+    def test_a_session_never_compacted_adds_nothing_of_its_own(self):
+        write_session(self.path, [r for r in self.rows if r.get("subtype") != "compact_boundary"])
+        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        self.assertFalse([n for n, _ in nodes if not n.startswith("bbbb2222")])
+        self.assertEqual(where, ["1 earlier session in this folder"])
+
+    def test_the_nodes_are_kept_between_messages(self):
+        from unittest import mock
+        first, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        with mock.patch.object(ctxtree, "Session", side_effect=AssertionError("parsed again")):
+            again, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        self.assertEqual(first, again)
+        if os.name == "posix":
+            cached = ctxtree.fill_cache("aaaa1111")
+            self.assertEqual(os.stat(cached).st_mode & 0o777, 0o600)
+
+    def test_it_speaks_only_when_on_and_the_message_refers_back(self):
+        from unittest import mock
+        self.assertIsNone(ctxtree.hook(self.event("what was behind the E401 before?")))  # off: nothing
+        ctxtree.config_set("fill", "on")
+        out = ctxtree.hook(self.event("what was behind the E401 before?"))
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn("[t1] ", text)
+        self.assertIn("stale token", text)
+        self.assertNotIn(self.key, text)  # masked
+        self.assertIn("from this session, before its compaction and 1 earlier session in this folder", text)
+        self.assertIn("bbbb2222 t1", ctxtree.hook(self.event("remind me what the CNAME was set to?"))["hookSpecificOutput"]
+                      ["additionalContext"])
+        with mock.patch.object(ctxtree, "fill_sources", side_effect=AssertionError("read history")):
+            self.assertIsNone(ctxtree.hook(self.event("fix the E401 in the loader now")))  # no question, no looking back
+            self.assertIsNone(ctxtree.hook(self.event("/ctxtree:sweep")))
+        self.assertIsNone(ctxtree.hook(self.event("what does the weather look like?")))  # refers back, matches nothing
+        with open(os.path.join(ctxtree.state_dir(), "fill.log")) as f:
+            self.assertEqual(len(f.read().splitlines()), 2)
+
+    def test_the_setting_lives_beside_the_level_and_neither_wipes_the_other(self):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["fill", "on"])
+            ctxtree.main(["level", "high"])
+        self.assertEqual((ctxtree.config_get("fill"), ctxtree.config_get("level")), ("on", "high"))
+        self.assertTrue(ctxtree.fill_on())
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["fill", "off"])
+        self.assertEqual((ctxtree.config_get("fill"), ctxtree.level_in_force()), ("off", "high"))
+
+    def test_the_words_it_points_with(self):
+        self.assertEqual(ctxtree.fill_terms("Why was the plugin's MCP server limited to session ids?"),
+                         ["MCP", "plugin", "server", "limited", "ids"])
+        self.assertEqual(ctxtree.fill_terms("yes, go on, thanks"), [])
+        self.assertIn("E401", ctxtree.fill_terms("what did the E401 from npm mean?"))
+
+
 class Sweep(unittest.TestCase):
     """A project's loose ends: hanging questions, cooled sessions, releases, handoffs; cleared and muted ones stay away"""
 

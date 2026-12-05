@@ -55,6 +55,18 @@ whether your agents look back at earlier work at all:
 ctxtree report
 ```
 
+After a compaction, Claude sees a summary and its recent turns. With the fill on, a message that asks about or refers
+back to earlier work also gets the history it points at, from before the compaction and from earlier sessions in the
+folder, in about 1.5k tokens at most:
+
+```
+ctxtree fill on                                     # off by default; the plugin's prompt hook does the rest
+ctxtree fill "what did we decide about the cache?"  # what it would add to that message
+```
+
+In a test on 50 questions about older work, asked after a compaction, Claude answered none right from what it could
+still see, and 27 with the fill, with one wrong answer; it spoke on 12% of 569 real messages.
+
 To gather what's lying around in this project and clear it in one pass:
 
 ```
@@ -110,9 +122,12 @@ It's a small sample, so treat it as a sign, not a proof.
 - **It writes** a few small things:
   - the level you save, in `~/.config/ctxtree/config`
   - the opening message for `resume` and `/clear`, in `~/.local/state/ctxtree/`, readable by you only
-  - the sizes of fresh starts, and titles if you ask for them, in `~/.cache/ctxtree/`
+  - the sizes of fresh starts, titles if you ask for them, and with the fill on, an index of the history it searches, in
+    `~/.cache/ctxtree/`, readable by you only
 - **It masks** anything shaped like a key or token in the views it prints or writes; `open` still gives the exact text.
-- **It never watches** what you type.
+- **It doesn't read what you type,** unless you turn the fill on (`ctxtree fill on`). Then the plugin's prompt hook reads
+  each message on your machine, to find the history it points at; nothing is sent anywhere but to Claude, with the
+  message. `ctxtree fill off` stops it.
 - **Limits:** it knows Claude Code's and Codex CLI's log formats. It leaves out sub-agents' own steps; each one's result
   shows as the tool call that started it. Prices are list prices for current Claude models.
 
