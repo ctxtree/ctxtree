@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.9 (2026-12-05)
 
 - **The fill leaves programs' runs alone.** A run started by a program (`claude -p`, the SDK) is never given history,
   and its sessions are not searched as earlier work. On the day the fill was turned on, it had added about 4,800
