@@ -821,6 +821,18 @@ class Fill(unittest.TestCase):
         with open(os.path.join(ctxtree.state_dir(), "fill.log")) as f:
             self.assertEqual(len(f.read().splitlines()), 2)
 
+    def test_a_programs_run_is_never_touched_and_never_searched(self):
+        from unittest import mock
+        ctxtree.config_set("fill", "on")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}), \
+                mock.patch.object(ctxtree, "fill_sources", side_effect=AssertionError("read history")):
+            self.assertIsNone(ctxtree.hook(self.event("what was behind the E401 before?")))  # claude -p: never
+        e = dict(human("classify these panes: which is waiting? the CNAME one?", 0), cwd=APP, entrypoint="sdk-cli")
+        write_session(os.path.join(self.where, "eeee5555.jsonl"), [e, says("m1", "CNAME waiting. " + BIG, 1)])
+        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        self.assertFalse([n for n, _ in nodes if n.startswith("eeee5555")])  # a program's earlier run is not history
+        self.assertEqual(where[-1], "1 earlier session in this folder")
+
     def test_the_setting_lives_beside_the_level_and_neither_wipes_the_other(self):
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()):
@@ -967,6 +979,15 @@ class Sweep(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "zzzz9999"}):
             r = self.run_sweep()
         self.assertNotIn("sent from the session this runs in", " ".join(x["what"] for x in r["leaves"]))
+
+    def test_a_programs_runs_are_not_loose_ends(self):
+        e = dict(human("classify the panes", 0), cwd=self.app, entrypoint="sdk-cli")
+        e["timestamp"] = iso(self.now - 60 * 200)
+        q = says("m1", "Want me to classify them again?", 0)
+        q["timestamp"], q["entrypoint"] = iso(self.now - 60 * 180), "sdk-cli"
+        write_session(os.path.join(self.where, "ffff7777.jsonl"), [e, q])
+        r = self.run_sweep()
+        self.assertFalse([x for x in r["leaves"] if "ffff7777" in x["what"]])
 
     def test_an_empty_field_says_so(self):
         for p in glob_paths(self.where):

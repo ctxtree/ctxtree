@@ -816,7 +816,7 @@ def card(s, level, running=None, named=False):
 def tail(path, size=262144):
     """The end of a session's log, read fast: when it last worked, its window and model, its folder and the last thing
     a person said. Enough to tell warm from cooled without reading the whole file."""
-    info = {"last": None, "window": 0, "model": None, "cwd": None, "said": ""}
+    info = {"last": None, "window": 0, "model": None, "cwd": None, "said": "", "entrypoint": None}
     with open(path, "rb") as f:
         f.seek(0, 2)
         end = f.tell()
@@ -830,6 +830,7 @@ def tail(path, size=262144):
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
         info["cwd"] = info["cwd"] or e.get("cwd")
+        info["entrypoint"] = info["entrypoint"] or e.get("entrypoint")  # sdk-cli: a run made by a program (claude -p)
         message = e.get("message") if isinstance(e.get("message"), dict) else {}
         if e.get("type") in ("user", "assistant") and info["last"] is None:
             info["last"] = when(e)
@@ -1836,7 +1837,8 @@ def fill_sources(path, cwd, me, now, earlier=4, days=30):
     source = resumed_from(path) if path else None
     source = source if source and os.path.basename(source)[:-len(".jsonl")] != me else None
     others = ([source] if source else []) + [p for p in here(cwd) if os.path.basename(p)[:-len(".jsonl")] != me and
-                                            p != source and os.path.getmtime(p) >= now - days * 86400][:earlier]
+                                            p != source and os.path.getmtime(p) >= now - days * 86400
+                                            and not machine_run(tail(p)["entrypoint"] or "")][:earlier]
     for p in others:
         sid = os.path.basename(p)[:-len(".jsonl")]
         nodes += cached_nodes(p, "size:%d" % os.path.getsize(p), lambda p=p, sid=sid: fill_nodes(Session(p).turns, sid[:8] + " "))
@@ -1875,6 +1877,11 @@ def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
     return out, scored[0][0]
 
 
+def machine_run(entrypoint=None):
+    """A Claude Code run started by a program (`claude -p`, the SDK: entrypoint sdk-...), not a person at a prompt"""
+    return str(entrypoint if entrypoint is not None else os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")).startswith("sdk")
+
+
 def fill_on():
     return (os.environ.get("CTXTREE_FILL") or config_get("fill") or "off").lower() == "on"
 
@@ -1882,7 +1889,7 @@ def fill_on():
 def fill_hook(event, now=None):
     """What the prompt hook adds to a message, when the fill is on and the message points at history the agent can no
     longer see; else nothing. It never gets in the message's way: any fault is silence."""
-    if not fill_on():
+    if not fill_on() or machine_run():  # a program's prompt is not a person referring back: never touch it
         return None
     prompt, now = str(event.get("prompt") or ""), now or time.time()
     if len(prompt) < 12 or prompt.lstrip().startswith(("/", "!")) or not FILL_CUE.search(prompt):
@@ -2024,7 +2031,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
                        "what": what, "at": at, "play": play, "name": name})
     for p in sorted(paths, key=os.path.getmtime, reverse=True):
         sid = os.path.basename(p)[:-len(".jsonl")]
-        if sid == me:
+        if sid == me or machine_run(tail(p)["entrypoint"] or ""):  # a program's run: no one to answer or pick it up
             continue
         ask = last_ask(p)
         if ask and ask[1] and now - ask[1] > TTL:  # left hanging: more than the cache's life ago
