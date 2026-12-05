@@ -778,6 +778,19 @@ class Fill(unittest.TestCase):
         self.assertFalse([n for n, _ in nodes if not n.startswith("bbbb2222")])
         self.assertEqual(where, ["1 earlier session in this folder"])
 
+    def test_a_resumed_session_always_searches_the_one_it_came_from(self):
+        resumed = os.path.join(self.where, "cccc3333.jsonl")
+        for k in range(5):  # five newer sessions in the folder: the source is not among the newest four
+            write_session(os.path.join(self.where, "dddd%04d.jsonl" % k), [human("other work %d" % k, 0), says("m1", BIG, 1)])
+        write_session(resumed, [human("Read /x/opening-aaaa1111.md first, all of it: it is a folded view of an earlier "
+                                      "session in this folder (aaaa1111), whose work you are picking up.", 0),
+                                says("m1", "It left off at the tray icon.", 1)])
+        nodes, where = ctxtree.fill_sources(resumed, APP, "cccc3333", self.now)
+        self.assertIn("aaaa1111 t1", [n for n, _ in nodes])  # the source, though four newer ones came first by date
+        self.assertEqual(where[0], "the session this one was picked up from (aaaa1111)")
+        self.assertEqual(where[1], "4 other earlier sessions in this folder")
+        self.assertIsNone(ctxtree.resumed_from(self.path))  # a session not picked up that way has no source
+
     def test_the_nodes_are_kept_between_messages(self):
         from unittest import mock
         first, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)

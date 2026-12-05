@@ -57,7 +57,8 @@ ctxtree report
 
 After a compaction, Claude sees a summary and its recent turns. With the fill on, a message that asks about or refers
 back to earlier work also gets the history it points at, from before the compaction and from earlier sessions in the
-folder, in about 1.5k tokens at most:
+folder (a session picked up with `ctxtree resume` always searches the one it came from), in about 1.5k tokens
+at most:
 
 ```
 ctxtree fill on                                     # off by default; the plugin's prompt hook does the rest
