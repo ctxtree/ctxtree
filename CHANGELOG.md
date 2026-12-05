@@ -3,6 +3,13 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **The fill leaves programs' runs alone.** A run started by a program (`claude -p`, the SDK) is never given history,
+  and its sessions are not searched as earlier work. On the day the fill was turned on, it had added about 4,800
+  characters to each of three of runwatch's background runs, mostly excerpts of runwatch's own earlier runs.
+- **The sweep doesn't count programs' runs** as questions left hanging or sessions to pick up: no one is there to answer.
+
 ## 0.2.8 (2026-12-05)
 
 - **The fill on resume:** a session picked up with `ctxtree resume` always searches the session it came from, not only
