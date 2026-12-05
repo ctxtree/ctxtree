@@ -5,6 +5,10 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **The fill on resume:** a session picked up with `ctxtree resume` always searches the session it came from, not only
+  when that one is among the newest few in the folder. On the benchmark, the fill took a resumed session from 2.5 to
+  27.5 of 50 questions about the old work (with 5 wrong, against 1 without it: the opening and old excerpts together
+  give more to confuse, so open the node an answer rests on).
 - **`ctxtree sweep --yard`:** every project with sessions in the last 14 days on one screen, one line each, the
   fullest first: loose ends by whose move, the oldest, and what cooled caches cost there this week. It ends with which
   to sweep first and how. Projects with nothing to sweep fold into one line.
