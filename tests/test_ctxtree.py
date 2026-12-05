@@ -902,7 +902,8 @@ class Sweep(unittest.TestCase):
         self.assertIn("🍂 6 loose ends · 2 yours · 3 mine · 1 waiting", said)
         names = {x["kind"]: x["name"] for x in r["leaves"]}
         self.assertEqual((names["ask"], names["cooled"], names["release"], names["handoff-in"], names["handoff-out"]),
-                         ("answer aaaa1111", "let dddd4444 go", "release", "read framework's handoff", "nudge framework"))
+                         ("answer aaaa1111", "let dddd4444 go", "release", "read \"The lane drafts your kind…\"",
+                          "nudge framework on \"Work on ice until a…\""))
         mine = sorted(x["n"] for x in r["leaves"] if x["who"] == "me")[:2]
         self.assertIn(" Reply in words: all, skip, or which to do, as in `%d release, %d add a release path`." % tuple(mine), said)
 
