@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.7 (2026-12-05)
 
 - **The fill (opt-in):** `ctxtree fill on`, and a message that asks about or refers back to earlier work (a question,
   "before", "last time", "did we", "that bug") gets the history it points at added to it, from what Claude can no
