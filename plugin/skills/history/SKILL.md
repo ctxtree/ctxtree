@@ -24,3 +24,6 @@ Then:
 To keep something in view through the next compaction (a decision the user made, a rule, their exact words on
 something), pin its node: `ctxtree pin <node>`. After a compaction, ctxtree puts back the user's latest words, what
 you said just before them, the pinned nodes and the files this session edited; `ctxtree standing` shows that block now.
+
+With the fill on (`ctxtree fill on`), a message that asks about earlier work arrives with excerpts of the history it
+points at, each naming its node. Open the node before relying on an excerpt: it is cut around a match.

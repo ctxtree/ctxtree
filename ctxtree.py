@@ -6,6 +6,7 @@ For you:
   ctxtree resume [--upto tN]    start a new Claude Code session from the folded view (or from before turn N)
   ctxtree level [L]             how much the folded view holds: see what each level would hold, or save one
   ctxtree sweep                 this project's loose ends, by whose move each is; `sweep clear 2 3` when they're done
+  ctxtree fill on|off           add the history a message points at to it (opt-in); `fill "<message>"` to see
   ctxtree report [--days N]     how often you went back to a cooled session lately, and what that cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -444,6 +445,35 @@ def budget(level, s=None):
 def config_path():
     home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(home, "ctxtree", "config")
+
+
+def config_get(key):
+    """One setting from ctxtree's config file (key = value lines), or None"""
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            for line in f:
+                k, _, value = line.partition("=")
+                if k.strip() == key and value.strip():
+                    return value.strip()
+    except OSError:
+        pass
+    return None
+
+
+def config_set(key, value, note=""):
+    """Change one setting and keep the others (and their notes) as they are"""
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    kept = [ln for ln in lines if ln.partition("=")[0].strip() != key]
+    if note and ("# " + note) not in kept:
+        kept.append("# " + note)
+    kept.append("%s = %s" % (key, value))
+    os.makedirs(os.path.dirname(config_path()), exist_ok=True)
+    with open(config_path(), "w", encoding="utf-8") as f:
+        f.write("\n".join(kept) + "\n")
 
 
 def level_in_force(flag=None):
@@ -950,6 +980,8 @@ def hook(event, now=None):
     earlier work is kept and how to search it. After a compaction: that every compacted turn still opens. After /clear
     on a big session: its folded map, for Claude to read if the work carries on. Otherwise nothing."""
     now = now or time.time()
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        return fill_hook(event, now)
     if event.get("source") == "resume":
         tokens, path = event.get("context_tokens") or 0, event.get("transcript_path") or ""
         if event.get("prompt_cache_likely_expired") and tokens >= 100000 and os.path.exists(path):
@@ -1186,6 +1218,7 @@ def main(argv):
     p = sub.add_parser("report")
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
+    sub.add_parser("fill").add_argument("args", nargs="*", metavar="on | off | MESSAGE")
     p = sub.add_parser("sweep")
     p.add_argument("args", nargs="*", metavar="[clear N... | mute KIND | unmute KIND]")
     p.add_argument("--days", type=float, default=14)
@@ -1252,10 +1285,8 @@ def main(argv):
                 budget(a.name)
             except ValueError as e:
                 sys.exit(str(e))
-            os.makedirs(os.path.dirname(config_path()), exist_ok=True)
-            with open(config_path(), "w", encoding="utf-8") as f:
-                f.write("# ctxtree: how much the opening message holds. auto, low, medium, high, xhigh, max or a "
-                        "size such as 30k.\nlevel = %s\n" % a.name)
+            config_set("level", a.name, "ctxtree: how much the opening message holds. auto, low, medium, high, xhigh, "
+                                        "max or a size such as 30k.")
             print(slider(a.name))
             print("Saved in %s. --level or CTXTREE_LEVEL still win for one run." % short(config_path(), 120))
         else:
@@ -1278,6 +1309,34 @@ def main(argv):
     if a.verb == "report":
         r = report(a.days)
         print(json.dumps(r) if a.json else say_report(r))
+        return 0
+    if a.verb == "fill":
+        if a.args in (["on"], ["off"]):
+            config_set("fill", a.args[0], "ctxtree: fill = on adds the history a message points at to it, from what "
+                                          "the agent can no longer see (the plugin's prompt hook).")
+            print("The fill is %s. %s" % (a.args[0], "It works in sessions that start after this (the plugin's prompt hook)."
+                                          if a.args[0] == "on" else "Messages go to Claude as typed."))
+            return 0
+        if not a.args:
+            print("The fill is %s%s. %s fill on|off changes it; %s fill \"<a message>\" shows what it would add to one."
+                  % ("on" if fill_on() else "off", " (CTXTREE_FILL)" if os.environ.get("CTXTREE_FILL") else "", YOU, YOU))
+            return 0
+        found = here()
+        if not found:
+            sys.exit("No Claude Code sessions for this folder yet.")
+        text = " ".join(a.args)
+        nodes, where = fill_sources(found[0], os.getcwd(), os.path.basename(found[0])[:-len(".jsonl")], time.time())
+        blocks, best = fill_from(nodes, text)
+        print("Looked in: %s (%d nodes). Words: %s" % (" and ".join(where) or "nothing the agent can't already see",
+                                                      len(nodes), ", ".join(fill_terms(text)) or "none"))
+        if not FILL_CUE.search(text):
+            print("It would add nothing: the message doesn't ask or refer back (a question, \"before\", \"last time\", "
+                  "\"did we\", \"that bug\"...). Its best match would have been %.2f." % best)
+        elif blocks:
+            print("It would add %d excerpt%s (best match %.2f):\n\n%s" % (len(blocks), "" if len(blocks) == 1 else "s",
+                                                                       best, "\n\n".join(blocks)))
+        else:
+            print("It would add nothing (best match %.2f; it speaks at %.2f or more)." % (best, FILL_MIN))
         return 0
     if a.verb == "sweep":
         if a.args:
@@ -1651,6 +1710,174 @@ def say_report(r):
         if more:
             out.append("  " + " ".join(more))
     return "\n".join(out)
+
+
+# The fill: history a message points at, added to the turn, from what the agent can no longer see (this session before
+# its last compaction, and earlier sessions in its folder). Opt-in. Benchmarked on 2026-12-05: after a compaction, 0 of
+# 50 questions about older work answered right with the recent turns alone, 27 with the fill, 1 wrong, on Haiku and on
+# Opus 5.5 alike.
+FILL_CHARS = 6000  # about 1.5k tokens
+FILL_MIN = 0.3     # and the best match must weigh this much: not only common words
+# It speaks only when a message asks or refers back: on the benchmark's questions it spoke on 40 of 50 and reached the
+# right place on 29 (33 with no gate at all), and on 569 real messages of the owner's it would have spoken on 12% of them
+# (a gate on how rare the words are alone: 20 of 50, and 39% of real messages)
+FILL_CUE = re.compile(r"\?\s*$|\b(did we|did you|we did|you did|last time|earlier|before|again|remind|previous|previously|"
+                      r"we (decided|chose|said|found|agreed|fixed|tried)|you (said|found|fixed|tried|mentioned)|"
+                      r"that (bug|fix|issue|error|test|file|commit|number|run|release))\b", re.I | re.M)
+FILL_STOP = set("""about above after again against also another answer asked because been before being between both
+cannot could did does doing done each every from have having here into itself just like made make many more most much
+must never only other over said same should since some still such than that their them then there these they this those
+through under until very want were what when where which while whom whose will with within without would your yours
+session agent user owner tell know the and for how was did why who are not but its can has had use get got one two new
+out all any our you see way kept mean meant put set yes now let lets okay sure please thanks can't don't""".split())
+
+
+def fill_terms(text):
+    """The words a message points with: quoted phrases, file and code names, acronyms, numbers, and every other word of
+    three letters or more; how rare each is in the history sets its weight"""
+    found = re.findall(r'"([^"]{3,60})"|`([^`]{2,60})`', text)
+    out = [a or b for a, b in found]
+    out += re.findall(r"[\w./-]*[./_][\w./-]+|\b[A-Za-z]+\d[\w.]*|\b\d[\d.,]*\s?(?:%|ms|s|k|kb|mb|gb|tokens)?\b", text)
+    out += re.findall(r"\b[A-Z][A-Za-z0-9]*[A-Z0-9][a-z0-9]*\b", text)
+    out += [re.sub(r"'s$", "", w) for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text) if w.lower() not in FILL_STOP]
+    seen, keep = set(), []
+    for t in out:
+        t = t.strip(" .,;:")
+        if len(t) >= 3 and t.lower() not in seen and t.lower() not in FILL_STOP:
+            seen.add(t.lower())
+            keep.append(t)
+    return keep[:14]
+
+
+def fill_nodes(turns, label=""):
+    """Every turn and tool call as (node, its text), the text cut to what an excerpt can come from"""
+    out = []
+    for t in turns:
+        out.append((label + t.node, ((t.words or "") + "\n" + "\n".join(x for k, x in t.items if k == "text"))[:8000]))
+        for c in t.calls():
+            out.append((label + c.node, (json.dumps(c.args, ensure_ascii=False)[:2000] + "\n" + (c.result or "")[:6000])))
+    return out
+
+
+def fill_cache(name):
+    home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(home, "ctxtree", "fill", name + ".json")
+
+
+def cached_nodes(path, key, build):
+    """A session's nodes, kept between messages while `key` holds (the log grows by appending)"""
+    p = fill_cache(os.path.basename(path)[:-len(".jsonl")])
+    try:
+        with open(p, encoding="utf-8") as f:
+            got = json.load(f)
+        if got.get("key") == key:
+            return [tuple(n) for n in got["nodes"]]
+    except (OSError, ValueError, AttributeError):
+        pass
+    nodes = build()
+    os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump({"key": key, "nodes": nodes}, f)  # history: for its owner only
+    return nodes
+
+
+def last_compaction(path):
+    """Where the log's last compaction is (a byte offset), or None: read fast, without parsing the log"""
+    import mmap
+    try:
+        with open(path, "rb") as f:
+            if os.fstat(f.fileno()).st_size == 0:
+                return None
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                at = m.rfind(b'"compact_boundary"')
+                return None if at < 0 else at
+    except (OSError, ValueError):
+        return None
+
+
+def fill_sources(path, cwd, me, now, earlier=4, days=30):
+    """The history the agent can no longer see: this session's turns before its last compaction, and the newest few
+    earlier sessions in its folder. (node label, text) pairs, and what they came from."""
+    nodes, where = [], []
+    if path and os.path.exists(path):
+        at = last_compaction(path)
+        if at is not None:
+            def before():  # the turns that start before the compaction's line: by line, since the message that
+                line = 1   # runs this hook (the first after a compaction, often) is not in the log yet
+                with open(path, "rb") as f:
+                    while f.tell() < at:
+                        chunk = f.read(min(1 << 24, at - f.tell()))
+                        if not chunk:
+                            break
+                        line += chunk.count(b"\n")
+                return fill_nodes([t for t in Session(path).turns if t.line < line])
+            got = cached_nodes(path, "compaction:%d" % at, before)
+            if got:
+                nodes += got
+                where.append("this session, before its compaction")
+    others = [p for p in here(cwd) if os.path.basename(p)[:-len(".jsonl")] != me and
+              os.path.getmtime(p) >= now - days * 86400][:earlier]
+    for p in others:
+        sid = os.path.basename(p)[:-len(".jsonl")]
+        nodes += cached_nodes(p, "size:%d" % os.path.getsize(p), lambda p=p, sid=sid: fill_nodes(Session(p).turns, sid[:8] + " "))
+    if others:
+        where.append("%d earlier session%s in this folder" % (len(others), "" if len(others) == 1 else "s"))
+    return nodes, where
+
+
+def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
+    """The excerpts a message points at, best first, each around its first match: (the blocks, the best score)"""
+    terms = fill_terms(text)
+    if not terms or not nodes:
+        return [], 0
+    low = [x.lower() for _, x in nodes]
+    df = {t: sum(1 for x in low if t.lower() in x) for t in terms}
+    weight = {t: 1.0 / (1 + df[t]) ** 0.5 for t in terms if df[t]}
+    scored = []
+    for (node, x), lx in zip(nodes, low):
+        hit = [t for t in weight if t.lower() in lx]
+        if hit:
+            scored.append((sum(weight[t] for t in hit), len(hit), node, x, hit))
+    scored.sort(key=lambda r: (-r[0], -r[1]))
+    if not scored or scored[0][0] < least:
+        return [], scored[0][0] if scored else 0
+    out, used = [], 0
+    for _score, _, node, x, hit in scored:
+        at = x.lower().find(hit[0].lower())
+        block = "[%s] ...%s..." % (node, re.sub(r"\s+", " ", masked(x[max(0, at - 500):at + 700])).strip())
+        if used + len(block) > chars:
+            break
+        out.append(block)
+        used += len(block)
+    return out, scored[0][0]
+
+
+def fill_on():
+    return (os.environ.get("CTXTREE_FILL") or config_get("fill") or "off").lower() == "on"
+
+
+def fill_hook(event, now=None):
+    """What the prompt hook adds to a message, when the fill is on and the message points at history the agent can no
+    longer see; else nothing. It never gets in the message's way: any fault is silence."""
+    if not fill_on():
+        return None
+    prompt, now = str(event.get("prompt") or ""), now or time.time()
+    if len(prompt) < 12 or prompt.lstrip().startswith(("/", "!")) or not FILL_CUE.search(prompt):
+        return None  # a message that doesn't ask or refer back reads no history at all
+    nodes, where = fill_sources(event.get("transcript_path"), event.get("cwd"), str(event.get("session_id") or ""), now)
+    blocks, _ = fill_from(nodes, prompt)
+    if not blocks:
+        return None
+    text = ("ctxtree found history this message may point at, from %s: the agent can no longer see it. Each excerpt "
+            "names its node; `%s open <session> <node>` gives the whole of it (a node with no session id is this "
+            "session's).\n\n%s" % (" and ".join(where), ME, "\n\n".join(blocks)))
+    try:
+        with open(os.path.join(state_dir(), "fill.log"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": int(now), "session": str(event.get("session_id") or "")[:8],
+                                "excerpts": len(blocks), "chars": len(text)}) + "\n")
+    except OSError:
+        pass
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
 
 
 # The sweep: a project's loose ends, gathered from its sessions and the tools beside them, grouped by whose move each is,

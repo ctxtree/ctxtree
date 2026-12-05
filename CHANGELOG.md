@@ -3,6 +3,17 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **The fill (opt-in):** `ctxtree fill on`, and a message that asks about or refers back to earlier work (a question,
+  "before", "last time", "did we", "that bug") gets the history it points at added to it, from what Claude can no
+  longer see: the session's turns before its last compaction, and earlier sessions in the folder. At most about 1.5k
+  tokens, masked, each excerpt with its node so Claude can open the rest. In a test on 50 questions about older work
+  after a compaction: 0 answered right with the recent turns alone, 27 with the fill, 1 wrong, on Claude Haiku and Opus
+  5.5 alike. On 569 real messages it would have spoken on 12% of them.
+- **`ctxtree fill "<a message>"`** shows what the fill would add to it, and why when it would add nothing.
+- **The level and the fill keep each other:** saving one no longer wipes the other from `~/.config/ctxtree/config`.
+
 ## 0.2.6 (2026-12-03)
 
 - **`ctxtree sweep`:** a project's loose ends on one screen, to clear in one pass: questions an agent left unanswered
