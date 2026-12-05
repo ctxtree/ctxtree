@@ -35,4 +35,7 @@ When a kind of loose end is never worth acting on in this project (the user skip
 `ctxtree sweep mute <kind>`: the kinds are ask, cooled, release, path, handoff-in and handoff-out. `unmute` brings one
 back.
 
+To choose which project to sweep, `ctxtree sweep --yard` lists every project with recent sessions, the fullest
+first. Sweep one in its own folder.
+
 Don't sweep in the middle of other work unless the user asks: offer it at a natural pause instead.

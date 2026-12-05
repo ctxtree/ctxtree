@@ -78,6 +78,7 @@ no release path, and handoffs to or from this project (when runwatch is installe
 each is. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it proposes what to clear, you answer in one
 line (`all`, `1 3`, `skip`), it does its part and tells you yours. `ctxtree sweep clear 2 3` marks items done; they stay
 away until they change. `ctxtree sweep mute cooled` stops showing a kind of loose end in this project.
+`ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
 
 The rest, mostly for the agent in the new session:
 
