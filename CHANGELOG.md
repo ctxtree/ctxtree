@@ -5,6 +5,11 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **`ctxtree sweep --yard`:** every project with sessions in the last 14 days on one screen, one line each, the
+  fullest first: loose ends by whose move, the oldest, and what cooled caches cost there this week. It ends with which
+  to sweep first and how. Projects with nothing to sweep fold into one line.
+- **Handoffs are matched to a project by session id** where runwatch gives one, so two folders with the same name no
+  longer show each other's handoffs.
 - **The sweep names a handoff by its first words** (`read "The tmux step is in…"`), so a reply in words can tell
   two handoffs from one sender apart.
 

@@ -877,7 +877,7 @@ class Sweep(unittest.TestCase):
         self.handoffs = [  # the one waiting on others comes first here, so the field's grouping is what orders them
             {"id": "h2", "to": "framework", "target": "ffff0000", "target_state": "working", "from": "aaaa1111",
              "from_name": "app", "at": self.now - 600, "title": "Work on ice until a date"},
-            {"id": "h1", "to": "app", "target": None, "from": "ffff0000", "from_name": "framework", "at": self.now - 3600,
+            {"id": "h1", "to": "app", "target": "aaaa1111", "from": "ffff0000", "from_name": "framework", "at": self.now - 3600,
              "title": "The lane drafts your kind of tool now"},
             {"id": "h3", "to": "other", "from": "ffff0000", "from_name": "framework", "at": self.now, "title": "not ours"}]
 
@@ -927,6 +927,25 @@ class Sweep(unittest.TestCase):
             ctxtree.sweep_act(self.app, "mute", ["leaves"])  # not a kind
         with self.assertRaises(SystemExit):
             ctxtree.sweep_act(self.app, "clear", ["99"])  # not in the last sweep shown
+
+    def test_the_yard_shows_every_project_the_fullest_first(self):
+        other = os.path.join(self.dir.name, "elsewhere", "app")  # a second project, by the same folder name
+        os.makedirs(other)
+        where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(other)))
+        os.makedirs(where)
+        e = dict(human("tidy the readme", 0), cwd=other)
+        e["timestamp"] = iso(self.now - 600)
+        write_session(os.path.join(where, "ffff6666.jsonl"), [e])
+        y = ctxtree.sweep_yard(root=self.root, now=self.now, handoffs=self.handoffs, running={})
+        names = [r["project"] for r in y["projects"]]
+        self.assertEqual(len(names), 2)
+        self.assertEqual(sorted(names), sorted([os.path.basename(self.dir.name) + os.sep + "app", "elsewhere" + os.sep + "app"]))
+        self.assertGreater(y["projects"][0]["loose"], 0)  # the fullest first
+        self.assertEqual(y["projects"][1]["loose"], 0)
+        said = ctxtree.say_yard(y)
+        self.assertIn("2 projects with sessions in the last 14 days", said)
+        self.assertIn("nothing to sweep in elsewhere" + os.sep + "app", said)
+        self.assertIn("The fullest: " + y["projects"][0]["project"], said)
 
     def test_the_session_it_runs_in_is_not_counted_as_every_projects(self):
         from unittest import mock

@@ -1223,6 +1223,7 @@ def main(argv):
     p.add_argument("args", nargs="*", metavar="[clear N... | mute KIND | unmute KIND]")
     p.add_argument("--days", type=float, default=14)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--yard", action="store_true", help="every project with recent sessions, one line each")
     p = sub.add_parser("check")
     p.add_argument("session", nargs="*")
     p.add_argument("--all", action="store_true")
@@ -1343,6 +1344,10 @@ def main(argv):
             if a.args[0] not in ("clear", "mute", "unmute") or len(a.args) < 2:
                 sys.exit("sweep takes: clear N..., mute KIND or unmute KIND")
             print(sweep_act(os.getcwd(), a.args[0], a.args[1:]))
+            return 0
+        if a.yard:
+            y = sweep_yard(days=a.days)
+            print(json.dumps(y) if a.json else say_yard(y))
             return 0
         r = sweep(days=a.days)
         remember_sweep(r)
@@ -1983,7 +1988,7 @@ def save_sweep(folder, st):
         json.dump(st, f)
 
 
-def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None):
+def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None, quick=False):
     """A project's loose ends: questions an agent left hanging, big sessions whose cache has cooled, commits not
     released or a package with no release path, and handoffs to or from its sessions. Each has an id that holds what
     it is, so one that was cleared or muted stays away until it changes."""
@@ -2011,9 +2016,9 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
                  "answer %s" % sid[:8])
         i = tail(p)
         if i["window"] >= 100000 and i["last"] + TTL <= now and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
-            st = status_of(p, level_in_force(), now)
+            st = {} if quick else status_of(p, level_in_force(), now)  # quick: the yard counts, it doesn't price
             prices = " ($%.2f folded, against $%.2f to go back)" % (st["fresh_usd"], st["cold_usd"]) \
-                if st["fresh_usd"] is not None and st["cold_usd"] is not None else ""
+                if st.get("fresh_usd") is not None and st.get("cold_usd") is not None else ""
             leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "%s: %dk tokens, cooled, on \"%s\"%s" % (
                 sid[:8], i["window"] // 1000, one_line(masked(i["said"]), 70), (", still open " + where_it_runs(running[sid]))
                 if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices, "let %s go" % sid[:8])
@@ -2030,8 +2035,10 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     name = os.path.basename(folder.rstrip(os.sep))
     for h in handoffs_now() if handoffs is None else handoffs:
         to, frm = str(h.get("to") or ""), str(h.get("from") or "")
-        ours_to = h.get("target") in ids or to == name or (len(to) >= 6 and any(i.startswith(to) for i in ids))
-        ours_from = frm in ids or h.get("from_name") == name
+        # by session id where runwatch gives one; a name only where it can't, since two folders can share a name
+        ours_to = h.get("target") in ids if h.get("target") else \
+            (to == name or (len(to) >= 6 and any(i.startswith(to) for i in ids)))
+        ours_from = frm in ids if frm else h.get("from_name") == name
         title = one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 110)
         if ours_to and not ours_from:
             leaf("handoff-in", str(h.get("id")), "me", "a handoff for this project from %s: \"%s\"" % (
@@ -2053,6 +2060,57 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             "last": st["runs"][-1] if st["runs"] else None,
             "numbers": {"lapses": lapses["lapses"], "lapse_usd": lapses["lapse_usd"], "spend_usd": lapses["spend_usd"],
                         "looking": lapses["looking"]}}
+
+
+def sweep_yard(days=14, now=None, root=None, handoffs=None, running=None):
+    """Every project with sessions in the last `days`, swept: one line each, the fullest first, to pick which to clean.
+    A project is a folder Claude Code keeps sessions for; its own folder is read from its newest session."""
+    now, root = now or time.time(), root or ROOT
+    handoffs = handoffs_now() if handoffs is None else handoffs
+    running = live() if running is None else running
+    rows = []
+    for where in glob.glob(os.path.join(root, "*")):
+        paths = sorted((p for p in glob.glob(os.path.join(where, "*.jsonl")) if os.path.getmtime(p) >= now - days * 86400),
+                       key=os.path.getmtime, reverse=True)
+        if not paths:
+            continue
+        folder = next((tail(p)["cwd"] for p in paths if tail(p)["cwd"]), None)
+        if not folder or folder_key(os.path.abspath(folder)) != os.path.basename(where):
+            continue  # a folder whose sessions moved, or a name that doesn't map back: not a project here
+        r = sweep(folder, days=days, now=now, root=root, handoffs=handoffs, running=running, quick=True)
+        by = {w: len([x for x in r["leaves"] if x["who"] == w]) for w, _ in WHO}
+        oldest = min((x["at"] for x in r["leaves"] if x["at"]), default=None)
+        rows.append({"project": r["project"], "folder": folder, "loose": len(r["leaves"]), "by": by,
+                     "oldest": oldest, "lapse_usd": r["numbers"]["lapse_usd"],
+                     "kinds": sorted({x["kind"] for x in r["leaves"]})})
+    names = [r["project"] for r in rows]
+    for r in rows:  # two folders with one name: say which by its parent too
+        if names.count(r["project"]) > 1:
+            r["project"] = os.path.join(os.path.basename(os.path.dirname(r["folder"].rstrip(os.sep))), r["project"])
+    rows.sort(key=lambda x: (-x["loose"], -x["lapse_usd"]))
+    return {"now": now, "days": days, "projects": rows}
+
+
+def say_yard(y):
+    rows = y["projects"]
+    out = ["ctxtree sweep --yard · %d project%s with sessions in the last %g days" % (
+        len(rows), "" if len(rows) == 1 else "s", y["days"]), ""]
+    if not rows:
+        return out[0] + "\n\n 🍂 nothing to sweep anywhere."
+    out.append(" %-22s %5s  %5s %4s %7s  %-12s %s" % ("project", "loose", "yours", "mine", "waiting", "oldest", "cooled this week"))
+    clean = [r["project"] for r in rows if not r["loose"]]
+    for r in [r for r in rows if r["loose"]]:
+        age = ago(y["now"] - r["oldest"]).replace(" ago", "") if r["oldest"] else "-"
+        out.append(" %-22s %5d  %5d %4d %7d  %-12s %s" % (r["project"][:22], r["loose"], r["by"]["you"], r["by"]["me"],
+                                                     r["by"]["waiting"], age, "$%s" % format(round(r["lapse_usd"]), ",")
+                                                     if r["lapse_usd"] else "-"))
+    if clean:
+        out.append(" nothing to sweep in %s" % ", ".join(clean))
+    top = next((r for r in rows if r["loose"]), None)
+    if top:
+        out += ["", " The fullest: %s. Sweep it there: cd %s && %s sweep (or /ctxtree:sweep in a session there)." % (
+            top["project"], short(top["folder"], 80), YOU)]
+    return "\n".join(out)
 
 
 def remember_sweep(r):
