@@ -7,6 +7,7 @@ For you:
   ctxtree level [L]             how much the folded view holds: see what each level would hold, or save one
   ctxtree sweep                 this project's loose ends, by whose move each is; `sweep clear 2 3` when they're done
   ctxtree fill on|off           add the history a message points at to it (opt-in); `fill "<message>"` to see
+  ctxtree fold                  fold this session for the /clear that follows: it comes over whole, nothing lost
   ctxtree report [--days N]     how often you went back to a cooled session lately, and what that cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -1028,9 +1029,56 @@ def hook(event, now=None):
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
 
 
+FOLD_INLINE = 9000  # characters a hook's context can hold inline: 8,927 arrived whole, 22,427 was saved to a file
+FOLD_HOURS = 2     # a fold not followed by /clear within this long is forgotten
+
+
+def fold_file(cwd):
+    return os.path.join(state_dir(), "fold-%s.json" % folder_key(os.path.abspath(cwd or os.getcwd()))[-80:])
+
+
+def fold_block(s, opening, chars=FOLD_INLINE):
+    """What a fold puts straight into the session after /clear, within what a hook can hold inline: what it stands on
+    (the user's latest words, Claude's last words before them, pins, files edited), the newest stretches of work, and
+    where the whole folded view is"""
+    head = ("This session continues session %s%s, folded by ctxtree when the user cleared it. Nothing of it is lost: "
+            "the whole folded view, a map and its last turns word for word, is in %s; read it before going on with "
+            "that work if what is below is not enough. Open any node word for word with `%s open %s <node>`.\n\n"
+            % (s.id[:8], " (%s)" % short(s.cwd) if s.cwd else "", opening, ME, s.id[:8]))
+    eps = s.episodes()
+    recent = ["Its newest stretches of work:"] + [episode_line(i, ep)[:200] for i, ep in
+                                                 list(enumerate(eps, 1))[-6:]]
+    tail_ = "\n\n" + "\n".join(recent) if eps else ""
+    stands = masked(standing(s, chars=max(1000, chars - len(head) - len(tail_) - 50)))
+    return (head + stands + tail_)[:chars]
+
+
+def fold_for_clear(s, cwd=None, now=None):
+    """Fold a session for the /clear that follows: its opening written, and a mark that the next /clear here carries
+    it over in full (inline what fits, the rest a read away). Returns (the opening's path, the inline block)."""
+    now = now or time.time()
+    opening = write_opening(s, budget(level_in_force(), s))
+    with os.fdopen(os.open(fold_file(cwd), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump({"session": s.id, "path": s.path, "opening": opening, "at": now}, f)
+    return opening, fold_block(s, opening)
+
+
 def after_clear(event, now):
-    """After /clear: if the session just cleared here was big, its folded map, ready for the fresh session to read if
-    the next message carries on that work. Nothing is read unless it's needed."""
+    """After /clear: a session folded with `ctxtree fold` comes over in full (inline what a hook can hold, the rest a
+    read away). Otherwise, if the session just cleared here was big, its folded map, ready for the fresh session to
+    read if the next message carries on that work. Nothing is read unless it's needed."""
+    try:
+        with open(fold_file(event.get("cwd")), encoding="utf-8") as f:
+            mark = json.load(f)
+        os.remove(fold_file(event.get("cwd")))  # one fold, one clear
+    except (OSError, ValueError):
+        mark = None
+    if mark and now - mark.get("at", 0) <= FOLD_HOURS * 3600 and os.path.exists(mark.get("path", "")) \
+            and mark.get("session") != event.get("session_id"):
+        s = Session(mark["path"])
+        opening = mark["opening"] if os.path.exists(mark.get("opening", "")) else write_opening(s, budget(level_in_force(), s))
+        return {"systemMessage": "ctxtree: folded %s into this session: carry on." % s.id[:8],
+                "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": fold_block(s, opening)}}
     found = [p for p in here(event.get("cwd")) if os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")]
     if not found:
         return None
@@ -1220,6 +1268,7 @@ def main(argv):
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
     sub.add_parser("fill").add_argument("args", nargs="*", metavar="on | off | MESSAGE")
+    sub.add_parser("fold").add_argument("session", nargs="?")
     p = sub.add_parser("sweep")
     p.add_argument("args", nargs="*", metavar="[clear N... | mute KIND | unmute KIND]")
     p.add_argument("--days", type=float, default=14)
@@ -1311,6 +1360,17 @@ def main(argv):
     if a.verb == "report":
         r = report(a.days)
         print(json.dumps(r) if a.json else say_report(r))
+        return 0
+    if a.verb == "fold":
+        me = os.environ.get("CLAUDE_CODE_SESSION_ID")  # run inside a session, it folds that very session
+        path = locate(a.session) if a.session else (find_session(me) if me else None) or newest_here()
+        s = Session(path)
+        opening, block = fold_for_clear(s, s.cwd or os.getcwd())  # the folder the /clear hook will be told
+        print("Folded %s (%d turns, %dk tokens). After /clear in it, the new session starts with what follows (%d "
+              "characters, what a hook can hold), and the whole folded view is a read away: %s\n" % (
+                  s.id[:8], len(s.turns), s.window // 1000, len(block), short(opening, 120)))
+        print(block)
+        print("\nNow type /clear in that session. The fold is kept for %d hours." % FOLD_HOURS)
         return 0
     if a.verb == "fill":
         if a.args in (["on"], ["off"]):

@@ -68,6 +68,16 @@ ctxtree fill "what did we decide about the cache?"  # what it would add to that 
 In a test on 50 questions about older work, asked after a compaction, Claude answered none right from what it could
 still see, and 27 with the fill, with one wrong answer; it spoke on 12% of 569 real messages.
 
+When a session has grown so large that every turn is costly, fold it before you clear it:
+
+```
+ctxtree fold     # or /ctxtree:fold in the session; then /clear
+```
+
+The fresh session starts with what the old one stands on (your latest words, Claude's last words before them, pins,
+files edited) and its newest stretches of work, and the whole folded view a read away. Nothing is lost: every turn of
+the old one still opens word for word.
+
 To gather what's lying around in this project and clear it in one pass:
 
 ```

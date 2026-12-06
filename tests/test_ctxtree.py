@@ -851,6 +851,54 @@ class Fill(unittest.TestCase):
         self.assertIn("E401", ctxtree.fill_terms("what did the E401 from npm mean?"))
 
 
+class Fold(unittest.TestCase):
+    """A session folded before /clear comes over whole: inline what a hook can hold, the rest a read away"""
+
+    def setUp(self):
+        Fill.setUp(self)  # the same folder of sessions, settings and state
+
+    def cleared(self, now=None):
+        return ctxtree.hook({"source": "clear", "session_id": "new99999", "cwd": APP}, now=now or self.now + 60)
+
+    def test_the_clear_after_a_fold_brings_the_session_over_and_uses_the_fold_once(self):
+        s = ctxtree.Session(self.path)
+        opening, block = ctxtree.fold_for_clear(s, APP, now=self.now)
+        self.assertTrue(os.path.exists(opening))
+        out = self.cleared()
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(text.startswith("This session continues session aaaa1111"))
+        self.assertIn("The user's latest words, word for word, newest last:\n  t1 ", text)  # the standing block
+        self.assertIn("now the tray icon", text)
+        self.assertIn(opening, text)                     # the whole folded view, a read away
+        self.assertNotIn(self.key, text)                 # masked
+        self.assertLessEqual(len(text), ctxtree.FOLD_INLINE)
+        self.assertIn("folded aaaa1111", out["systemMessage"])
+        self.assertIsNone(self.cleared())               # one fold, one clear: the next clear is an ordinary one
+
+    def test_an_old_fold_or_one_for_this_very_session_is_not_used(self):
+        s = ctxtree.Session(self.path)
+        ctxtree.fold_for_clear(s, APP, now=self.now)
+        self.assertIsNone(self.cleared(now=self.now + (ctxtree.FOLD_HOURS + 1) * 3600))
+        ctxtree.fold_for_clear(s, APP, now=self.now)
+        self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "aaaa1111", "cwd": APP}, now=self.now + 60))
+
+    def test_the_inline_part_keeps_to_what_a_hook_can_hold(self):
+        rows = self.rows + [human("a long message " + "word " * 3000, 6 + k) for k in range(3)]
+        s = write_session(self.path, rows)
+        self.assertLessEqual(len(ctxtree.fold_block(s, "/x/opening.md")), ctxtree.FOLD_INLINE)
+
+    def test_fold_run_inside_a_session_folds_that_session(self):
+        import contextlib, io
+        from unittest import mock
+        write_session(self.path, [dict(self.rows[0], cwd=APP)] + self.rows[1:])  # its folder, as Claude Code writes it
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "aaaa1111"}), contextlib.redirect_stdout(out):
+            ctxtree.main(["fold"])
+        self.assertIn("Folded aaaa1111", out.getvalue())
+        self.assertIn("Now type /clear", out.getvalue())
+        self.assertTrue(os.path.exists(ctxtree.fold_file(APP)))
+
+
 class Sweep(unittest.TestCase):
     """A project's loose ends: hanging questions, cooled sessions, releases, handoffs; cleared and muted ones stay away"""
 
