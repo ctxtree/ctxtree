@@ -1,7 +1,7 @@
 {
   "name": "ctxtree",
   "description": "Pick up a cooled Claude Code session from a folded, lossless map instead of re-reading its whole window, and let Claude search earlier sessions word for word. Nothing is summarized away.",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "author": {
     "name": "CodeWheel"
   },
