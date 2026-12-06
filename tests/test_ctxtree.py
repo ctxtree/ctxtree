@@ -924,6 +924,22 @@ class Fill(unittest.TestCase):
             ctxtree.main(["fill", "off"])
         self.assertEqual((ctxtree.config_get("fill"), ctxtree.level_in_force()), ("off", "high"))
 
+    def test_a_word_counts_by_its_share_of_a_big_history_and_a_small_one_is_unchanged(self):
+        from unittest import mock
+        # every node says check and runs, one in 25 measurement, one in 40 token, never both: only the answer has all
+        big = [("t%d" % k, "check the runs again " + ("measurement noted " if k % 25 == 0 else "") +
+                ("token rotated " if k % 40 == 7 else "") + BIG[:200]) for k in range(12000)]
+        big.append(("t12000", "the measurement settled on the classic token: fine-grained ones can't read check runs"))
+        q = "what did the measurement decide about the token for check runs?"
+        blocks, _ = ctxtree.fill_from(big, q)
+        self.assertTrue(blocks and blocks[0].startswith("[t12000]"))  # in proportion, measurement and token tell
+        with mock.patch.object(ctxtree, "FILL_NODES", 10 ** 12):  # counted as before: every word weighs too little
+            self.assertEqual(ctxtree.fill_from(big, q)[0], [])
+        small = big[-1000:]
+        with mock.patch.object(ctxtree, "FILL_NODES", 10 ** 12):
+            before = ctxtree.fill_from(small, q)
+        self.assertEqual(ctxtree.fill_from(small, q), before)  # a history under 1,500 nodes is weighed as it was
+
     def test_the_words_it_points_with(self):
         self.assertEqual(ctxtree.fill_terms("Why was the plugin's MCP server limited to session ids?"),
                          ["MCP", "plugin", "server", "limited", "ids"])
@@ -1274,7 +1290,7 @@ class Mcp(unittest.TestCase):
         replies = [json.loads(x) for x in out.getvalue().splitlines()]
         self.assertEqual([r["id"] for r in replies], [1, 2, 3, 4, 5])
         self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "ctxtree")
-        self.assertEqual([t["name"] for t in replies[1]["result"]["tools"]], ["search", "open", "show", "report"])
+        self.assertEqual([t["name"] for t in replies[1]["result"]["tools"]], ["recall", "search", "open", "show", "report"])
         self.assertTrue(replies[2]["result"]["isError"])
         self.assertIn("billing webhooks", replies[3]["result"]["content"][0]["text"])
         self.assertTrue(replies[4]["result"]["isError"])  # a path, not an id: refused
@@ -1329,6 +1345,121 @@ class Codex(unittest.TestCase):
             self.assertIn("12 passed", ctxtree.open_node(s, "t1.1"))
             r = ctxtree.check(s)
             self.assertEqual((r["calls"], r["missing_calls"], r["unopened_results"], r["wrong_results"]), (1, 0, 0, 0))
+
+
+def codex_log(path, sid, cwd, said, did, source="cli"):
+    """A Codex CLI log: a person's message, a shell call and its output, and the agent's reply"""
+    rows = [{"type": "session_meta", "timestamp": "2026-12-05T10:00:00Z",
+             "payload": {"id": sid, "cwd": cwd, "source": source,
+                         "originator": "codex_exec" if source == "exec" else "codex_cli_rs"}},
+            {"type": "event_msg", "timestamp": "2026-12-05T10:00:02Z", "payload": {"type": "user_message", "message": said}},
+            {"type": "response_item", "timestamp": "2026-12-05T10:00:03Z",
+             "payload": {"type": "function_call", "call_id": "c1", "name": "shell",
+                         "arguments": json.dumps({"command": ["npm", "test"]})}},
+            {"type": "response_item", "timestamp": "2026-12-05T10:00:04Z",
+             "payload": {"type": "function_call_output", "call_id": "c1", "output": "12 passed " + BIG[:3000]}},
+            {"type": "response_item", "timestamp": "2026-12-05T10:00:06Z",
+             "payload": {"type": "message", "role": "assistant", "id": "m1", "content": [{"type": "output_text", "text": did}]}}]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+
+
+class Agents(unittest.TestCase):
+    """One folder's history across agents: its Codex CLI sessions beside its Claude Code ones, for search, the fill
+    and recall; the card, resume and the hooks keep to Claude Code's"""
+
+    def setUp(self):
+        Fill.setUp(self)  # Claude Code's sessions for APP, and private state and cache folders
+        from unittest import mock
+        self.codex = os.path.join(self.dir.name, "codex")
+        patch = mock.patch.object(ctxtree, "CODEX", self.codex)
+        patch.start()
+        self.addCleanup(patch.stop)
+        day = os.path.join(self.codex, "2026", "12", "05")
+        self.mine = os.path.join(day, "rollout-2026-12-05T10-00-00-019abcde-1111-2222-3333-444455556666.jsonl")
+        codex_log(self.mine, "019abcde-1111-2222-3333-444455556666", APP, "why does the webhook retry storm happen?",
+                  "The retry storm came from the queue's visibility timeout of 30 seconds, shorter than the handler.")
+        codex_log(os.path.join(day, "rollout-2026-12-05T11-00-00-019fffff-0000-0000-0000-000000000000.jsonl"),
+                  "019fffff-0000-0000-0000-000000000000", "/home/me/other", "elsewhere",
+                  "The visibility timeout elsewhere is unrelated.")
+        self.exec_ = os.path.join(day, "rollout-2026-12-05T12-00-00-019eeeee-0000-0000-0000-000000000000.jsonl")
+        codex_log(self.exec_, "019eeeee-0000-0000-0000-000000000000", APP, "run the batch",
+                  "A program's run: the visibility timeout batch, never history.", source="exec")
+
+    def test_a_folder_finds_its_own_codex_sessions_and_only_when_asked(self):
+        both = ctxtree.here(APP, ctxtree.AGENTS)
+        self.assertIn(self.mine, both)
+        self.assertIn(self.exec_, both)                   # found (search may want it); recall and the fill leave it out
+        self.assertNotIn("019fffff", " ".join(both))      # another folder's
+        self.assertTrue(all(ctxtree.agent_of(p) == "claude" for p in ctxtree.here(APP)))  # the default: Claude Code's
+        self.assertEqual((ctxtree.agent_of(self.mine), ctxtree.sid_of(self.mine)[:8]), ("codex", "019abcde"))
+        self.assertTrue(ctxtree.run_by_program(self.exec_))
+        self.assertFalse(ctxtree.run_by_program(self.mine))
+
+    def test_each_codex_log_is_read_once(self):
+        from unittest import mock
+        ctxtree.codex_index()
+        with mock.patch.object(ctxtree, "codex_meta", side_effect=AssertionError("read again")):
+            self.assertIn(self.mine, ctxtree.codex_index())
+        new = os.path.join(self.codex, "2026", "12", "06", "rollout-2026-12-06T09-00-00-019ddddd-0000-0000-0000-000000000000.jsonl")
+        codex_log(new, "019ddddd-0000-0000-0000-000000000000", APP, "a new one", "New.")
+        self.assertIn(new, ctxtree.codex_index())           # a new log is read once it appears
+
+    def test_recall_and_the_fill_reach_a_codex_sessions_work_but_not_a_programs(self):
+        text = ctxtree.recall(APP, "what was the visibility timeout behind the retry storm?")
+        self.assertIn("019abcde t", text)                    # the excerpt names the Codex session and node
+        self.assertIn("visibility timeout of 30 seconds", text)
+        self.assertIn("(1 of them Codex's)", text)
+        self.assertNotIn("019eeeee", text)                   # a program's run is not history
+        self.assertNotIn("unrelated", text)                  # nor another folder's
+        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        self.assertTrue(any(n.startswith("019abcde ") for n, _ in nodes))
+        self.assertIn("Codex's", " ".join(where))
+        self.assertIn("Nothing in this folder's sessions", ctxtree.recall(APP, "zebra quokka marmalade"))
+
+    def test_search_labels_codex_hits_with_their_id_and_open_finds_them(self):
+        hits = ctxtree.search_here(APP, "retry storm")
+        self.assertIn("019abcde t1", hits)
+        self.assertEqual(ctxtree.find_session("019abcde"), self.mine)
+        self.assertIn("visibility timeout of 30 seconds", ctxtree.open_node(ctxtree.Session(self.mine), "t1"))
+
+    def test_recall_as_an_mcp_tool_and_a_command(self):
+        import contextlib, io
+        from unittest import mock
+        self.assertIn("visibility timeout of 30 seconds",
+                      ctxtree.mcp_call("recall", {"question": "retry storm visibility timeout?", "folder": APP}))
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(ctxtree.os, "getcwd", lambda: APP):
+            ctxtree.main(["recall", "what", "caused", "the", "retry", "storm?"])  # run in the project's folder
+        self.assertIn("visibility timeout of 30 seconds", out.getvalue())
+
+
+class Init(unittest.TestCase):
+    """ctxtree init: what to set up for each agent; with --write, Codex's MCP config and the project's AGENTS.md, once"""
+
+    def test_it_prints_until_asked_to_write_then_writes_each_once_and_keeps_what_was_there(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            codex, work = os.path.join(d, ".codex", "sessions"), os.path.join(d, "work")
+            os.makedirs(codex)
+            os.makedirs(work)
+            config, rules = os.path.join(d, ".codex", "config.toml"), os.path.join(work, "AGENTS.md")
+            with open(config, "w") as f:
+                f.write('model = "gpt-5"\n')
+            with open(rules, "w") as f:
+                f.write("# Rules\nRun the tests.\n")
+            with mock.patch.object(ctxtree, "CODEX", codex), mock.patch.object(ctxtree.shutil, "which", lambda x: None):
+                said = ctxtree.init(work)
+                self.assertIn("[mcp_servers.ctxtree]", said)
+                self.assertIn('command = "npx"', said)              # no ctxtree or uvx on the PATH: npx runs it
+                self.assertEqual(ctxtree.read_text(config), 'model = "gpt-5"\n')  # nothing written yet
+                ctxtree.init(work, write=True)
+                ctxtree.init(work, write=True)                       # twice: still once
+                self.assertEqual(ctxtree.read_text(config).count("[mcp_servers.ctxtree]"), 1)
+                self.assertTrue(ctxtree.read_text(config).startswith('model = "gpt-5"\n'))
+                self.assertEqual(ctxtree.read_text(rules).count(ctxtree.AGENTS_LINE), 1)
+                self.assertTrue(ctxtree.read_text(rules).startswith("# Rules\nRun the tests.\n"))
+                self.assertIn("already", ctxtree.init(work))
 
 
 class Releasable(unittest.TestCase):
