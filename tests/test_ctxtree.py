@@ -745,6 +745,35 @@ class Standing(unittest.TestCase):
         self.assertIn("  merged.py\n", files)
         self.assertIn("edited.py: changed after this session last edited it", files)
 
+    def test_commands_still_running_in_the_background_are_named(self):
+        launch = lambda mid, uid, what, m: use(mid, uid, "Bash", {"command": "sleep 600", "description": what,
+                                                                 "run_in_background": True}, m)
+        started = lambda uid, task, m: result(uid, "Command running in background with ID: %s. Output is being "
+                                                   "written to: /tmp/x/%s.output" % (task, task), m)
+        notice = dict(human("<task-notification><task-id>bdone1</task-id><tool-use-id>u1</tool-use-id>"
+                            "<status>completed</status></task-notification>", 5), origin={"kind": "task-notification"})
+        rows = [dict(human("watch three things", 0), cwd=self.work),
+                launch("m1", "u1", "Wait for CI and merge", 1), started("u1", "bdone1", 1),
+                launch("m1", "u2", "Watch the deploy", 1), started("u2", "bstop2", 1),
+                launch("m1", "u3", "Grade the schema answers", 1), started("u3", "brun3", 1),
+                use("m1", "u4", "TaskStop", {"task_id": "bstop2"}, 2), result("u4", "stopped", 2),
+                launch("m1", "u5", "Build the site", 2), started("u5", "bmid5", 2),
+                use("m1", "u6", "Bash", {"command": "grep -n bg239 log.jsonl"}, 3),
+                result("u6", "637: {\"content\": \"Command running in background with ID: bquote. Output\"}", 3),
+                # its notice landed mid-turn: a queued entry beside the turn, not a turn of its own
+                {"type": "queue-operation", "operation": "enqueue", "timestamp": ts(4),
+                 "content": "<task-notification><task-id>bmid5</task-id><tool-use-id>u5</tool-use-id></task-notification>"},
+                says("m1", "Three running.", 4), notice, says("m2", "Merged.", 6)]
+        s = write_session(self.path, rows)
+        self.assertEqual([c.node for _, c in ctxtree.still_running(s)], ["t1.3"])  # not the quoted one, nor the built one
+        block = ctxtree.standing(s)
+        self.assertIn("Commands it started in the background that hadn't reported yet", block)
+        self.assertIn("t1.3 (", block)
+        self.assertIn("Grade the schema answers", block)
+        self.assertNotIn("Wait for CI and merge", block)  # it reported
+        self.assertNotIn("Watch the deploy", block)       # it was stopped
+        self.assertNotIn("hadn't reported yet", ctxtree.prime(s, 8000)[0])  # a resume, long after: they're gone
+
     def test_a_pinned_node_rides_along_and_the_block_keeps_to_its_cap(self):
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -936,6 +965,33 @@ class Fold(unittest.TestCase):
         with open(opening, encoding="utf-8") as f:
             full = f.read()
         self.assertIn("Build it in the new session", full)  # the whole folded view, written again at the clear
+
+    def test_the_sessions_own_note_comes_over_first_masked_and_capped(self):
+        s = ctxtree.Session(self.path)
+        note = "NOW: release 0.2.10 once the note is in.\nDECISIONS: no rules-drafted schema (t12: it added nothing). " \
+               "The npm token is " + self.key
+        ctxtree.fold_for_clear(s, APP, now=self.now, note=note)
+        text = self.cleared()["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Its own note, written by Claude as it folded (now, decisions, rules, open):\nNOW: release 0.2.10", text)
+        self.assertLess(text.index("NOW: release 0.2.10"), text.index("The user's latest words"))  # ahead of the rest
+        self.assertNotIn(self.key, text)
+        ctxtree.fold_for_clear(s, APP, now=self.now, note="word " * 5000)  # too long: cut, and the rest still fits
+        text = self.cleared()["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("[... cut at %d characters" % ctxtree.FOLD_NOTE, text)
+        self.assertIn("The user's latest words", text)
+        self.assertLessEqual(len(text), ctxtree.FOLD_INLINE)
+
+    def test_fold_takes_the_note_on_stdin(self):
+        import contextlib, io
+        from unittest import mock
+        write_session(self.path, [dict(self.rows[0], cwd=APP)] + self.rows[1:])
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "aaaa1111"}), \
+                mock.patch("sys.stdin", io.StringIO("NOW: carry on with the tray icon\n")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            ctxtree.main(["fold", "--note", "-"])
+        self.assertIn("NOW: carry on with the tray icon", out.getvalue())  # shown in what the new session starts with
+        with open(ctxtree.fold_file(APP), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["note"], "NOW: carry on with the tray icon")
 
     def test_an_old_fold_or_one_for_this_very_session_is_not_used(self):
         s = ctxtree.Session(self.path)

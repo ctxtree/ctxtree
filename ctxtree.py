@@ -8,6 +8,7 @@ For you:
   ctxtree sweep                 this project's loose ends, by whose move each is; `sweep clear 2 3` when they're done
   ctxtree fill on|off           add the history a message points at to it (opt-in); `fill "<message>"` to see
   ctxtree fold                  fold this session for the /clear that follows: it comes over whole, nothing lost
+  ctxtree fold --note -         and carry the session's own note over (now, decisions, rules, open), from stdin
   ctxtree report [--days N]     how often you went back to a cooled session lately, and what that cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -136,6 +137,20 @@ def starter(e):
     return "sdk" if e.get("promptSource") == "sdk" else "you"
 
 
+def notice_of(e):
+    """The text of a background command's notice that it ended, if this entry is one, else "". It comes as a turn of
+    its own, or, when it lands mid-turn, as a queued entry beside the turn."""
+    if e.get("type") == "queue-operation" and e.get("operation") == "enqueue":
+        text = e.get("content")
+    elif isinstance(e.get("attachment"), dict) and e["attachment"].get("type") == "queued_command":
+        text = e["attachment"].get("prompt")
+    elif e.get("type") == "user" and starter(e) == "task":
+        text = text_of((e.get("message") or {}).get("content"))
+    else:
+        return ""
+    return text if isinstance(text, str) and "<task-notification>" in text else ""
+
+
 class Call:
     def __init__(self, cid, name, args, line, turn):
         self.id, self.name, self.args, self.line, self.turn = cid, name, args, line, turn
@@ -232,6 +247,7 @@ class Session:
     def __init__(self, path):
         self.path, self.id = path, os.path.basename(path)[:-len(".jsonl")]
         self.turns, self.orphans, self.cwd, self.chars, self.window, self.model = [], 0, None, 0, 0, None
+        self.notices = {}  # a background command's notice that it ended: its call's id, or task:<its id> -> when
         calls, seen, compacted, cur = {}, set(), False, None
         codex = {}
         for line_no, e in entries(path, codex):
@@ -239,6 +255,10 @@ class Session:
                 continue
             self.cwd = self.cwd or e.get("cwd")
             kind, t = e.get("type"), when(e)
+            told = notice_of(e)
+            for key in re.findall(r"<tool-use-id>([^<\s]+)</tool-use-id>", told) + \
+                    ["task:" + x for x in re.findall(r"<task-id>([^<\s]+)</task-id>", told)]:
+                self.notices.setdefault(key, t)
             if kind == "system" and e.get("subtype") == "compact_boundary":
                 compacted = True
                 continue
@@ -627,7 +647,8 @@ def prime(s, tokens=8000):
              "and search the whole history with:\n  %s search %s '<words or regex>'\n"
              "Files may have changed since, so read them fresh rather than trusting an old copy.\n\n"
              % (s.id[:8], short(s.cwd), ME, s.id[:8], ME, s.id[:8]))
-    stands = standing(s, words=False)  # the opening's last turns already hold the user's latest words
+    # the opening's last turns already hold the user's latest words; a resumed session's old commands are long gone
+    stands = standing(s, words=False, running=False)
     intro += stands + "\n\n" if stands else ""
     text, *rest = fold(s, None if tokens is None else max(500, tokens - len(intro) // CHARS))
     return (intro + text, *rest)
@@ -667,10 +688,34 @@ def last_said(turns):
     return None, ""
 
 
-def standing(s, words=True, chars=STANDING):
-    """What a session stands on, in one capped block: the user's latest words word for word, the nodes pinned in it,
-    and the files it changed (and whether they changed after). Put back after a compaction, where a summary is all
-    that is left of the rest, and carried in every opening. Empty when there is nothing to say."""
+def still_running(s):
+    """Commands the session started in the background that hadn't reported when its log ends: (turn, call), oldest
+    first. Reported means a notice naming the call or its task, or a TaskStop on it."""
+    told = set(s.notices)
+    for t in s.turns:
+        for c in t.calls():
+            if c.name == "TaskStop" and isinstance(c.args, dict):
+                told.add("task:%s" % (c.args.get("task_id") or c.args.get("shell_id") or ""))
+    return [(t, c) for t, c in background(s) if c.id not in told and "task:" + background_id(c) not in told]
+
+
+def background_id(c):
+    """The task id a call that started a background command was given, or "" (a result that only quotes the words,
+    such as a search through logs, doesn't count)"""
+    m = re.match(r"\s*Command running in background with ID: (\w+)", c.result or "")
+    return m.group(1) if m else ""
+
+
+def background(s):
+    """Every call that started a background command: (turn, call)"""
+    return [(t, c) for t in s.turns for c in t.calls() if background_id(c)]
+
+
+def standing(s, words=True, chars=STANDING, running=True):
+    """What a session stands on, in one capped block: the user's latest words word for word, the commands still running
+    in the background, the nodes pinned in it, and the files it changed (and whether they changed after). Put back
+    after a compaction, where a summary is all that is left of the rest, and carried in every opening. Empty when
+    there is nothing to say."""
     parts, left = [], chars
     if words:
         yours = [t for t in s.turns if t.who == "you" and t.words.strip()
@@ -699,6 +744,13 @@ def standing(s, words=True, chars=STANDING):
                 last = last if len(last) <= 1500 else last[:1500] + " [... open %s for the rest]" % after.node
                 parts.append("What Claude said last, after the user's newest words (%s):\n  %s" % (
                     after.node, last.replace("\n", "\n  ")))
+    if running:  # their notices still come, to whatever session is open here then: say what they are about
+        bg = ["  %s (%s): %s" % (c.node, stamp(t.t0) if t.t0 else "?", one_line(
+            (c.args or {}).get("description") or (c.args or {}).get("command") or c.name, 160))
+              for t, c in still_running(s)[-6:]]
+        if bg:
+            parts.append("Commands it started in the background that hadn't reported yet (their notices may still "
+                         "arrive):\n" + "\n".join(bg))
     pinned = []
     for node in load_pins(s.id):
         body = open_node(s, node)
@@ -726,11 +778,10 @@ def standing(s, words=True, chars=STANDING):
     # command other than an edit is taken as its own, not someone else's after it; and so is one made while a command
     # it ran in the background was going, from the turn that started it to the notification that it ended
     ran = [(t.t0, t.t1) for t in s.turns if t.t0 and any(c.name not in EDITS for c in t.calls())]
-    started = {c.id: t for t in s.turns for c in t.calls()}
-    for t in s.turns:
-        for cid in re.findall(r"<tool-use-id>([^<\s]+)</tool-use-id>", t.words) if t.who == "task" and t.t0 else []:
-            if cid in started and started[cid].t0:
-                ran.append((started[cid].t0, t.t0))
+    for t, c in background(s):
+        ended = s.notices.get(c.id) or s.notices.get("task:" + background_id(c))
+        if t.t0 and ended:
+            ran.append((t.t0, ended))
 
     def its_own(when):
         return any(t0 - 1 <= when <= t1 + 5 for t0, t1 in ran)
@@ -1068,30 +1119,44 @@ def fold_file(cwd):
     return os.path.join(state_dir(), "fold-%s.json" % folder_key(os.path.abspath(cwd or os.getcwd()))[-80:])
 
 
-def fold_block(s, opening, chars=FOLD_INLINE):
-    """What a fold puts straight into the session after /clear, within what a hook can hold inline: what it stands on
-    (the user's latest words, Claude's last words before and after them, pins, files edited), the newest stretches of
-    work, and where the whole folded view is"""
+FOLD_NOTE = 3000  # characters of the session's own note, if it wrote one as it folded
+
+
+def fold_note(note):
+    """The session's own note, masked and capped, or "" """
+    note = masked((note or "").strip())
+    return note if len(note) <= FOLD_NOTE else note[:FOLD_NOTE - 80].rstrip() + \
+        "\n[... cut at %d characters: the whole note is in the fold command, in its log]" % FOLD_NOTE
+
+
+def fold_block(s, opening, chars=FOLD_INLINE, note=None):
+    """What a fold puts straight into the session after /clear, within what a hook can hold inline: the session's own
+    note if it wrote one as it folded, what it stands on (the user's latest words, Claude's last words before and
+    after them, commands still running, pins, files edited), the newest stretches of work, and where the whole folded
+    view is"""
     head = ("This session continues session %s%s, folded by ctxtree when the user cleared it. Nothing of it is lost: "
             "the whole folded view, a map and its last turns word for word, is in %s; read it before going on with "
             "that work if what is below is not enough. Open any node word for word with `%s open %s <node>`.\n\n"
             % (s.id[:8], " (%s)" % short(s.cwd) if s.cwd else "", opening, ME, s.id[:8]))
+    note = fold_note(note)
+    mine = "Its own note, written by Claude as it folded (now, decisions, rules, open):\n%s\n\n" % note if note else ""
     eps = s.episodes()
     recent = ["Its newest stretches of work:"] + [episode_line(i, ep)[:200] for i, ep in
                                                  list(enumerate(eps, 1))[-6:]]
     tail_ = "\n\n" + "\n".join(recent) if eps else ""
-    stands = masked(standing(s, chars=max(1000, chars - len(head) - len(tail_) - 50)))
-    return (head + stands + tail_)[:chars]
+    stands = masked(standing(s, chars=max(1000, chars - len(head) - len(mine) - len(tail_) - 50)))
+    return (head + mine + stands + tail_)[:chars]
 
 
-def fold_for_clear(s, cwd=None, now=None):
+def fold_for_clear(s, cwd=None, now=None, note=None):
     """Fold a session for the /clear that follows: its opening written, and a mark that the next /clear here carries
-    it over in full (inline what fits, the rest a read away). Returns (the opening's path, the inline block)."""
+    it over in full (inline what fits, the rest a read away), with the session's own note if it wrote one. Returns
+    (the opening's path, the inline block)."""
     now = now or time.time()
     opening = write_opening(s, budget(level_in_force(), s))
     with os.fdopen(os.open(fold_file(cwd), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump({"session": s.id, "path": s.path, "opening": opening, "at": now}, f)
-    return opening, fold_block(s, opening)
+        json.dump({"session": s.id, "path": s.path, "opening": opening, "at": now, "note": fold_note(note)}, f)
+    return opening, fold_block(s, opening, note=note)
 
 
 def after_clear(event, now):
@@ -1112,7 +1177,8 @@ def after_clear(event, now):
         except OSError:
             opening = mark.get("opening", "")
         return {"systemMessage": "ctxtree: folded %s into this session: carry on." % s.id[:8],
-                "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": fold_block(s, opening)}}
+                "hookSpecificOutput": {"hookEventName": "SessionStart",
+                                       "additionalContext": fold_block(s, opening, note=mark.get("note"))}}
     found = [p for p in here(event.get("cwd")) if os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")]
     if not found:
         return None
@@ -1302,7 +1368,10 @@ def main(argv):
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
     sub.add_parser("fill").add_argument("args", nargs="*", metavar="on | off | MESSAGE")
-    sub.add_parser("fold").add_argument("session", nargs="?")
+    p = sub.add_parser("fold")
+    p.add_argument("session", nargs="?")
+    p.add_argument("--note", metavar="FILE", help="the session's own note to carry over (now, decisions, rules, open), "
+                   "from a file, or - for stdin")
     p = sub.add_parser("sweep")
     p.add_argument("args", nargs="*", metavar="[clear N... | mute KIND | unmute KIND]")
     p.add_argument("--days", type=float, default=14)
@@ -1399,7 +1468,10 @@ def main(argv):
         me = os.environ.get("CLAUDE_CODE_SESSION_ID")  # run inside a session, it folds that very session
         path = locate(a.session) if a.session else (find_session(me) if me else None) or newest_here()
         s = Session(path)
-        opening, block = fold_for_clear(s, s.cwd or os.getcwd())  # the folder the /clear hook will be told
+        note = None
+        if a.note:
+            note = sys.stdin.read() if a.note == "-" else open(a.note, encoding="utf-8").read()
+        opening, block = fold_for_clear(s, s.cwd or os.getcwd(), note=note)  # the folder the /clear hook will be told
         print("Folded %s (%d turns, %dk tokens). After /clear in it, the new session starts with what follows (%d "
               "characters, what a hook can hold), and the whole folded view is a read away: %s\n" % (
                   s.id[:8], len(s.turns), s.window // 1000, len(block), short(opening, 120)))

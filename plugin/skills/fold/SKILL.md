@@ -7,9 +7,25 @@ allowed-tools: Bash(ctxtree *)
 Claude Code has no way to shrink a running session's window: a fresh one starts with /clear. A fold makes that clear
 lossless.
 
-1. Run `ctxtree fold` and show the user what it prints: what the next session will start with (the user's latest words,
-   your last words before them, pins, files edited, the newest stretches of work), and where the whole folded view is.
-2. Before that, if the session holds a decision or a lead that must not depend on someone asking for it, pin its node
-   (`ctxtree pin <node>`), or write it where the project keeps its notes.
-3. Tell the user to type `/clear` in this session. The new session starts from the fold; every turn of this one still
+1. If the session holds a decision or a lead that must outlive the note below, pin its node (`ctxtree pin <node>`), or
+   write it where the project keeps its notes.
+2. Write the note the new session starts from, and fold with it:
+
+   ```
+   ctxtree fold --note - <<'EOF'
+   NOW: the task and its next step.
+   DECISIONS: each decision with its reason, and its node (t12) where you know it.
+   RULES: the user's standing instructions for this work, in their words where you can.
+   OPEN: leads, asks, and what is waiting on whom.
+   EOF
+   ```
+
+   You hold the whole session; the new one holds only this note and what ctxtree carries beside it (the user's
+   latest words, your last words, commands still running, pins, files edited, the newest stretches of work). At most
+   3,000 characters: what it needs to carry on, not a history. Point to notes files rather than copy them. A summary
+   written this way helped a fresh agent carry on the work in ctxtree's measurements, where one drafted by rules did
+   not.
+3. Show the user what `ctxtree fold` prints: what the next session will start with, and where the whole folded view
+   is.
+4. Tell the user to type `/clear` in this session. The new session starts from the fold; every turn of this one still
    opens word for word with `ctxtree open <session> <node>`.

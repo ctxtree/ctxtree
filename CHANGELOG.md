@@ -23,6 +23,15 @@ heading, and posts that section as the GitHub release.
   - **"Changed after this session last edited it" means someone else changed it.** A file the session's own commands
     rewrote (a `git pull`, a checkout, a merge it ran in the background) is no longer flagged. The same goes for the
     block put back after a compaction.
+- **The session's own note:** `ctxtree fold --note -` takes a note from the session being folded: now, decisions
+  and why, your rules, what's open. After the `/clear` it comes first in what the new session starts with (up to
+  3,000 characters, masked). `/ctxtree:fold` now has Claude write it. Measured first: on 30 points in five real
+  sessions where the next message was a short "go" or "do all", a model-written note of this kind helped a fresh agent
+  do what the full-view agent did (9.75 of 30, against 7.25 without it, over two runs). A note drafted by rules from
+  the log didn't help (7.0), so ctxtree doesn't draft one.
+- **Commands still running in the background:** what a session started in the background and hasn't heard back
+  from is named in what carries over, after a `/clear` or a compaction. Their notices still arrive, in whichever
+  session is open then. A notice that lands mid-turn counts as heard, and so does a stopped command.
 
 ## 0.2.9 (2026-12-05)
 

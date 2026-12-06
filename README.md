@@ -74,9 +74,10 @@ When a session has grown so large that every turn is costly, fold it before you 
 ctxtree fold     # or /ctxtree:fold in the session; then /clear
 ```
 
-The fresh session starts with what the old one stands on (your latest words, Claude's last words before them, pins,
-files edited) and its newest stretches of work, and the whole folded view a read away. Nothing is lost: every turn of
-the old one still opens word for word.
+The fresh session starts with the old one's own note (with `/ctxtree:fold`, Claude writes it: now, decisions and why,
+your rules, what's open), what the old one stands on (your latest words, Claude's last words before and after them,
+commands still running, pins, files edited) and its newest stretches of work, and the whole folded view a read away.
+Nothing is lost: every turn of the old one still opens word for word.
 
 To gather what's lying around in this project and clear it in one pass:
 
