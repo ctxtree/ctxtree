@@ -655,6 +655,18 @@ def save_pins(sid, pins):
         json.dump(pins, f)
 
 
+NEWEST_WORDS = 3  # the user's newest messages, kept however short; older ones only if they say more than a word or two
+
+
+def last_said(turns):
+    """Claude's last words in these turns, newest first: (the turn, its words), or (None, "")"""
+    for t in reversed(turns):
+        said = [x for k, x in t.items if k == "text" and x.strip()]
+        if said:
+            return t, said[-1].strip()
+    return None, ""
+
+
 def standing(s, words=True, chars=STANDING):
     """What a session stands on, in one capped block: the user's latest words word for word, the nodes pinned in it,
     and the files it changed (and whether they changed after). Put back after a compaction, where a summary is all
@@ -664,23 +676,29 @@ def standing(s, words=True, chars=STANDING):
         yours = [t for t in s.turns if t.who == "you" and t.words.strip()
                  and not t.words.lstrip().startswith(("<", "Base directory for this skill"))]
         picked, used = [], 0
-        for t in reversed(yours[-8:]):
+        for i, t in enumerate(reversed(yours[-24:])):
             text = t.words.strip()
+            if i >= NEWEST_WORDS and len(text.split()) < 4:
+                continue  # an older "done" or "go" says little without what it answered: room for longer words
             text = text if len(text) <= 700 else text[:700] + " [... open %s for the rest]" % t.node
-            if picked and used + len(text) > chars // 2:
+            if picked and (used + len(text) > chars // 2 or len(picked) == 8):
                 break
             picked.append("  %s (%s): %s" % (t.node, stamp(t.t0) if t.t0 else "?", text.replace("\n", "\n    ")))
             used += len(text)
         if picked:
             parts.append("The user's latest words, word for word, newest last:\n" + "\n".join(reversed(picked)))
             # a short reply ("yes all", "go") means what it answers: Claude's last words before it
-            before = s.turns[yours[-1].n - 2] if yours[-1].n >= 2 else None
-            said = [x for k, x in before.items if k == "text" and x.strip()] if before else []
-            if said:
-                last = said[-1].strip()
+            before, last = last_said(s.turns[:yours[-1].n - 1])
+            if last:
                 last = last if len(last) <= 1500 else last[:1500] + " [... open %s for the rest]" % before.node
                 parts.append("What Claude said just before the user's newest words (%s):\n  %s" % (
                     before.node, last.replace("\n", "\n  ")))
+            # and where it got to after them, when the session went on past them: often the plan for what comes next
+            after, last = last_said(s.turns[yours[-1].n - 1:])
+            if last:
+                last = last if len(last) <= 1500 else last[:1500] + " [... open %s for the rest]" % after.node
+                parts.append("What Claude said last, after the user's newest words (%s):\n  %s" % (
+                    after.node, last.replace("\n", "\n  ")))
     pinned = []
     for node in load_pins(s.id):
         body = open_node(s, node)
@@ -704,11 +722,24 @@ def standing(s, words=True, chars=STANDING):
             return os.path.normcase(os.path.commonpath([os.path.abspath(p), top])) == top and os.path.abspath(p) != top
         except ValueError:
             return False
+    # its own commands change files too (a git pull or checkout, a sed): a change inside one of its turns that ran a
+    # command other than an edit is taken as its own, not someone else's after it; and so is one made while a command
+    # it ran in the background was going, from the turn that started it to the notification that it ended
+    ran = [(t.t0, t.t1) for t in s.turns if t.t0 and any(c.name not in EDITS for c in t.calls())]
+    started = {c.id: t for t in s.turns for c in t.calls()}
+    for t in s.turns:
+        for cid in re.findall(r"<tool-use-id>([^<\s]+)</tool-use-id>", t.words) if t.who == "task" and t.t0 else []:
+            if cid in started and started[cid].t0:
+                ran.append((started[cid].t0, t.t0))
+
+    def its_own(when):
+        return any(t0 - 1 <= when <= t1 + 5 for t0, t1 in ran)
+
     for path, at in sorted(changed.items(), key=lambda kv: (not inside(kv[0]), -(kv[1] or 0)))[:12]:
         shown = os.path.relpath(path, s.cwd) if inside(path) else short(path, 100)
         if not os.path.exists(path):
             files.append("  %s: gone since" % shown)
-        elif at and os.path.getmtime(path) > at + 5:
+        elif at and os.path.getmtime(path) > at + 5 and not its_own(os.path.getmtime(path)):
             files.append("  %s: changed after this session last edited it" % shown)
         else:
             files.append("  " + shown)
@@ -1039,8 +1070,8 @@ def fold_file(cwd):
 
 def fold_block(s, opening, chars=FOLD_INLINE):
     """What a fold puts straight into the session after /clear, within what a hook can hold inline: what it stands on
-    (the user's latest words, Claude's last words before them, pins, files edited), the newest stretches of work, and
-    where the whole folded view is"""
+    (the user's latest words, Claude's last words before and after them, pins, files edited), the newest stretches of
+    work, and where the whole folded view is"""
     head = ("This session continues session %s%s, folded by ctxtree when the user cleared it. Nothing of it is lost: "
             "the whole folded view, a map and its last turns word for word, is in %s; read it before going on with "
             "that work if what is below is not enough. Open any node word for word with `%s open %s <node>`.\n\n"
@@ -1076,7 +1107,10 @@ def after_clear(event, now):
     if mark and now - mark.get("at", 0) <= FOLD_HOURS * 3600 and os.path.exists(mark.get("path", "")) \
             and mark.get("session") != event.get("session_id"):
         s = Session(mark["path"])
-        opening = mark["opening"] if os.path.exists(mark.get("opening", "")) else write_opening(s, budget(level_in_force(), s))
+        try:  # written again: the session went on after the fold (its last turns, the reply that sent the user here)
+            opening = write_opening(s, budget(level_in_force(), s))
+        except OSError:
+            opening = mark.get("opening", "")
         return {"systemMessage": "ctxtree: folded %s into this session: carry on." % s.id[:8],
                 "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": fold_block(s, opening)}}
     found = [p for p in here(event.get("cwd")) if os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")]
