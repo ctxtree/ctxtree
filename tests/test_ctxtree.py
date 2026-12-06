@@ -1437,6 +1437,21 @@ class Agents(unittest.TestCase):
         self.assertIn("visibility timeout of 30 seconds", out.getvalue())
 
 
+class ProjectFixture(unittest.TestCase):
+    """What the fill reaches in a made-up project's long session, public (tests/project_fixture.py): held to what it
+    reaches today. A change to the ranking that reaches more raises REACHED; one that reaches fewer fails here."""
+    REACHED = 11  # of 20, Dec 2026 (10 ** 12 for FILL_NODES, the weights before: 8)
+
+    def test_the_fill_reaches_at_least_what_it_did(self):
+        import project_fixture
+        with tempfile.TemporaryDirectory() as d:
+            s, at = project_fixture.session(os.path.join(d, "fixture.jsonl"))
+            got = project_fixture.reach(s, at)
+        self.assertGreater(len(ctxtree.fill_nodes(s.turns)), 5000)  # a big history, past FILL_NODES
+        self.assertGreaterEqual(sum(hit for hit, _ in got), self.REACHED,
+                                "the fill reached fewer of the fixture's questions: python3 tests/project_fixture.py")
+
+
 class Bench(unittest.TestCase):
     """ctxtree bench: questions about a session's earlier work, answered from the recent turns alone and with the fill,
     graded blind; through a stand-in for the claude command here"""

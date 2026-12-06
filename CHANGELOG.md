@@ -3,6 +3,14 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **For contributors, a public test of what the fill reaches:** `tests/project_fixture.py` builds a made-up
+  project's long session. It holds 20 facts people ask about later, each beside a look-alike decoy, in about 5,800
+  turns and tool calls of routine work that use the same names. `python3 tests/project_fixture.py` shows which of
+  its 20 questions the fill reaches. The suite holds the fill to today's 11 (the weights before 0.2.11 reached 8), so
+  a change to the ranking that reaches fewer fails CI, and one that reaches more raises the bar.
+
 ## 0.2.11 (2026-12-06)
 
 - **Codex CLI sessions, beside Claude Code's.** A folder's history now includes the Codex sessions that ran in it:
