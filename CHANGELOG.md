@@ -3,6 +3,16 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **`ctxtree fold`, and `/ctxtree:fold`:** fold a session before you clear it, so the fresh session after `/clear`
+  starts from it with nothing lost. Claude Code can't shrink a running window, so `/clear` is the only fresh start; a
+  fold makes it lossless. The new session gets, inline, what the old one stands on (your latest words, Claude's last
+  words before them, pins, files edited) and its newest stretches of work, and the whole folded view a read away. Run
+  inside a session, it folds that session. A fold is used by one `/clear`, within two hours.
+- **What a hook can hold, measured:** 8,927 characters of a hook's context arrived whole; 22,427 were saved to a file
+  for Claude to read. The fold keeps its inline part under 9,000.
+
 ## 0.2.9 (2026-12-05)
 
 - **The fill leaves programs' runs alone.** A run started by a program (`claude -p`, the SDK) is never given history,
