@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.11 (2026-12-06)
 
 - **Codex CLI sessions, beside Claude Code's.** A folder's history now includes the Codex sessions that ran in it:
   `search --here`, the fill and the MCP server search both. A question in Claude Code can be answered from a Codex
