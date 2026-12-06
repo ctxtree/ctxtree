@@ -79,6 +79,16 @@ your rules, what's open), what the old one stands on (your latest words, Claude'
 commands still running, pins, files edited) and its newest stretches of work, and the whole folded view a read away.
 Nothing is lost: every turn of the old one still opens word for word.
 
+To see what the fill does on your own sessions, rather than take our numbers for it:
+
+```
+ctxtree bench              # questions about your sessions' earlier work, with and without the fill, graded blind
+ctxtree bench --reach      # free: how often the fill reaches the right stretch, no model involved
+```
+
+It shows what it will send (excerpts of your sessions, masked, through your own claude command) and about what it
+will cost, a few cents on Claude Haiku, before it asks to go ahead.
+
 ## Other agents
 
 ctxtree reads Codex CLI sessions too, and a folder's history includes both: a question in one agent can be answered

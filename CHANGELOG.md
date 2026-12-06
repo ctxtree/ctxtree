@@ -18,6 +18,12 @@ heading, and posts that section as the GitHub release.
 - **`ctxtree init`:** sets ctxtree up for each agent it finds. That's the plugin for Claude Code, the MCP server for
   Codex (`~/.codex/config.toml`) and any other MCP client, and that line for the project's AGENTS.md. It prints what
   to do; `--write` makes the Codex and AGENTS.md changes, once each.
+- **`ctxtree bench`: how much the fill helps, on your own sessions.** It writes questions about each session's
+  earlier work (Claude Haiku, in its own words, from stretches of the history) and asks them where a compaction
+  would leave Claude. Each is answered from the recent turns alone and with the fill, graded blind, and the table is
+  printed. It runs through your own claude command and shows what it will send and cost before asking. The questions
+  are kept, so a later run compares like with like. `ctxtree bench --reach` checks, free and with no model, how often
+  the fill reaches the stretch a question came from: a quick test for a change to how the fill ranks.
 - **The fill weighs a word by its share of a big history.** Past 1,500 turns and tool calls, a word counts by how
   much of the history holds it. Before, every word of a big history weighed too little, and the fill went quiet:
   `recall` found nothing across 14,000 nodes. Smaller histories are weighed exactly as before. On the 50 questions:

@@ -818,6 +818,9 @@ class Fill(unittest.TestCase):
         root = mock.patch.object(ctxtree, "ROOT", self.root)
         root.start()
         self.addCleanup(root.stop)
+        codex = mock.patch.object(ctxtree, "CODEX", os.path.join(self.dir.name, "no-codex"))  # never this machine's
+        codex.start()
+        self.addCleanup(codex.stop)
         self.where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(APP)))
         os.makedirs(self.where)
         key = "sk-ant-" + "q1W2e3R4t5" * 4
@@ -1432,6 +1435,58 @@ class Agents(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(ctxtree.os, "getcwd", lambda: APP):
             ctxtree.main(["recall", "what", "caused", "the", "retry", "storm?"])  # run in the project's folder
         self.assertIn("visibility timeout of 30 seconds", out.getvalue())
+
+
+class Bench(unittest.TestCase):
+    """ctxtree bench: questions about a session's earlier work, answered from the recent turns alone and with the fill,
+    graded blind; through a stand-in for the claude command here"""
+
+    def setUp(self):
+        Fill.setUp(self)
+        rows = []
+        for n in range(1, 41):  # forty small turns of history, each with a fact of its own
+            rows += [human("step %d: the codeword for this step is quokka%dx, keep it" % (n, n), n),
+                     says("m%d" % n, "Noted quokka%dx." % n, n)]
+        rows += [human("now the long part", 50), says("m50", BIG[:3000], 50), human("the next long part", 51),
+                 says("m51", BIG[:3000], 51), human("the last long part", 52), says("m52", BIG[:3000], 52)]  # recent
+        self.path = os.path.join(self.where, "cccc3333.jsonl")
+        write_session(self.path, rows)
+        self.calls = []
+
+    def fake(self, text):
+        """Claude as the bench uses it: writes questions, answers, grades"""
+        self.calls.append(text)
+        if "Write 10 questions" in text:
+            firsts = re.findall(r"## Excerpt (\d+)\n\n### t(\d+)", text)
+            return json.dumps([{"k": int(k), "q": "what was the codeword quokka%sx for?" % n, "a": "step %s" % n}
+                               for k, n in firsts]), 0.002
+        if text.startswith("Grade"):
+            x, y = re.search(r"\nX: (.*)\nY: (.*)\n", text).groups()
+            return json.dumps({"X": 1 if "step" in x else 0, "Y": 1 if "step" in y else 0}), 0.001
+        term = re.search(r"quokka\d+x", text.rsplit("The person now asks:", 1)[1]).group()
+        return ("It was step %s." % term[6:-1] if text.count(term) > 1 else "don't know"), 0.001
+
+    def test_the_fill_is_measured_on_your_own_session_and_the_questions_are_kept(self):
+        out = ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
+        self.assertIn("1 session here, 10 questions", out)
+        self.assertRegex(out, r"recent turns only\s+0\s+0\s+10\s+0")   # it can't see them: don't know
+        self.assertRegex(out, r"\+ ctxtree's fill\s+10\s+0\s+0\s+0")
+        self.assertIn("reached the stretch a question came from for 10 of 10", out)
+        self.assertEqual(sum("Write 10 questions" in c for c in self.calls), 1)
+        self.assertTrue(os.path.exists(ctxtree.bench_file(ctxtree.Session(self.path))))
+        self.calls.clear()
+        ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
+        self.assertEqual(sum("Write 10 questions" in c for c in self.calls), 0)  # kept: the same questions again
+
+    def test_reach_is_free_and_nothing_is_sent_without_a_yes(self):
+        ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
+        self.calls.clear()
+        self.assertIn("for 10 of 10 questions (no model used)", ctxtree.bench(APP, reach_only=True, run=self.fake))
+        self.assertIn("Nothing was sent.", ctxtree.bench(APP, run=self.fake, ask=lambda: False))
+        plan = ctxtree.bench(APP, run=self.fake)        # no terminal to ask at, no --yes: the plan, and how to go on
+        self.assertIn("bench --yes", plan)
+        self.assertIn("about $", plan)
+        self.assertEqual(self.calls, [])
 
 
 class Init(unittest.TestCase):
