@@ -12,6 +12,17 @@ heading, and posts that section as the GitHub release.
   inside a session, it folds that session. A fold is used by one `/clear`, within two hours.
 - **What a hook can hold, measured:** 8,927 characters of a hook's context arrived whole; 22,427 were saved to a file
   for Claude to read. The fold keeps its inline part under 9,000.
+- **The fold's first real `/clear`, and what it showed:**
+  - **The last reply comes over.** When the session went on past your newest words, Claude's last reply rides along
+    with what it said before them. It is often the plan for what comes next. In the first real fold, that reply
+    ("build it in the new session") was left out.
+  - **The whole folded view is written again at the clear,** so it holds the turns after the fold, not only those
+    before it.
+  - **Your older words over your older one-word replies.** Your three newest messages always come over. Further
+    back, a "done" or "go" gives way to a message that says more.
+  - **"Changed after this session last edited it" means someone else changed it.** A file the session's own commands
+    rewrote (a `git pull`, a checkout, a merge it ran in the background) is no longer flagged. The same goes for the
+    block put back after a compaction.
 
 ## 0.2.9 (2026-12-05)
 

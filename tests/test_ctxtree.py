@@ -681,6 +681,7 @@ class Standing(unittest.TestCase):
             e["timestamp"] = iso(old + 60 * rows.index(e) / 10)
         self.path = os.path.join(self.dir.name, "abcdef12.jsonl")
         self.s = write_session(self.path, rows)
+        self.rows = rows
 
     def test_it_carries_the_latest_words_what_they_answer_and_the_files_edited(self):
         block = ctxtree.standing(self.s)
@@ -693,6 +694,56 @@ class Standing(unittest.TestCase):
         self.assertIn("  kept.py\n", files)
         self.assertIn("later.py: changed after this session last edited it", files)
         self.assertIn("gone.py: gone since", files)
+
+    def test_it_carries_the_last_reply_when_the_session_went_on_past_the_newest_words(self):
+        # the reply to the newest words is often the plan for what comes next ("build it in the new session")
+        block = ctxtree.standing(self.s)
+        self.assertIn("What Claude said last, after the user's newest words (t4):\n  Doing both.", block)
+        self.assertLess(block.index("just before the user's newest words"), block.index("after the user's newest words"))
+        cut = write_session(self.path, self.rows + [dict(human("and the tests", 9), timestamp=iso(time.time() - 60))])
+        self.assertNotIn("What Claude said last", ctxtree.standing(cut))  # cleared mid-turn: no reply to carry yet
+
+    def test_older_one_word_replies_give_way_to_longer_words(self):
+        rows = [human("design the schema: now, decisions, rules, open leads, zones, verified facts", 0),
+                says("m0", "Drafted.", 1)]
+        for k, word in enumerate(["done", "go", "don", "ok", "yes", "go"]):
+            rows += [human(word, 2 + 2 * k), says("m%d" % (k + 1), "Next step %d." % k, 3 + 2 * k)]
+        s = write_session(self.path, rows)
+        words = ctxtree.standing(s).split("What Claude said")[0]
+        self.assertIn("design the schema", words)                        # older, but it says something
+        self.assertEqual([line.split(": ", 1)[1] for line in words.splitlines()[1:] if line.strip()],
+                         ["design the schema: now, decisions, rules, open leads, zones, verified facts",
+                          "ok", "yes", "go"])                              # the newest three, however short
+
+    def test_a_file_its_own_commands_changed_is_not_flagged_as_changed_after(self):
+        old = time.time() - 7200
+        pulled, merged, edited = (os.path.join(self.work, n) for n in ("pulled.py", "merged.py", "edited.py"))
+        for p in (pulled, merged, edited):
+            with open(p, "w") as f:
+                f.write("x = 1\n")
+        edit = lambda uid, path: use("m1", uid, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}, 0)
+        rows = [(0, dict(human("edit all three", 0), cwd=self.work)),
+                (6, edit("u1", pulled)), (6, result("u1", "ok", 0)), (6, edit("u2", merged)), (6, result("u2", "ok", 0)),
+                (6, edit("u3", edited)), (6, result("u3", "ok", 0)),
+                (60, human("pull main", 0)), (66, use("m2", "u4", "Bash", {"command": "git pull --ff-only"}, 0)),
+                (120, result("u4", "Fast-forward", 0)), (121, says("m2", "Pulled.", 0)),
+                (700, human("watch CI and merge", 0)),
+                (706, use("m3", "u5", "Bash", {"command": "gh pr checks --watch && gh pr merge && git pull",
+                                               "run_in_background": True}, 0)),
+                (707, result("u5", "Command running in background with ID: b1", 0)), (708, says("m3", "Watching.", 0)),
+                (1200, dict(human("<task-notification><tool-use-id>u5</tool-use-id><summary>merged</summary>"
+                                  "</task-notification>", 0), origin={"kind": "task-notification"})),
+                (1206, says("m4", "Merged.", 0))]
+        for sec, e in rows:  # seconds into the session
+            e["timestamp"] = iso(old + sec)
+        s = write_session(self.path, [e for _, e in rows])
+        os.utime(pulled, (old + 90, old + 90))     # rewritten by the pull, inside the turn that ran it
+        os.utime(merged, (old + 1000, old + 1000))  # by the background merge: between turns, but while it ran
+        os.utime(edited, (old + 300, old + 300))    # between turns, with nothing of its own running: someone else
+        files = ctxtree.standing(s).split("Files this session edited")[1] + "\n"
+        self.assertIn("  pulled.py\n", files)
+        self.assertIn("  merged.py\n", files)
+        self.assertIn("edited.py: changed after this session last edited it", files)
 
     def test_a_pinned_node_rides_along_and_the_block_keeps_to_its_cap(self):
         import contextlib, io
@@ -874,6 +925,17 @@ class Fold(unittest.TestCase):
         self.assertLessEqual(len(text), ctxtree.FOLD_INLINE)
         self.assertIn("folded aaaa1111", out["systemMessage"])
         self.assertIsNone(self.cleared())               # one fold, one clear: the next clear is an ordinary one
+
+    def test_turns_after_the_fold_come_over_too(self):
+        s = ctxtree.Session(self.path)
+        opening, _ = ctxtree.fold_for_clear(s, APP, now=self.now)
+        write_session(self.path, self.rows + [human("will we lose anything by clearing?", 6),
+                                              says("m3", "No. Build it in the new session: type /clear.", 7)])
+        text = self.cleared()["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("What Claude said last, after the user's newest words (t3):\n  No. Build it in the new session", text)
+        with open(opening, encoding="utf-8") as f:
+            full = f.read()
+        self.assertIn("Build it in the new session", full)  # the whole folded view, written again at the clear
 
     def test_an_old_fold_or_one_for_this_very_session_is_not_used(self):
         s = ctxtree.Session(self.path)
