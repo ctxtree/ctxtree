@@ -5,6 +5,10 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **For contributors, adding an agent:** each agent ctxtree reads is now a `Source` in `ctxtree.py`. It says where
+  the agent's logs are, which of them ran in a folder, and how a line of its log reads in Claude Code's shape.
+  Claude Code and Codex are the two today. `CONTRIBUTING.md` walks through adding another, along with the tests,
+  and how to measure a change to what the fill finds.
 - **For contributors, a public test of what the fill reaches:** `tests/project_fixture.py` builds a made-up
   project's long session. It holds 20 facts people ask about later, each beside a look-alike decoy, in about 5,800
   turns and tool calls of routine work that use the same names. `python3 tests/project_fixture.py` shows which of
