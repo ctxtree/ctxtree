@@ -16,12 +16,14 @@ For Claude and other tools:
   ctxtree show [--opening]      the folded view: the map, then recent turns word for word (or the exact opening)
   ctxtree open NODE             e3 an episode, t12 a turn, t12.3 one tool call with its full input and output
   ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
+  ctxtree recall QUESTION       what this folder's sessions (Claude Code's and Codex's) say about a question
+  ctxtree init [--write]        set ctxtree up for each agent here (Claude Code, Codex, any MCP client)
   ctxtree standing              what is put back after a compaction: your latest words, the pins, the files edited
   ctxtree pin NODE              keep a node in that block and in every opening (unpin NODE takes it out)
   ctxtree status [--json]       warm or cooled, and what each way back costs, read fast
   ctxtree hook                  for the Claude Code plugin's SessionStart hook (reads its JSON on stdin)
   ctxtree statusline            a line for Claude Code's status line: the cache's minutes left, then both prices
-  ctxtree mcp                   search, open, show and report as an MCP server on stdio, for any MCP client
+  ctxtree mcp                   recall, search, open, show and report as an MCP server on stdio, for any MCP client
   ctxtree check [--all]         prove nothing is lost: every tool call and result opens to exactly what the log holds
 
 Each command works on the newest session in this folder unless you name another: its id, its first 6 or more
@@ -1283,12 +1285,87 @@ def folder_key(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-def here(cwd=None):
-    """This folder's sessions, newest first, leaving out empty ones and the Claude Code session this runs inside"""
-    d = os.path.join(ROOT, folder_key(os.path.abspath(cwd or os.getcwd())))
+AGENTS = ("claude", "codex")  # whose sessions ctxtree reads: Claude Code's, and the Codex CLI's
+
+
+def codex_meta(path):
+    """A Codex CLI log's folder, id, and whether a program ran it (`codex exec`), from its first line; None if that
+    line isn't a session's start (yet)"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            e = json.loads(f.readline())
+    except (OSError, ValueError):
+        return None
+    p = e.get("payload") if isinstance(e, dict) and e.get("type") == "session_meta" else None
+    if not isinstance(p, dict):
+        return None
+    return {"cwd": p.get("cwd"), "id": p.get("id"),
+            "machine": p.get("source") == "exec" or p.get("originator") == "codex_exec"}
+
+
+def codex_index():
+    """Every Codex CLI session on this machine: its log -> codex_meta. Each log's first line is read once and kept,
+    since a Codex log is filed by date, not by folder."""
+    keep = os.path.join(state_dir(), "codex-index.json")
+    try:
+        with open(keep, encoding="utf-8") as f:
+            known = json.load(f)
+        known = known if isinstance(known, dict) else {}
+    except (OSError, ValueError):
+        known = {}
+    found = {p: known.get(p) or codex_meta(p) for p in glob.glob(os.path.join(CODEX, "**", "*.jsonl"), recursive=True)}
+    if found != known:  # a log that couldn't be read yet is kept as None, and read again next time
+        try:
+            with os.fdopen(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                json.dump(found, f)
+        except OSError:
+            pass
+    return {p: m for p, m in found.items() if m}
+
+
+def same_folder(a, b):
+    return bool(a and b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def here(cwd=None, agents=("claude",)):
+    """This folder's sessions, newest first, leaving out empty ones and the Claude Code session this runs inside.
+    Claude Code's alone by default; with agents=AGENTS, the Codex CLI's that ran in the same folder too."""
+    folder = os.path.abspath(cwd or os.getcwd())
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    return [p for p in sorted(glob.glob(os.path.join(d, "*.jsonl")), key=os.path.getmtime, reverse=True)
-            if os.path.getsize(p) > 2000 and os.path.basename(p)[:-len(".jsonl")] != me]
+    found = []
+    if "claude" in agents:
+        found += [p for p in glob.glob(os.path.join(ROOT, folder_key(folder), "*.jsonl"))
+                  if os.path.basename(p)[:-len(".jsonl")] != me]
+    if "codex" in agents:
+        found += [p for p, m in codex_index().items() if same_folder(m.get("cwd"), folder)]
+    return sorted((p for p in found if os.path.exists(p) and os.path.getsize(p) > 2000), key=os.path.getmtime,
+                  reverse=True)
+
+
+def agent_of(path):
+    """Which agent wrote a session's log: "codex" for one under the Codex CLI's folder, else "claude" """
+    top = os.path.normcase(os.path.abspath(CODEX))
+    try:
+        inside = os.path.normcase(os.path.commonpath([os.path.abspath(path), os.path.abspath(CODEX)])) == top
+    except ValueError:  # on another drive (Windows)
+        inside = False
+    return "codex" if inside else "claude"
+
+
+def sid_of(path):
+    """A session's id from its log's path, without reading it whole: a Codex log's from its first line"""
+    if agent_of(path) == "codex":
+        m = codex_index().get(path) or codex_meta(path) or {}
+        if m.get("id"):
+            return m["id"]
+    return os.path.basename(path)[:-len(".jsonl")]
+
+
+def run_by_program(path):
+    """A session a program started (`claude -p`, the SDK, `codex exec`), not a person at a prompt"""
+    if agent_of(path) == "codex":
+        return bool((codex_index().get(path) or codex_meta(path) or {}).get("machine"))
+    return machine_run(tail(path)["entrypoint"] or "")
 
 
 def newest_here(cwd=None):
@@ -1364,6 +1441,10 @@ def main(argv):
     sub.add_parser("titles").add_argument("session", nargs="?")
     sub.add_parser("statusline")
     sub.add_parser("mcp")
+    sub.add_parser("init").add_argument("--write", action="store_true")
+    p = sub.add_parser("recall")
+    p.add_argument("question", nargs="+")
+    p.add_argument("--days", type=int, default=30)
     p = sub.add_parser("report")
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
@@ -1414,6 +1495,12 @@ def main(argv):
         return 0
     if a.verb == "mcp":
         mcp(sys.stdin, sys.stdout)
+        return 0
+    if a.verb == "init":
+        print(init(os.getcwd(), a.write))
+        return 0
+    if a.verb == "recall":
+        print(recall(os.getcwd(), " ".join(a.question), a.days))
         return 0
     if a.verb == "sessions":
         level = level_in_force()
@@ -1620,20 +1707,102 @@ def statusline(info, now=None):
 
 
 def search_here(cwd, pattern, days=30):
-    """Every session in a folder from the last `days`, newest first, searched; each hit names its session and node"""
-    folder = os.path.join(ROOT, folder_key(os.path.abspath(cwd)))
-    paths = [p for p in sorted(glob.glob(os.path.join(folder, "*.jsonl")), key=os.path.getmtime, reverse=True)
-             if os.path.getsize(p) > 2000 and os.path.getmtime(p) > time.time() - days * 86400][:15]
+    """Every session in a folder from the last `days` (Claude Code's and the Codex CLI's), newest first, searched;
+    each hit names its session and node"""
+    paths = [p for p in here(cwd, AGENTS) if os.path.getmtime(p) > time.time() - days * 86400][:15]
     hits = []
     for path in paths:
-        hits += ["%s %s" % (os.path.basename(path)[:8], h) for h in search(Session(path), pattern, most=20)
+        hits += ["%s %s" % (sid_of(path)[:8], h) for h in search(Session(path), pattern, most=20)
                  if not h.startswith("…")]
     return masked("\n".join(hits[:60]) + ("\n… and %d more" % (len(hits) - 60) if len(hits) > 60 else "")
                   if hits else "nothing matches")
 
 
+AGENTS_LINE = ("When asked about earlier work in this project that you can't see (a decision and its reason, what "
+               "failed and why, a number, a file or a name), call ctxtree's recall tool with the question, or run "
+               "`ctxtree recall \"<the question>\"`, before answering; open a node it names for the exact words.")
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def init(cwd, write=False):
+    """Set ctxtree up for each agent found on this machine, and for the project in `cwd`: what to do, or (with write)
+    what was done. Only Codex's config and the project's AGENTS.md are ever written, and only with write."""
+    server = ["ctxtree", "mcp"] if shutil.which("ctxtree") else ["uvx", "ctxtree", "mcp"] if shutil.which("uvx") \
+        else ["npx", "-y", "ctxtree", "mcp"]
+    out = []
+    if shutil.which("claude") or os.path.isdir(os.path.dirname(ROOT)):
+        out.append("Claude Code: the plugin brings the fold, the fill and the hooks (history put into a message that "
+                   "refers back, and carried over a /clear or a compaction):\n  /plugin install ctxtree --marketplace "
+                   "ctxtree/ctxtree\n  %s fill on" % YOU)
+    codex_home = os.path.dirname(CODEX)
+    if shutil.which("codex") or os.path.isdir(codex_home):
+        config = os.path.join(codex_home, "config.toml")
+        block = '[mcp_servers.ctxtree]\ncommand = "%s"\nargs = %s\n' % (server[0], json.dumps(server[1:]))
+        if "[mcp_servers.ctxtree]" in read_text(config):
+            out.append("Codex: ctxtree's MCP server is in %s already." % short(config))
+        elif write:
+            os.makedirs(codex_home, exist_ok=True)
+            with open(config, "a", encoding="utf-8") as f:
+                f.write(("\n" if read_text(config).strip() else "") + block)
+            out.append("Codex: added ctxtree's MCP server (recall, search, open) to %s." % short(config))
+        else:
+            out.append("Codex: add ctxtree's MCP server (recall, search, open) to %s:\n  %s"
+                       % (short(config), block.strip().replace("\n", "\n  ")))
+    out.append("Any other MCP client (Cursor, Gemini CLI, Claude Desktop...): a stdio server, run as `%s`."
+               % " ".join(server))
+    rules = os.path.join(cwd, "AGENTS.md")
+    if AGENTS_LINE in read_text(rules):
+        out.append("This project's AGENTS.md says when to call recall already.")
+    elif write:
+        with open(rules, "a", encoding="utf-8") as f:
+            f.write(("\n" if read_text(rules).strip() else "") + AGENTS_LINE + "\n")
+        out.append("Added to this project's AGENTS.md, which Codex and others read: when to call recall.")
+    else:
+        out.append("This project's AGENTS.md (Codex and others read it), a line saying when to call recall:\n  "
+                   + AGENTS_LINE)
+    if not write:
+        out.append("`%s init --write` makes the Codex and AGENTS.md changes; nothing else is written." % YOU)
+    return "\n\n".join(out)
+
+
+RECALL_SESSIONS = 30  # a tool call can wait longer than a prompt hook: up to this many sessions, newest first
+
+
+def recall(cwd, question, days=30, now=None):
+    """The history a question points at, from a folder's sessions of every agent in the last `days` (not the ones a
+    program ran): the fill's excerpts, each naming its session and node. For agents with no prompt hook, through
+    the MCP tool or `ctxtree recall`."""
+    now = now or time.time()
+    paths = [p for p in here(cwd, AGENTS) if os.path.getmtime(p) >= now - days * 86400
+             and not run_by_program(p)][:RECALL_SESSIONS]
+    blocks, _ = fill_from(session_nodes(paths), question)
+    if not blocks:
+        return ("Nothing in this folder's sessions from the last %d days matches that well enough (%d searched). The "
+                "search tool takes a word or a regular expression." % (days, len(paths)))
+    codex = sum(agent_of(p) == "codex" for p in paths)
+    return masked("From %d session%s in %s%s, the last %d days, best first. Each excerpt is cut around a match and "
+                  "starts with its session and node: open the node for the exact words before relying on it.\n\n"
+                  % (len(paths), "s"[:len(paths) != 1], short(os.path.abspath(cwd)),
+                     " (%d of them Codex's)" % codex if codex else "", days) + "\n\n".join(blocks))
+
+
 MCP_TOOLS = [
-    {"name": "search", "description": "Search a folder's Claude Code sessions from the last 30 days, word for word, "
+    {"name": "recall", "description": "What earlier work in this project says about a question: the best-matching "
+     "excerpts from the folder's past sessions (Claude Code's and the Codex CLI's, the last 30 days), each starting "
+     "with its session and node. Call it before answering about earlier work you can't see: a decision and its "
+     "reason, what failed and why, a number, a file or a name. Open a node with the open tool for the exact words.",
+     "inputSchema": {"type": "object", "required": ["question"], "properties": {
+         "question": {"type": "string", "description": "the question, in plain words"},
+         "folder": {"type": "string", "description": "the project folder; the server's own folder if left out"}}}},
+    {"name": "search", "description": "Search a folder's sessions (Claude Code's and the Codex CLI's) from the last 30 "
+     "days, word for word, "
      "including turns that were compacted away. Each hit starts with its session's id and node; open a node with the "
      "open tool.", "inputSchema": {"type": "object", "required": ["pattern"], "properties": {
          "pattern": {"type": "string", "description": "a word or regular expression"},
@@ -1661,6 +1830,8 @@ def session_id(value):
 
 
 def mcp_call(name, args):
+    if name == "recall":
+        return recall(args.get("folder") or os.getcwd(), str(args.get("question") or ""))
     if name == "search":
         return search_here(args.get("folder") or os.getcwd(), args["pattern"])
     if name == "open":
@@ -1669,9 +1840,9 @@ def mcp_call(name, args):
             raise ValueError("no node %r: try e1 (an episode), t1 (a turn) or t1.1 (a tool call)" % args["node"])
         return out
     if name == "show":
-        found = [locate(session_id(args["session"]))] if args.get("session") else here(args.get("folder"))
+        found = [locate(session_id(args["session"]))] if args.get("session") else here(args.get("folder"), AGENTS)
         if not found:
-            raise ValueError("no Claude Code sessions for that folder")
+            raise ValueError("no sessions for that folder")
         s = Session(found[0])
         tokens = budget(level_in_force(), s)
         return masked(prime(s, tokens)[0] if args.get("opening") else fold(s, tokens)[0])
@@ -1681,7 +1852,7 @@ def mcp_call(name, args):
 
 
 def mcp(stdin, stdout):
-    """ctxtree as an MCP server on stdio: search, open, show and report. A tool that fails answers with an error; the
+    """ctxtree as an MCP server on stdio: recall, search, open, show and report. A tool that fails answers with an error; the
     server keeps going."""
     for line in stdin:
         try:
@@ -1890,6 +2061,7 @@ def say_report(r):
 # Opus 5.5 alike.
 FILL_CHARS = 6000  # about 1.5k tokens
 FILL_MIN = 0.3     # and the best match must weigh this much: not only common words
+FILL_NODES = 1500  # how much history the weights were set on; in more, a word counts by its share of the nodes
 # It speaks only when a message asks or refers back: on the benchmark's questions it spoke on 40 of 50 and reached the
 # right place on 29 (33 with no gate at all), and on 569 real messages of the owner's it would have spoken on 12% of them
 # (a gate on how rare the words are alone: 20 of 50, and 39% of real messages)
@@ -2002,18 +2174,27 @@ def fill_sources(path, cwd, me, now, earlier=4, days=30):
     # benchmark from 2.5 to 27.5 of 50), then the newest few others
     source = resumed_from(path) if path else None
     source = source if source and os.path.basename(source)[:-len(".jsonl")] != me else None
-    others = ([source] if source else []) + [p for p in here(cwd) if os.path.basename(p)[:-len(".jsonl")] != me and
-                                            p != source and os.path.getmtime(p) >= now - days * 86400
-                                            and not machine_run(tail(p)["entrypoint"] or "")][:earlier]
-    for p in others:
-        sid = os.path.basename(p)[:-len(".jsonl")]
-        nodes += cached_nodes(p, "size:%d" % os.path.getsize(p), lambda p=p, sid=sid: fill_nodes(Session(p).turns, sid[:8] + " "))
+    # this folder's sessions of every agent: a question in Claude Code can be answered from a Codex session's work
+    others = ([source] if source else []) + [p for p in here(cwd, AGENTS) if sid_of(p) != me and p != source and
+                                            os.path.getmtime(p) >= now - days * 86400 and not run_by_program(p)][:earlier]
+    nodes += session_nodes(others)
     if source:
         where.append("the session this one was picked up from (%s)" % os.path.basename(source)[:8])
     if len(others) > bool(source):
         n = len(others) - bool(source)
-        where.append("%d %searlier session%s in this folder" % (n, "other " if source else "", "" if n == 1 else "s"))
+        codex = sum(agent_of(p) == "codex" for p in others[bool(source):])
+        where.append("%d %searlier session%s in this folder%s" % (n, "other " if source else "", "" if n == 1 else "s",
+                                                                 " (%d of them Codex's)" % codex if codex else ""))
     return nodes, where
+
+
+def session_nodes(paths):
+    """Every turn and tool call of these sessions, each labelled with its session's id, kept between calls"""
+    nodes = []
+    for p in paths:
+        sid = sid_of(p)
+        nodes += cached_nodes(p, "size:%d" % os.path.getsize(p), lambda p=p, sid=sid: fill_nodes(Session(p).turns, sid[:8] + " "))
+    return nodes
 
 
 def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
@@ -2023,7 +2204,10 @@ def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
         return [], 0
     low = [x.lower() for _, x in nodes]
     df = {t: sum(1 for x in low if t.lower() in x) for t in terms}
-    weight = {t: 1.0 / (1 + df[t]) ** 0.5 for t in terms if df[t]}
+    # a word in 375 of 14,000 nodes is as telling as one in 40 of 1,500: without this, every word of a big history
+    # weighs too little and the fill went quiet there (or ranked by the commonest words)
+    scale = FILL_NODES / max(len(nodes), FILL_NODES)
+    weight = {t: 1.0 / (1 + df[t] * scale) ** 0.5 for t in terms if df[t]}
     scored = []
     for (node, x), lx in zip(nodes, low):
         hit = [t for t in weight if t.lower() in lx]

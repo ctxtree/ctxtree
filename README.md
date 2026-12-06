@@ -79,6 +79,22 @@ your rules, what's open), what the old one stands on (your latest words, Claude'
 commands still running, pins, files edited) and its newest stretches of work, and the whole folded view a read away.
 Nothing is lost: every turn of the old one still opens word for word.
 
+## Other agents
+
+ctxtree reads Codex CLI sessions too, and a folder's history includes both: a question in one agent can be answered
+from the other's work. An agent with no prompt hook (Codex, Cursor, Gemini CLI) reaches the history through
+`recall`, as an MCP tool or a command:
+
+```
+ctxtree init               # what to set up for each agent here; --write makes the Codex and AGENTS.md changes
+ctxtree recall "why did we drop the retry queue?"
+```
+
+`ctxtree init --write` adds ctxtree's MCP server to Codex's config and one line to the project's AGENTS.md saying
+when to call `recall`. That line is what makes it work. In a test on 50 questions after a compaction, agents with
+the line called `recall` on 47 and answered 27 right, as well as with the fill put into the prompt (28). Without the
+line, they called it on 31 and answered 20.
+
 To gather what's lying around in this project and clear it in one pass:
 
 ```
@@ -103,7 +119,7 @@ ctxtree standing             # what a compaction leaves in view: your latest wor
 ctxtree status --json        # warm or cooled, and what each way back costs, read fast from the end of each log
 ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds
 ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices
-ctxtree mcp                  # search, open, show and report as an MCP server, for any MCP client
+ctxtree mcp                  # recall, search, open, show and report as an MCP server, for any MCP client
 ctxtree titles               # name each stretch of work in a few words (opt-in: asks Claude Haiku, see below)
 ```
 

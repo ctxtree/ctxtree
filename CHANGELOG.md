@@ -3,6 +3,27 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **Codex CLI sessions, beside Claude Code's.** A folder's history now includes the Codex sessions that ran in it:
+  `search --here`, the fill and the MCP server search both. A question in Claude Code can be answered from a Codex
+  session's work. Runs a program started (`codex exec`, like `claude -p`) are found but never used as history. Each
+  Codex log's first line is read once and kept. The card, `resume`, `report` and the sweep still keep to Claude
+  Code's sessions.
+- **`recall`, the fill as a tool:** `ctxtree recall "<question>"` and the MCP server's `recall` give the excerpts a
+  question points at, from up to 30 of the folder's sessions in the last 30 days, each naming its session and node.
+  It's for agents with no prompt hook (Codex, Cursor, Gemini CLI). Measured on 50 questions after a compaction: with
+  one line in the project's AGENTS.md saying when to call it, an agent called it on 47 and answered 27 right, as
+  well as the fill put into the prompt (28). Without the line, it called it on 31 and answered 20.
+- **`ctxtree init`:** sets ctxtree up for each agent it finds. That's the plugin for Claude Code, the MCP server for
+  Codex (`~/.codex/config.toml`) and any other MCP client, and that line for the project's AGENTS.md. It prints what
+  to do; `--write` makes the Codex and AGENTS.md changes, once each.
+- **The fill weighs a word by its share of a big history.** Past 1,500 turns and tool calls, a word counts by how
+  much of the history holds it. Before, every word of a big history weighed too little, and the fill went quiet:
+  `recall` found nothing across 14,000 nodes. Smaller histories are weighed exactly as before. On the 50 questions:
+  26.5 right against 24.5, with the same one wrong answer. The gain was on the biggest history, and the change is
+  within the test's noise.
+
 ## 0.2.10 (2026-12-05)
 
 - **`ctxtree fold`, and `/ctxtree:fold`:** fold a session before you clear it, so the fresh session after `/clear`
