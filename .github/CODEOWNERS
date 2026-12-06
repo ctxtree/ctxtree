@@ -1,0 +1,5 @@
+# The merge gate (2026-12-06): a pull request that touches one of these waits for the owner's review; any other
+# merges itself once CI passes (GitHub's auto-merge, with main requiring CI and code owners' reviews).
+/.github/ @mowens3
+/release.json @mowens3
+/release.sh @mowens3
