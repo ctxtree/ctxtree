@@ -18,6 +18,7 @@ For Claude and other tools:
   ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
   ctxtree recall QUESTION       what this folder's sessions (Claude Code's and Codex's) say about a question
   ctxtree init [--write]        set ctxtree up for each agent here (Claude Code, Codex, any MCP client)
+  ctxtree bench [--reach]       how much the fill helps on your own sessions, graded blind (--reach: free)
   ctxtree standing              what is put back after a compaction: your latest words, the pins, the files edited
   ctxtree pin NODE              keep a node in that block and in every opening (unpin NODE takes it out)
   ctxtree status [--json]       warm or cooled, and what each way back costs, read fast
@@ -1442,6 +1443,11 @@ def main(argv):
     sub.add_parser("statusline")
     sub.add_parser("mcp")
     sub.add_parser("init").add_argument("--write", action="store_true")
+    p = sub.add_parser("bench")
+    p.add_argument("--sessions", type=int, default=3)
+    p.add_argument("--reach", action="store_true", help="only whether the fill reaches each question's stretch: free")
+    p.add_argument("--new", action="store_true", help="write the questions afresh")
+    p.add_argument("--yes", action="store_true", help="go ahead without asking")
     p = sub.add_parser("recall")
     p.add_argument("question", nargs="+")
     p.add_argument("--days", type=int, default=30)
@@ -1495,6 +1501,9 @@ def main(argv):
         return 0
     if a.verb == "mcp":
         mcp(sys.stdin, sys.stdout)
+        return 0
+    if a.verb == "bench":
+        print(bench(os.getcwd(), a.sessions, a.yes, a.reach, a.new))
         return 0
     if a.verb == "init":
         print(init(os.getcwd(), a.write))
@@ -1716,6 +1725,192 @@ def search_here(cwd, pattern, days=30):
                  if not h.startswith("…")]
     return masked("\n".join(hits[:60]) + ("\n… and %d more" % (len(hits) - 60) if len(hits) > 60 else "")
                   if hits else "nothing matches")
+
+
+BENCH_QUESTIONS = 10   # a session's questions, one from each of ten stretches of its earlier history
+BENCH_RECENT = 8000    # characters of recent turns: about where a compaction leaves the agent
+BENCH_MODEL = "claude-haiku-5-5"
+BENCH_ASK = ("\n\nAnswer in one or two sentences from what you can see. If what you can see does not say, answer "
+             "exactly: don't know.")
+
+
+def claude_run(text, model=BENCH_MODEL):
+    """One prompt to Claude through your own claude command, with no tools, MCP servers or settings: (reply, cost)"""
+    out = subprocess.run(["claude", "-p", "--model", model, "--no-session-persistence", "--tools", "", "--strict-mcp-config",
+                          "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--system-prompt",
+                          "You answer from what you are shown, briefly.", "--output-format", "json"],
+                         input=text, capture_output=True, text=True, timeout=600, cwd=os.path.expanduser("~")).stdout
+    d = json.loads(out)
+    return d.get("result") or "", float(d.get("total_cost_usd") or 0)
+
+
+def bench_view(s):
+    """Where a compaction leaves the agent: its recent turns (up to BENCH_RECENT characters), and how many turns came
+    before them (the history only the fill can reach)"""
+    parts, size, cut = [], 0, len(s.turns)
+    for t in reversed(s.turns):
+        x = masked(render_turn(t))[:3000]
+        if parts and size + len(x) > BENCH_RECENT:
+            break
+        parts.append(x)
+        size += len(x)
+        cut = t.n - 1
+    return "\n\n".join(reversed(parts)), cut
+
+
+def bench_file(s):
+    return os.path.join(state_dir(), "bench", "%s.json" % s.id[:8])
+
+
+def bench_questions_prompt(s, cut):
+    """The prompt that has Claude write a session's questions, and the turns each excerpt covers"""
+    ex = []
+    for k in range(BENCH_QUESTIONS):
+        a = int(cut * 0.95 * (k + 0.1) / BENCH_QUESTIONS)
+        text, b = "", a
+        while b < cut and len(text) < 4000:
+            text += masked(render_turn(s.turns[b]))[:2000] + "\n\n"
+            b += 1
+        ex.append(((a + 1, b), text))
+    body = "\n\n".join("## Excerpt %d\n\n%s" % (k, text) for k, (_, text) in enumerate(ex, 1))
+    return ("Below are %d excerpts from a long coding session between a person and an AI agent. Write %d questions a "
+            "person might later ask about this earlier work, one from each excerpt, each answerable from its excerpt "
+            "alone: a decision and its reason, a number from a command's output, a file or name, what failed and why. "
+            "Write each question in your own words: do not copy distinctive phrases from the excerpt, so that it cannot "
+            "be found by searching for its own wording. Give each its short answer, as the excerpt states it.\n\nReply "
+            "with JSON only: [{\"k\": <excerpt number>, \"q\": \"...\", \"a\": \"...\"}, ...]\n\n%s"
+            % (BENCH_QUESTIONS, BENCH_QUESTIONS, body)), [span_ for span_, _ in ex]
+
+
+def bench_reach(s, cut, questions):
+    """For each question, whether the fill reaches the stretch it was written from (no model needed)"""
+    nodes = fill_nodes(s.turns[:cut])
+    out = []
+    for q in questions:
+        blocks, _ = fill_from(nodes, q["q"])
+        turns = [int(m.group(1)) for m in (re.match(r"\[t(\d+)", b) for b in blocks) if m]
+        a, b = q["turns"]
+        out.append(any(a - 1 <= n <= b + 1 for n in turns))
+    return out
+
+
+def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask=None, workers=4):
+    """How much the fill helps on your own sessions: questions about their earlier work, asked where a compaction
+    would leave Claude, answered from the recent turns alone and with the fill, graded blind. Through your own claude
+    command (Claude Haiku); the questions are kept, so a later run (or `--reach`, free) compares like with like.
+    Returns what to print."""
+    run = run or claude_run
+    found = []
+    for p in here(cwd, AGENTS):
+        if len(found) >= sessions:
+            break
+        if run_by_program(p):
+            continue
+        s = Session(p)
+        recent, cut = bench_view(s)
+        if cut >= 3 * BENCH_QUESTIONS:  # enough history before the recent turns to ask about
+            found.append((s, recent, cut))
+    if not found:
+        return "No session here has enough history to ask about (%d turns before its recent ones)." % (3 * BENCH_QUESTIONS)
+    kept = {}
+    for s, _, _ in found:
+        try:
+            with open(bench_file(s), encoding="utf-8") as f:
+                kept[s.id] = None if new else json.load(f)["questions"]
+        except (OSError, ValueError, KeyError):
+            kept[s.id] = None
+    if reach_only:
+        lines, hit, n = [], 0, 0
+        for s, _, cut in found:
+            if not kept[s.id]:
+                lines.append("  %s: no questions yet (`%s bench` writes them)" % (s.id[:8], YOU))
+                continue
+            got = bench_reach(s, cut, kept[s.id])
+            hit, n = hit + sum(got), n + len(got)
+            lines.append("  %s: %d of %d" % (s.id[:8], sum(got), len(got)))
+        return "The fill reached the stretch a question came from for %d of %d questions (no model used):\n%s" % (
+            hit, n, "\n".join(lines))
+    to_write = [s for s, _, _ in found if not kept[s.id]]
+    n_q = sum(len(kept[s.id]) if kept[s.id] else BENCH_QUESTIONS for s, _, _ in found)
+    # what each call cost on Claude Haiku 5.5, measured (Dec 2026): an answer, a grading, a session's questions written
+    usd_ = (n_q * 2 * 0.0010 + n_q * 0.0004 + len(to_write) * 0.008) * (prices(BENCH_MODEL) or (0.10,))[0] / 0.10
+    plan = ("ctxtree bench: %d session%s here, %d questions about their earlier work (%d sessions' questions to write "
+            "first). About %d calls to %s through your own claude command, about $%.2f at list price. It sends excerpts "
+            "of these sessions, masked, as your sessions do; nothing goes anywhere else."
+            % (len(found), "s"[:len(found) != 1], n_q, len(to_write), len(to_write) + n_q * 3, BENCH_MODEL, usd_))
+    if not shutil.which("claude") and run is claude_run:
+        return plan + "\n\nIt needs Claude Code's claude command on your PATH."
+    if not yes:
+        if ask is None:
+            if not sys.stdin.isatty():
+                return plan + "\n\nRun `%s bench --yes` to go ahead." % YOU
+            ask = lambda: input(plan + "\n\nRun it? [y/N] ").strip().lower() in ("y", "yes")
+        if not ask():
+            return "Nothing was sent."
+    cost = 0.0
+    for s, _, cut in found:
+        if kept[s.id]:
+            continue
+        prompt, spans = bench_questions_prompt(s, cut)
+        text, c = run(prompt)
+        cost += c
+        try:
+            qs = json.loads(text[text.index("["):text.rindex("]") + 1])
+        except ValueError:
+            qs = []
+        kept[s.id] = [{"q": str(q["q"]), "a": str(q["a"]), "turns": list(spans[int(q["k"]) - 1])} for q in qs
+                      if isinstance(q, dict) and q.get("q") and q.get("a") and 1 <= int(q.get("k") or 0) <= len(spans)]
+        os.makedirs(os.path.dirname(bench_file(s)), mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(bench_file(s), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump({"session": s.id, "questions": kept[s.id]}, f)  # written from your sessions: for you only
+    jobs = []
+    for s, recent, cut in found:
+        nodes = fill_nodes(s.turns[:cut])
+        for q in kept[s.id]:
+            filled = "\n\n".join(fill_from(nodes, q["q"])[0])
+            head = "You are an AI agent continuing a long coding session. This is all you can see of it:\n\n" + recent
+            for v, seen in (("recent", head), ("fill", head + ("\n\n---\n\n" + filled if filled else ""))):
+                jobs.append((s, q, v, seen + "\n\n---\n\nThe person now asks: " + q["q"] + BENCH_ASK))
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(workers) as pool:
+        answers = list(pool.map(lambda j: run(j[3]), jobs))
+    cost += sum(c for _, c in answers)
+    by = {}
+    for (s, q, v, _), (text, _) in zip(jobs, answers):
+        by.setdefault((s.id, q["q"]), {"q": q, "s": s})[v] = text.strip() or "don't know"
+    grades = []
+    for d in by.values():
+        flip = int(hashlib.sha256(d["q"]["q"].encode()).hexdigest(), 16) % 2  # which answer is X: fixed, and blind
+        order = ("fill", "recent") if flip else ("recent", "fill")
+        grades.append((d, order, "Grade each answer against the known answer: 1 if it is right, 0.5 if it is partly "
+                       "right, 0 if it is wrong or says it doesn't know.\n\nQuestion: %s\nKnown answer: %s\n\nX: %s\nY: %s"
+                       "\n\nReply with JSON only, like {\"X\": 1, \"Y\": 0.5}." % (d["q"]["q"], d["q"]["a"], d[order[0]],
+                                                                                    d[order[1]])))
+    with ThreadPoolExecutor(workers) as pool:
+        graded = list(pool.map(lambda g: run(g[2]), grades))
+    cost += sum(c for _, c in graded)
+    table = {v: [0, 0, 0, 0] for v in ("recent", "fill")}  # right, partly, don't know, wrong
+    for (d, order, _), (text, _) in zip(grades, graded):
+        try:
+            g = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        except ValueError:
+            continue
+        for label, v in zip("XY", order):
+            score = float(g.get(label, 0) or 0)
+            dunno = bool(re.search(r"don.?t know", d[v], re.I))
+            table[v][0 if score >= 1 else 1 if score > 0 else 2 if dunno else 3] += 1
+    reach = sum(sum(bench_reach(s, cut, kept[s.id])) for s, _, cut in found)
+    rows = ["%-24s %5s %7s %11s %6s" % ("", "right", "partly", "don't know", "wrong")]
+    for v, name in (("recent", "recent turns only"), ("fill", "+ ctxtree's fill")):
+        rows.append("  %-22s %5d %7d %11d %6d" % (name, *table[v]))
+    result = ("%d session%s here, %d questions about their earlier work, asked where a compaction would leave Claude "
+              "(%s answered and graded, blind):\n\n%s\n\nThe fill reached the stretch a question came from for %d of "
+              "%d (`%s bench --reach` checks that again, free). Cost: $%.2f at list price."
+              % (len(found), "s"[:len(found) != 1], len(by), BENCH_MODEL, "\n".join(rows), reach, len(by), YOU, cost))
+    with os.fdopen(os.open(os.path.join(state_dir(), "bench", "results-%s.txt" % time.strftime("%Y%m%d-%H%M%S")),
+                           os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(result + "\n")
+    return result
 
 
 AGENTS_LINE = ("When asked about earlier work in this project that you can't see (a decision and its reason, what "
