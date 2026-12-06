@@ -1504,6 +1504,61 @@ class Bench(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+class Sources(unittest.TestCase):
+    """Another agent is one Source, listed in SOURCES, as CONTRIBUTING.md says: a toy agent with a log format of its
+    own is read, found by folder, labelled and told apart from a program's run"""
+
+    def test_a_new_agent_plugs_in_as_one_source(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            logs = os.path.join(d, "toy-logs")
+
+            class Toy(ctxtree.Source):
+                name = "toy"
+
+                def starts(self, first):
+                    return first.get("toy") == "start"
+
+                def translate(self, e, state):
+                    if e.get("toy") == "start":
+                        state["id"] = e["id"]
+                        return None
+                    if e.get("who") == "me":
+                        return {"type": "user", "timestamp": e["at"], "origin": {"kind": "human"},
+                                "promptSource": "typed", "message": {"role": "user", "content": e["text"]}}
+                    return {"type": "assistant", "timestamp": e["at"],
+                            "message": {"id": e["at"], "role": "assistant", "content": [{"type": "text", "text": e["text"]}]}}
+
+                def owns(self, path):
+                    return ctxtree.inside(path, logs)
+
+                def in_folder(self, folder):
+                    return [p for p in glob.glob(os.path.join(logs, "*.jsonl"))
+                            if ctxtree.same_folder(json.loads(open(p).readline()).get("cwd"), folder)]
+
+                def session_id(self, path):  # the same id the log gives itself, as Session reads it
+                    return json.loads(open(path).readline())["id"]
+
+                def by_program(self, path):
+                    return "batch" in path
+
+            import glob
+            os.makedirs(logs)
+            path = os.path.join(logs, "toy-1.jsonl")
+            with open(path, "w") as f:
+                for e in [{"toy": "start", "id": "toy12345-aaaa", "cwd": APP},
+                          {"who": "me", "at": "2026-12-06T10:00:00Z", "text": "why is the cache cold every morning?"},
+                          {"who": "bot", "at": "2026-12-06T10:00:05Z", "text": "The nightly job flushes it at 04:00. " + BIG[:3000]}]:
+                    f.write(json.dumps(e) + "\n")
+            with mock.patch.object(ctxtree, "SOURCES", ctxtree.SOURCES + [Toy()]):
+                s = ctxtree.Session(path)
+                self.assertEqual((s.id, s.turns[0].who, len(s.turns)), ("toy12345-aaaa", "you", 1))
+                self.assertIn("flushes it at 04:00", ctxtree.open_node(s, "t1"))
+                self.assertEqual(ctxtree.here(APP, ("toy",)), [path])
+                self.assertEqual((ctxtree.agent_of(path), ctxtree.sid_of(path)), ("toy", s.id))
+                self.assertFalse(ctxtree.run_by_program(path))
+
+
 class Init(unittest.TestCase):
     """ctxtree init: what to set up for each agent; with --write, Codex's MCP config and the project's AGENTS.md, once"""
 

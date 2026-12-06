@@ -179,11 +179,13 @@ class Turn:
 CODEX = os.path.expanduser("~/.codex/sessions")
 
 
-def entries(path, codex=None):
-    """A session log's entries with their line numbers. A Codex CLI log is translated as it's read, one entry for each of
-    its lines, into the shape Claude Code writes, so everything else reads both; `codex` collects its id, model and
+def entries(path, state=None):
+    """A session log's entries with their line numbers. Another agent's log (Codex CLI's) is translated as it's read,
+    one entry for each of its lines, into the shape Claude Code writes, so everything else reads them all; its source
+    is told by its first line (Source.starts), and `state` collects what the log says of itself: its id, model and
     window."""
-    state = codex if codex is not None else {}
+    state = state if state is not None else {}
+    source = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line_no, line in enumerate(f, 1):
             try:
@@ -192,10 +194,10 @@ def entries(path, codex=None):
                 continue
             if not isinstance(e, dict):
                 continue
-            if line_no == 1 and isinstance(e.get("payload"), dict) and e.get("type") in ("session_meta", "turn_context"):
-                state["codex"] = True
-            if state.get("codex"):
-                e = from_codex(e, state)
+            if line_no == 1:
+                source = next((x for x in SOURCES if x.starts(e)), None)
+            if source is not None:
+                e = source.translate(e, state)
                 if e is None:
                     continue
             yield line_no, e
@@ -252,8 +254,8 @@ class Session:
         self.turns, self.orphans, self.cwd, self.chars, self.window, self.model = [], 0, None, 0, 0, None
         self.notices = {}  # a background command's notice that it ended: its call's id, or task:<its id> -> when
         calls, seen, compacted, cur = {}, set(), False, None
-        codex = {}
-        for line_no, e in entries(path, codex):
+        own = {}  # what another agent's log says of itself
+        for line_no, e in entries(path, own):
             if e.get("isSidechain"):
                 continue
             self.cwd = self.cwd or e.get("cwd")
@@ -325,9 +327,9 @@ class Session:
                 elif x.get("type") == "thinking":
                     self.chars += len(x.get("thinking") or "")
 
-        if codex.get("id"):  # a Codex CLI log: its id, window and model come from its own fields
-            self.id, self.window = codex["id"], codex.get("window") or self.window
-            self.model = codex.get("model") or self.model
+        if own.get("id"):  # another agent's log (Codex CLI's): its id, window and model come from its own fields
+            self.id, self.window = own["id"], own.get("window") or self.window
+            self.model = own.get("model") or self.model
     def episodes(self):
         """Turns split into stretches of work: a new one after a pause, a compaction or a commit"""
         eps, prev = [], None
@@ -1262,8 +1264,7 @@ def resume(s, tokens, dry=False, upto=None, level=None):
 def check(s):
     """Every tool call and every tool result in the file opens, and opens to exactly the text the file holds"""
     uses, results = set(), {}
-    codex = {}
-    for line_no, e in entries(s.path, codex):
+    for line_no, e in entries(s.path):
         if e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
             continue
         content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
@@ -1286,7 +1287,106 @@ def folder_key(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-AGENTS = ("claude", "codex")  # whose sessions ctxtree reads: Claude Code's, and the Codex CLI's
+class Source:
+    """One agent's sessions, for ctxtree to read: where its logs are, which of them ran in a folder, and how a line of
+    its log reads in the shape Claude Code writes. To add an agent, write one and list it in SOURCES; CONTRIBUTING.md
+    walks through it, with Codex as the example."""
+    name = ""  # a short name: what `agents` and the labels call it
+
+    def starts(self, first):
+        """Whether a log whose first line is `first` (parsed) is this agent's, to be translated as it's read"""
+        return False
+
+    def translate(self, e, state):
+        """One line of its log as Claude Code writes it (a dict), or None to skip it. `state` lasts across a log's
+        lines: set state["id"], state["model"] and state["window"] where the log says them."""
+        return e
+
+    def owns(self, path):
+        """Whether a log is this agent's, by where it is"""
+        return False
+
+    def in_folder(self, folder):
+        """Its sessions' logs that ran in `folder`"""
+        return []
+
+    def find(self, prefix):
+        """Its logs whose session id starts with `prefix` (6 or more characters)"""
+        return []
+
+    def session_id(self, path):
+        return os.path.basename(path)[:-len(".jsonl")]
+
+    def by_program(self, path):
+        """Whether a program started the session (`claude -p`, `codex exec`), not a person at a prompt"""
+        return False
+
+
+def inside(path, top):
+    """Whether a path is under a folder, by the platform's own paths (another drive on Windows is not)"""
+    try:
+        top = os.path.normcase(os.path.abspath(top))
+        return os.path.normcase(os.path.commonpath([os.path.abspath(path), top])) == top
+    except ValueError:
+        return False
+
+
+class ClaudeCode(Source):
+    """Claude Code's sessions: ~/.claude/projects/<the folder, every character but letters and digits a ->/<id>.jsonl"""
+    name = "claude"
+
+    def owns(self, path):
+        return inside(path, ROOT)
+
+    def in_folder(self, folder):
+        me = os.environ.get("CLAUDE_CODE_SESSION_ID")  # the session this runs inside: what it sees already
+        return [p for p in glob.glob(os.path.join(ROOT, folder_key(folder), "*.jsonl"))
+                if os.path.basename(p)[:-len(".jsonl")] != me]
+
+    def find(self, prefix):
+        return glob.glob(os.path.join(ROOT, "*", glob.escape(prefix) + "*.jsonl"))
+
+    def by_program(self, path):
+        return machine_run(tail(path)["entrypoint"] or "")
+
+
+class Codex(Source):
+    """The Codex CLI's sessions: ~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl, filed by date. The
+    folder each ran in is on its first line (session_meta), read once and kept (codex_index)."""
+    name = "codex"
+
+    def starts(self, first):
+        return isinstance(first.get("payload"), dict) and first.get("type") in ("session_meta", "turn_context")
+
+    def translate(self, e, state):
+        return from_codex(e, state)
+
+    def owns(self, path):
+        return inside(path, CODEX)
+
+    def in_folder(self, folder):
+        return [p for p, m in codex_index().items() if same_folder(m.get("cwd"), folder)]
+
+    def find(self, prefix):  # by the id at the end of its file's name
+        return glob.glob(os.path.join(CODEX, "**", "*" + glob.escape(prefix) + "*.jsonl"), recursive=True)
+
+    def meta(self, path):
+        return codex_index().get(path) or codex_meta(path) or {}
+
+    def session_id(self, path):
+        return self.meta(path).get("id") or Source.session_id(self, path)
+
+    def by_program(self, path):
+        return bool(self.meta(path).get("machine"))
+
+
+SOURCES = [ClaudeCode(), Codex()]  # Claude Code's first: a log no other source starts is read as Claude Code's
+AGENTS = tuple(x.name for x in SOURCES)
+
+
+def source_of(path):
+    """The agent whose log this is, by where it is: Claude Code's unless another source's folder holds it"""
+    return next((x for x in SOURCES[1:] if x.owns(path)), SOURCES[0])
 
 
 def codex_meta(path):
@@ -1330,43 +1430,26 @@ def same_folder(a, b):
 
 def here(cwd=None, agents=("claude",)):
     """This folder's sessions, newest first, leaving out empty ones and the Claude Code session this runs inside.
-    Claude Code's alone by default; with agents=AGENTS, the Codex CLI's that ran in the same folder too."""
+    Claude Code's alone by default; with agents=AGENTS, every source's that ran in the same folder."""
     folder = os.path.abspath(cwd or os.getcwd())
-    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    found = []
-    if "claude" in agents:
-        found += [p for p in glob.glob(os.path.join(ROOT, folder_key(folder), "*.jsonl"))
-                  if os.path.basename(p)[:-len(".jsonl")] != me]
-    if "codex" in agents:
-        found += [p for p, m in codex_index().items() if same_folder(m.get("cwd"), folder)]
+    found = [p for x in SOURCES if x.name in agents for p in x.in_folder(folder)]
     return sorted((p for p in found if os.path.exists(p) and os.path.getsize(p) > 2000), key=os.path.getmtime,
                   reverse=True)
 
 
 def agent_of(path):
-    """Which agent wrote a session's log: "codex" for one under the Codex CLI's folder, else "claude" """
-    top = os.path.normcase(os.path.abspath(CODEX))
-    try:
-        inside = os.path.normcase(os.path.commonpath([os.path.abspath(path), os.path.abspath(CODEX)])) == top
-    except ValueError:  # on another drive (Windows)
-        inside = False
-    return "codex" if inside else "claude"
+    """Which agent wrote a session's log: its source's name ("claude", "codex")"""
+    return source_of(path).name
 
 
 def sid_of(path):
-    """A session's id from its log's path, without reading it whole: a Codex log's from its first line"""
-    if agent_of(path) == "codex":
-        m = codex_index().get(path) or codex_meta(path) or {}
-        if m.get("id"):
-            return m["id"]
-    return os.path.basename(path)[:-len(".jsonl")]
+    """A session's id from its log's path, without reading it whole"""
+    return source_of(path).session_id(path)
 
 
 def run_by_program(path):
     """A session a program started (`claude -p`, the SDK, `codex exec`), not a person at a prompt"""
-    if agent_of(path) == "codex":
-        return bool((codex_index().get(path) or codex_meta(path) or {}).get("machine"))
-    return machine_run(tail(path)["entrypoint"] or "")
+    return source_of(path).by_program(path)
 
 
 def newest_here(cwd=None):
@@ -1380,9 +1463,11 @@ def find_session(arg):
     """A session's log by id, id prefix (6 or more characters) or path; None when not exactly one matches"""
     if arg.endswith(".jsonl") and os.path.exists(arg):
         return arg
-    found = glob.glob(os.path.join(ROOT, "*", glob.escape(arg) + "*.jsonl")) if len(arg) >= 6 else []
-    if not found and len(arg) >= 6:  # a Codex CLI session, by the id at the end of its file's name
-        found = glob.glob(os.path.join(CODEX, "**", "*" + glob.escape(arg) + "*.jsonl"), recursive=True)
+    found = []
+    for x in SOURCES if len(arg) >= 6 else []:  # Claude Code's first, then each other agent's
+        found = x.find(arg)
+        if found:
+            break
     return found[0] if len(found) == 1 else None
 
 
