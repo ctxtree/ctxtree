@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ctxtree"
-version = "0.2.9"
+version = "0.2.10"
 description = "Pick up a Claude Code session from a folded, lossless view of its history, instead of re-caching its whole window"
 readme = "README.md"
 license = "Apache-2.0"

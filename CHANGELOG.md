@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.10 (2026-12-05)
 
 - **`ctxtree fold`, and `/ctxtree:fold`:** fold a session before you clear it, so the fresh session after `/clear`
   starts from it with nothing lost. Claude Code can't shrink a running window, so `/clear` is the only fresh start; a
