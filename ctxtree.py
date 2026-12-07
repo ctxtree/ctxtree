@@ -1955,8 +1955,9 @@ def bench_check(checks, path, stamp, k=20):
     """Some of a run's grades, picked at random, written out to be checked by hand: (how many, where), or None"""
     if not checks:
         return None
-    import random
-    picked = random.Random(stamp).sample(checks, min(k, len(checks)))
+    # a spread of them that doesn't lean on the order they were graded in: by a hash of the run and the question
+    picked = sorted(checks, key=lambda c: hashlib.sha256((stamp + "|" + c[0]["q"]["q"] + "|%d" % c[0]["r"]).encode())
+                    .hexdigest())[:k]
     names = {"recent": "recent turns only", "fill": "recent turns + the fill", "fold": "the fold only",
              "fold+fill": "the fold + the fill"}
     out = ["# ctxtree bench: %d grades to check by hand (%s)" % (len(picked), stamp), "",
