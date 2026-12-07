@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.13 (2026-12-07)
 
 - **A word when a session is worth folding.** Once a session's window passes 700k tokens, the plugin's prompt hook
   says so once, to you and not to Claude. It gives what each message costs now, since every one re-reads the whole
