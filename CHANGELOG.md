@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.12 (2026-12-06)
 
 - **The fill shows the right excerpt first more often.** It now orders what it found by BM25: a word the message
   names counts more where it appears often, up to a point, and a long tool output that mentions it once in passing
