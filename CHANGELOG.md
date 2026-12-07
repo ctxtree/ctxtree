@@ -5,6 +5,13 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **The fill shows the right excerpt first more often.** It now orders what it found by BM25: a word the message
+  names counts more where it appears often, up to a point, and a long tool output that mentions it once in passing
+  counts less than the short reply that answered with it. When the fill speaks is unchanged. With the same
+  questions and the same gate, the excerpt that holds the answer was among those shown for 27 of 30 questions on
+  `ctxtree bench` (22 before) and 42 of the 50 private questions (31). In answers graded blind, it came out ahead by
+  9 of 240 over three rounds, about two standard errors (one round of 80 alone varies by about 7), with as few wrong
+  answers. Stemming and phrase matches were tried too and reached no more on real sessions.
 - **For contributors, adding an agent:** each agent ctxtree reads is now a `Source` in `ctxtree.py`. It says where
   the agent's logs are, which of them ran in a folder, and how a line of its log reads in Claude Code's shape.
   Claude Code and Codex are the two today. `CONTRIBUTING.md` walks through adding another, along with the tests,
@@ -12,8 +19,8 @@ heading, and posts that section as the GitHub release.
 - **For contributors, a public test of what the fill reaches:** `tests/project_fixture.py` builds a made-up
   project's long session. It holds 20 facts people ask about later, each beside a look-alike decoy, in about 5,800
   turns and tool calls of routine work that use the same names. `python3 tests/project_fixture.py` shows which of
-  its 20 questions the fill reaches. The suite holds the fill to today's 11 (the weights before 0.2.11 reached 8), so
-  a change to the ranking that reaches fewer fails CI, and one that reaches more raises the bar.
+  its 20 questions the fill reaches. The suite holds the fill to today's 19 (11 before the BM25 order, 8 before
+  0.2.11), so a change to the ranking that reaches fewer fails CI, and one that reaches more raises the bar.
 
 ## 0.2.11 (2026-12-06)
 

@@ -37,7 +37,7 @@ The level works like effort. auto, the default, holds the current task word for 
 8k and 24k tokens. Or pick low, medium, high, xhigh or max (about 2k, 8k, 24k, 64k tokens, or every turn), or a size
 such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
 """
-import argparse, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
+import argparse, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
 
 __version__ = "0.2.11"
 from datetime import datetime
@@ -2342,6 +2342,7 @@ def say_report(r):
 FILL_CHARS = 6000  # about 1.5k tokens
 FILL_MIN = 0.3     # and the best match must weigh this much: not only common words
 FILL_NODES = 1500  # how much history the weights were set on; in more, a word counts by its share of the nodes
+FILL_K1, FILL_B = 1.2, 0.75  # BM25's, for the order: how fast a word's count saturates, how much length counts
 # It speaks only when a message asks or refers back: on the benchmark's questions it spoke on 40 of 50 and reached the
 # right place on 29 (33 with no gate at all), and on 569 real messages of the owner's it would have spoken on 12% of them
 # (a gate on how rare the words are alone: 20 of 50, and 39% of real messages)
@@ -2478,33 +2479,46 @@ def session_nodes(paths):
 
 
 def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
-    """The excerpts a message points at, best first, each around its first match: (the blocks, the best score)"""
+    """The excerpts a message points at, best first, each around its first match: (the blocks, the best score).
+    Whether it speaks: the best node's words, each weighed by how rare it is, against `least` (set on real messages).
+    What it shows first: BM25, where a word found often counts more, up to a point, and a long node counts less."""
     terms = fill_terms(text)
     if not terms or not nodes:
         return [], 0
     low = [x.lower() for _, x in nodes]
-    df = {t: sum(1 for x in low if t.lower() in x) for t in terms}
+    keys = [t.lower() for t in terms]
+    df = {k: sum(1 for x in low if k in x) for k in keys}
     # a word in 375 of 14,000 nodes is as telling as one in 40 of 1,500: without this, every word of a big history
     # weighs too little and the fill went quiet there (or ranked by the commonest words)
     scale = FILL_NODES / max(len(nodes), FILL_NODES)
-    weight = {t: 1.0 / (1 + df[t] * scale) ** 0.5 for t in terms if df[t]}
-    scored = []
+    weight = {k: 1.0 / (1 + df[k] * scale) ** 0.5 for k in keys if df[k]}
+    # the order (Dec 2026): today's weights summed showed a long tool output that held a rare word once above the short
+    # reply that answered with it. BM25 (k1 1.2, b 0.75, as published) reached 19 of the public fixture's 20 questions
+    # (against 11), 27 of 30 on ctxtree bench (22) and 42 of the private 50 (31); graded answers, +9 of 240 over three
+    # rounds (about two standard errors; a round alone varies by about 7 of 80), wrong answers level. Stemming and
+    # phrase bonuses reached no more on real sessions
+    n, avg = len(nodes), sum(len(x) for x in low) / len(nodes) or 1
+    idf = {k: math.log(1 + (n - df[k] + 0.5) / (df[k] + 0.5)) for k in weight}
+    scored, best = [], 0
     for (node, x), lx in zip(nodes, low):
-        hit = [t for t in weight if t.lower() in lx]
+        hit = [k for k in weight if k in lx]
         if hit:
-            scored.append((sum(weight[t] for t in hit), len(hit), node, x, hit))
+            best = max(best, sum(weight[k] for k in hit))
+            norm = FILL_K1 * (1 - FILL_B + FILL_B * len(lx) / avg)
+            score = sum(idf[k] * lx.count(k) * (FILL_K1 + 1) / (lx.count(k) + norm) for k in hit)
+            scored.append((score, len(hit), node, x, hit))
+    if best < least:
+        return [], best
     scored.sort(key=lambda r: (-r[0], -r[1]))
-    if not scored or scored[0][0] < least:
-        return [], scored[0][0] if scored else 0
     out, used = [], 0
     for _score, _, node, x, hit in scored:
-        at = x.lower().find(hit[0].lower())
+        at = x.lower().find(hit[0])
         block = "[%s] ...%s..." % (node, re.sub(r"\s+", " ", masked(x[max(0, at - 500):at + 700])).strip())
         if used + len(block) > chars:
             break
         out.append(block)
         used += len(block)
-    return out, scored[0][0]
+    return out, best
 
 
 def machine_run(entrypoint=None):
