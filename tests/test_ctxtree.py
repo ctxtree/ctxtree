@@ -1620,6 +1620,37 @@ class Bench(unittest.TestCase):
         self.assertIn("Known answer: step", text)
         self.assertIn("**the fold + the fill** (graded 1)", text)
 
+    def test_your_own_questions_are_picked_from_your_messages_and_asked_where_you_asked_them(self):
+        with open(self.path, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        rows += [human("which step had the codeword quokka3x?", 60), says("m60", "Step 3 had quokka3x.", 60),
+                 human("go on", 61), says("m61", BIG[:3000], 61), human("and on", 62), says("m62", BIG[:3000], 62),
+                 human("and on again", 63), says("m63", BIG[:3000], 63)]
+        write_session(self.path, rows)
+
+        def claude(text):
+            if text.startswith("Below are messages a person typed"):  # the grader picks from your messages
+                self.calls.append(text)
+                return json.dumps([{"i": 1, "q": "which step had the codeword quokka3x?", "a": "step 3"}]), 0.002
+            return self.fake(text)
+        out = ctxtree.bench(APP, yes=True, run=claude, workers=1)
+        picks = [c for c in self.calls if c.startswith("Below are messages a person typed")]
+        self.assertEqual(len(picks), 1)
+        self.assertIn("The person: which step had the codeword quokka3x?", picks[0])
+        self.assertIn("The agent's reply: Step 3 had quokka3x.", picks[0])
+        self.assertIn("10 questions written about their earlier work and 1 of your own", out)
+        mine = out.split("Your own questions (1), each asked where you asked it:", 1)[1]
+        self.assertRegex(mine, r"recent turns only\s+0\s+0\s+1\s+0")  # the turns just before it don't hold it
+        self.assertRegex(mine, r"\+ ctxtree's fill\s+1\s+0\s+0\s+0")  # the fill does, from what came before
+        asked = [c for c in self.calls if c.endswith(ctxtree.BENCH_ASK) and "quokka3x?" in c.rsplit("now asks:", 1)[1]]
+        self.assertEqual(len(asked), 4)  # in each setup, as the session stood when you asked
+        self.assertFalse(any("Step 3 had quokka3x." in c for c in asked))  # nothing from your turn or after it
+        with open(ctxtree.bench_file(ctxtree.Session(self.path)), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["yours"][0]["at"], 44)
+        self.calls.clear()
+        ctxtree.bench(APP, yes=True, run=claude, workers=1)
+        self.assertFalse([c for c in self.calls if c.startswith("Below are messages a person typed")])  # kept
+
     def test_reach_is_free_and_nothing_is_sent_without_a_yes(self):
         ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
         self.calls.clear()

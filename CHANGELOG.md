@@ -5,6 +5,10 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **`ctxtree bench` asks your own questions too.** It finds the messages where you asked about earlier work (the
+  fill's own cue), and has Claude Sonnet keep the ones that asked for a fact the agent's reply gave, with that
+  reply as the known answer. Each is asked again as the session stood when you asked it. They're reported apart
+  from the written questions, which are each answerable from one excerpt and tidier than what people ask.
 - **`ctxtree bench` measures the fold too, and says how sure its numbers are.** Each question is now asked where a
   fold and `/clear` would leave Claude (the fold's inline part, with the fill over the whole session it continues), as
   well as where a compaction would. It reports how much the fill adds in each case, with a standard error, and whether
