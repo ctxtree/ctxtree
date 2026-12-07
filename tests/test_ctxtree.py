@@ -1479,6 +1479,53 @@ class ProjectFixture(unittest.TestCase):
                                 "the fill reached fewer of the fixture's questions: python3 tests/project_fixture.py")
 
 
+class FoldNudge(unittest.TestCase):
+    """Past FOLD_NUDGE tokens, the prompt hook tells the user once that a fold and /clear carry the session over"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.dir.name, "state"),
+                                           "XDG_CONFIG_HOME": os.path.join(self.dir.name, "config")})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("CTXTREE_FILL", "CTXTREE_NUDGE", "CLAUDE_CODE_ENTRYPOINT"):
+            os.environ.pop(k, None)
+
+    def session(self, sid, window):
+        reply = says("m2", "Done.", 2)
+        reply["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": window,
+                                                                "cache_creation_input_tokens": 0, "output_tokens": 10})
+        path = os.path.join(self.dir.name, sid + ".jsonl")
+        write_session(path, [human("go on", 0), says("m1", "x" * 1100000, 1), reply])  # a log as big as the window
+        return path
+
+    def prompt(self, path, sid, text="keep going"):
+        return ctxtree.hook({"hook_event_name": "UserPromptSubmit", "prompt": text, "transcript_path": path,
+                             "session_id": sid, "cwd": APP})
+
+    def test_a_big_window_hears_once_what_a_fold_saves(self):
+        path = self.session("aaaa1111", 750000)
+        said = self.prompt(path, "aaaa1111")["systemMessage"]
+        self.assertIn("this session's window is 750k tokens, and every message re-reads it (about $0.15", said)
+        self.assertIn("/ctxtree:fold, then /clear", said)
+        self.assertIn("a fresh session of about 32k tokens (about $0.01", said)  # Claude Code's start and the fold
+        self.assertIsNone(self.prompt(path, "aaaa1111"))  # once a session
+
+    def test_it_stays_quiet_below_the_line_for_programs_for_commands_and_when_turned_off(self):
+        self.assertIsNone(self.prompt(self.session("bbbb2222", 600000), "bbbb2222"))
+        path = self.session("cccc3333", 750000)
+        self.assertIsNone(self.prompt(path, "cccc3333", "/ctxtree:fold"))
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+        self.assertIsNone(self.prompt(path, "cccc3333"))
+        del os.environ["CLAUDE_CODE_ENTRYPOINT"]
+        ctxtree.config_set("nudge", "off")
+        self.assertIsNone(self.prompt(path, "cccc3333"))
+        ctxtree.config_set("nudge", "on")
+        self.assertIn("750k tokens", self.prompt(path, "cccc3333")["systemMessage"])  # not told yet: it was quiet
+
+
 class Bench(unittest.TestCase):
     """ctxtree bench: questions about a session's earlier work, answered from the recent turns alone and with the fill,
     graded blind; through a stand-in for the claude command here"""

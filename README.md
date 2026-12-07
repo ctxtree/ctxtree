@@ -57,8 +57,8 @@ ctxtree report
 
 After a compaction, Claude sees a summary and its recent turns. With the fill on, a message that asks about or refers
 back to earlier work also gets the history it points at, from before the compaction and from earlier sessions in the
-folder (a session picked up with `ctxtree resume` always searches the one it came from), in about 1.5k tokens
-at most:
+folder (a session picked up with `ctxtree resume`, or folded and cleared, always searches the one it came from), in
+about 1.5k tokens at most:
 
 ```
 ctxtree fill on                                     # off by default; the plugin's prompt hook does the rest
@@ -77,7 +77,9 @@ ctxtree fold     # or /ctxtree:fold in the session; then /clear
 The fresh session starts with the old one's own note (with `/ctxtree:fold`, Claude writes it: now, decisions and why,
 your rules, what's open), what the old one stands on (your latest words, Claude's last words before and after them,
 commands still running, pins, files edited) and its newest stretches of work, and the whole folded view a read away.
-Nothing is lost: every turn of the old one still opens word for word.
+Nothing is lost: every turn of the old one still opens word for word. Once a session's window passes 700k tokens, the
+plugin says so once, with what each message costs now and after a fold (`nudge = off` in `~/.config/ctxtree/config`
+turns that off).
 
 To see what the fill does on your own sessions, rather than take our numbers for it:
 

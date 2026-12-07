@@ -1070,7 +1070,12 @@ def hook(event, now=None):
     on a big session: its folded map, for Claude to read if the work carries on. Otherwise nothing."""
     now = now or time.time()
     if event.get("hook_event_name") == "UserPromptSubmit":
-        return fill_hook(event, now)
+        out = fill_hook(event, now) or {}
+        try:  # a word to you, beside what the fill adds for Claude; it never gets in the message's way
+            out.update(fold_nudge(event, now) or {})
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return out or None
     if event.get("source") == "resume":
         tokens, path = event.get("context_tokens") or 0, event.get("transcript_path") or ""
         if event.get("prompt_cache_likely_expired") and tokens >= 100000 and os.path.exists(path):
@@ -1122,6 +1127,45 @@ FOLD_HOURS = 2     # a fold not followed by /clear within this long is forgotten
 
 def fold_file(cwd):
     return os.path.join(state_dir(), "fold-%s.json" % folder_key(os.path.abspath(cwd or os.getcwd()))[-80:])
+
+
+FOLD_NUDGE = 700000  # tokens: a window past this hears once that a fold and /clear carry it over for far less
+FOLD_NUDGE_LOG = 1000000  # bytes: a log smaller than this can't hold such a window, and is passed with one stat
+
+
+def fold_nudge(event, now):
+    """Once a session's window passes FOLD_NUDGE, a word to the user, once a session: every message re-reads the whole
+    window, and /ctxtree:fold then /clear carries it over into a fresh session for a fraction of that. Off with
+    `nudge = off` in ctxtree's config (or CTXTREE_NUDGE=off), and never in a program's run."""
+    path, sid = str(event.get("transcript_path") or ""), str(event.get("session_id") or "")
+    if (os.environ.get("CTXTREE_NUDGE") or config_get("nudge") or "on").lower() == "off" or machine_run() or not sid \
+            or str(event.get("prompt") or "").lstrip().startswith("/") or not os.path.exists(path) \
+            or os.path.getsize(path) < FOLD_NUDGE_LOG:
+        return None
+    i = tail(path)
+    if i["window"] < FOLD_NUDGE:
+        return None
+    mark = os.path.join(state_dir(), "nudged.json")
+    try:
+        with open(mark, encoding="utf-8") as f:
+            told = json.load(f)
+    except (OSError, ValueError):
+        told = {}
+    if sid in told:
+        return None
+    told = {k: t for k, t in told.items() if isinstance(t, (int, float)) and t >= now - 30 * 86400}
+    told[sid] = int(now)
+    with open(mark + ".new", "w", encoding="utf-8") as f:
+        json.dump(told, f)
+    os.replace(mark + ".new", mark)
+    fresh, read = start_tokens(os.path.dirname(path)) + FOLD_INLINE // CHARS, READ.get(i["model"] or "")
+
+    def usd(tokens):
+        return " (about $%.2f at list price)" % (tokens * read / 1e6) if read else ""
+    return {"systemMessage": "ctxtree: this session's window is %dk tokens, and every message re-reads it%s. "
+                             "/ctxtree:fold, then /clear, carries it all over into a fresh session of about %dk "
+                             "tokens%s, with every turn still reachable word for word."
+                             % (i["window"] // 1000, usd(i["window"]), fresh // 1000, usd(fresh))}
 
 
 FOLD_NOTE = 3000  # characters of the session's own note, if it wrote one as it folded

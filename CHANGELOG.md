@@ -5,6 +5,12 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **A word when a session is worth folding.** Once a session's window passes 700k tokens, the plugin's prompt hook
+  says so once, to you and not to Claude. It gives what each message costs now, since every one re-reads the whole
+  window, and what it would cost after `/ctxtree:fold` and `/clear`. On this machine a 952k-token session re-read
+  about $0.19 a message, against about $0.01 after a fold. It never speaks in a program's run or on a slash
+  command, and `nudge = off` in `~/.config/ctxtree/config` turns it off. A message below the line costs it one
+  file-size check.
 - **A session folded and cleared carries on the one before it.** After `/ctxtree:fold` and `/clear`, ctxtree reads
   the handover Claude Code keeps at the top of the new session's log, the same way it reads a `ctxtree resume`.
   The fill always searches the session it continues first, even when newer sessions in the folder would have
