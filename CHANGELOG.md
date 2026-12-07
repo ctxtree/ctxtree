@@ -3,6 +3,15 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **A session folded and cleared carries on the one before it.** After `/ctxtree:fold` and `/clear`, ctxtree reads
+  the handover Claude Code keeps at the top of the new session's log, the same way it reads a `ctxtree resume`.
+  The fill always searches the session it continues first, even when newer sessions in the folder would have
+  pushed it out. The sweep no longer lists a folded or resumed session as a cooled loose end, and no longer lists
+  its last question as unanswered: its thread went on in the session that carries it. On this machine, the sweep
+  had listed two big sessions (952k and 506k tokens) that had both been folded and carried on.
+
 ## 0.2.12 (2026-12-06)
 
 - **The fill shows the right excerpt first more often.** It now orders what it found by BM25: a word the message

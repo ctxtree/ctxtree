@@ -874,6 +874,20 @@ class Fill(unittest.TestCase):
         self.assertEqual(where[1], "4 other earlier sessions in this folder")
         self.assertIsNone(ctxtree.resumed_from(self.path))  # a session not picked up that way has no source
 
+    def test_a_session_folded_and_cleared_always_searches_the_one_it_continues(self):
+        cleared = os.path.join(self.where, "cccc3333.jsonl")
+        for k in range(5):  # five newer sessions in the folder: the folded one is not among the newest four
+            write_session(os.path.join(self.where, "dddd%04d.jsonl" % k), [human("other work %d" % k, 0), says("m1", BIG, 1)])
+        # what Claude Code keeps in the new session's log: the SessionStart hook's words at the /clear
+        handed = {"type": "attachment", "timestamp": ts(0), "attachment": {
+            "type": "hook_additional_context", "hookEvent": "SessionStart", "content": [
+                "This session continues session aaaa1111 (~/app), folded by ctxtree when the user cleared it."]}}
+        write_session(cleared, [handed, human("carry on", 1), says("m1", "Back on the tray icon.", 2)])
+        self.assertEqual(ctxtree.came_from(cleared), "aaaa1111")
+        nodes, where = ctxtree.fill_sources(cleared, APP, "cccc3333", self.now)
+        self.assertIn("aaaa1111 t1", [n for n, _ in nodes])  # the session it continues, though four newer ones came first
+        self.assertEqual(where[0], "the session this one was picked up from (aaaa1111)")
+
     def test_the_nodes_are_kept_between_messages(self):
         from unittest import mock
         first, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
@@ -1173,6 +1187,19 @@ class Sweep(unittest.TestCase):
         write_session(os.path.join(self.where, "ffff7777.jsonl"), [e, q])
         r = self.run_sweep()
         self.assertFalse([x for x in r["leaves"] if "ffff7777" in x["what"]])
+
+    def test_a_session_carried_on_in_another_is_not_a_loose_end(self):
+        before = [x["what"][:8] for x in self.run_sweep()["leaves"] if x["kind"] in ("ask", "cooled")]
+        self.assertEqual(sorted(before), ["aaaa1111", "dddd4444"])
+        handed = {"type": "attachment", "timestamp": iso(self.now - 60 * 5), "attachment": {
+            "type": "hook_additional_context", "hookEvent": "SessionStart",
+            "content": ["This session continues session dddd4444 (~/app), folded by ctxtree when the user cleared it."]}}
+        write_session(os.path.join(self.where, "abab0001.jsonl"), [handed, dict(human("carry on", 0), cwd=self.app)])
+        write_session(os.path.join(self.where, "abab0002.jsonl"), [dict(human(  # picked up with ctxtree resume
+            "Read /x/opening-aaaa1111.md first, all of it: it is a folded view of an earlier session in this folder "
+            "(aaaa1111), whose work you are picking up.", 0), cwd=self.app)])
+        after = [x["what"][:8] for x in self.run_sweep()["leaves"] if x["kind"] in ("ask", "cooled")]
+        self.assertEqual(after, [])  # dddd4444 was folded and cleared, aaaa1111 resumed: both went on elsewhere
 
     def test_an_empty_field_says_so(self):
         for p in glob_paths(self.where):
