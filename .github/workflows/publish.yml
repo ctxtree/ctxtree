@@ -1,9 +1,9 @@
 name: publish
-# A version tag (v0.2.2) stages that version on npm for the owner to approve there, then publishes it to PyPI. No
-# token is stored anywhere: both registries trust this workflow (trusted publishing), set up once on pypi.org and
-# npmjs.com for ctxtree/ctxtree, publish.yml, environment release. On npm the workflow may only stage (publish and
-# dist-tag left unchecked), so the command is `npm stage publish`: a plain `npm publish` is refused there.
-# npm goes first because a staged version can be rejected and a PyPI version can never be taken back: if staging
+# A version tag (v0.2.2) publishes that version to npm, then to PyPI, with no one's approval asked: the release lane
+# pushes the tag only after its own checks (the owner's standing rule for automatic releases, 2026-12-07). No token is
+# stored anywhere: both registries trust this workflow (trusted publishing), set up once on pypi.org and npmjs.com for
+# ctxtree/ctxtree, publish.yml, environment release (which only v* tags may deploy to). On npm the trusted publisher
+# must allow publishing, not only staging. npm goes first because a PyPI version can never be taken back: if npm
 # fails, nothing has gone out.
 #
 # Two jobs. `build` runs the tests and builds the packages, and holds no identity. `publish` holds the identity the
@@ -50,8 +50,8 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-      - name: Stage on npm (the owner approves it on npmjs.com)
-        run: npm install -g npm@12.2.3 && npm stage publish --provenance --access public
+      - name: Publish on npm
+        run: npm install -g npm@12.2.3 && npm publish --provenance --access public
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: dist
