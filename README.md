@@ -89,9 +89,11 @@ ctxtree bench --reach      # free: how often the fill reaches the right stretch,
 ```
 
 It shows what it will send (excerpts of your sessions, masked, through your own claude command) and about what it
-will cost, a few cents on Claude Haiku, before it asks to go ahead. Each question is asked twice for each setup
-(`--rounds` changes that), because a model's answers vary from one run to the next. It reports how much the fill adds,
-with a standard error, and whether that is beyond noise.
+will cost, well under a dollar, before it asks to go ahead. It asks each question where a compaction would leave
+Claude (its recent turns) and where a fold and `/clear` would (the fold), each with and without the fill. Claude
+Haiku answers and Claude Sonnet grades, blind. It reports how much the fill adds in each case, with a standard error
+and whether that is beyond noise. It also writes 20 of its grades to a file, to check by hand. `--rounds 2` asks
+every question twice, for a close comparison.
 
 ## Other agents
 

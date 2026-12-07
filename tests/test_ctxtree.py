@@ -1541,6 +1541,10 @@ class Bench(unittest.TestCase):
         self.path = os.path.join(self.where, "cccc3333.jsonl")
         write_session(self.path, rows)
         self.calls = []
+        from unittest import mock
+        ten = mock.patch.object(ctxtree, "BENCH_QUESTIONS", 10)  # the session above is sized for ten questions
+        ten.start()
+        self.addCleanup(ten.stop)
 
     def fake(self, text):
         """Claude as the bench uses it: writes questions, answers, grades"""
@@ -1549,9 +1553,8 @@ class Bench(unittest.TestCase):
             firsts = re.findall(r"## Excerpt (\d+)\n\n### t(\d+)", text)
             return json.dumps([{"k": int(k), "q": "what was the codeword quokka%sx for?" % n, "a": "step %s" % n}
                                for k, n in firsts]), 0.002
-        if text.startswith("Grade"):
-            x, y = re.search(r"\nX: (.*)\nY: (.*)\n", text).groups()
-            return json.dumps({"X": 1 if "step" in x else 0, "Y": 1 if "step" in y else 0}), 0.001
+        if text.startswith("Grade"):  # every answer side by side, each under a letter
+            return json.dumps({k: 1 if "step" in a else 0 for k, a in re.findall(r"\n([WXYZ]): (.*)", text)}), 0.001
         term = re.search(r"quokka\d+x", text.rsplit("The person now asks:", 1)[1]).group()
         return ("It was step %s." % term[6:-1] if text.count(term) > 1 else "don't know"), 0.001
 
@@ -1572,7 +1575,7 @@ class Bench(unittest.TestCase):
 
         def varies(text):  # the fill's answers change between rounds, as a model's do: round 2 gets only four right
             out = self.fake(text)
-            if "The person now asks:" in text and out[0].startswith("It was"):
+            if "The person now asks:" in text and out[0].startswith("It was") and "This session continues" not in text:
                 term = re.search(r"quokka\d+x", text.rsplit("The person now asks:", 1)[1]).group()
                 seen[term] = seen.get(term, 0) + 1
                 if seen[term] == 1 and len(right_again) < 4:
@@ -1583,13 +1586,39 @@ class Bench(unittest.TestCase):
         out = ctxtree.bench(APP, yes=True, run=varies, workers=1, rounds=2)
         self.assertIn("2 rounds, each row a round's average", out)
         self.assertRegex(out, r"\+ ctxtree's fill\s+7\s+0\s+3\s+0")  # 10 right, then 4: 7 a round
-        self.assertIn("The fill adds +7.0 of 10 (right 1, partly 0.5), standard error 0.8: beyond noise", out)
+        self.assertIn("After a compaction, the fill adds +7.0 of 10 (right 1, partly 0.5), standard error 0.8: beyond "
+                      "noise", out)
         self.assertIn("By round: +10.0, +4.0.", out)
-        self.assertEqual(sum("The person now asks:" in c for c in self.calls), 40)  # 10 questions, 2 setups, 2 rounds
+        self.assertEqual(sum("The person now asks:" in c for c in self.calls), 80)  # 10 questions, 4 setups, 2 rounds
         once = ctxtree.bench(APP, yes=True, run=self.fake, workers=1, rounds=1)
-        self.assertIn("The fill adds +10.0 of 10", once)
+        self.assertIn("After a compaction, the fill adds +10.0 of 10", once)
         self.assertNotIn("By round", once)
         self.assertIn("within noise", ctxtree.bench_noise({"a": {0: 1, 1: -1}, "b": {0: 0.5, 1: 0}}, 2))
+
+    def test_after_a_fold_too_graded_by_a_stronger_model_with_grades_to_check_by_hand(self):
+        from unittest import mock
+        models = []
+
+        def claude(text, model=ctxtree.BENCH_MODEL):  # the claude command itself, as bench calls it by default
+            models.append((model, text.startswith("Grade")))
+            return self.fake(text)
+        with mock.patch.object(ctxtree, "claude_run", claude), mock.patch.object(ctxtree.shutil, "which", return_value="claude"):
+            out = ctxtree.bench(APP, yes=True, workers=1)
+        self.assertIn("claude-haiku-5-5 answered, claude-sonnet-5-5 graded", out)
+        self.assertEqual({m for m, grading in models if grading}, {"claude-sonnet-5-5"})
+        self.assertEqual({m for m, grading in models if not grading}, {"claude-haiku-5-5"})
+        self.assertIn("After a fold and /clear", out)
+        self.assertRegex(out, r"the fold only\s+\d")
+        self.assertIn("After a fold, the fill adds", out)
+        self.assertIn("for 10 of 10 after a compaction, 10 after a fold", out)  # the fill reaches them from the whole too
+        folded = [c for c in self.calls if "The person now asks:" in c and "This session continues session cccc3333" in c]
+        self.assertEqual(len(folded), 20)  # each question, in the fold only and the fold + the fill
+        check = re.search(r"10 of its grades are in (\S+\.md), to check by hand", out).group(1)
+        with open(check, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("## 1. what was the codeword", text)
+        self.assertIn("Known answer: step", text)
+        self.assertIn("**the fold + the fill** (graded 1)", text)
 
     def test_reach_is_free_and_nothing_is_sent_without_a_yes(self):
         ctxtree.bench(APP, yes=True, run=self.fake, workers=1)

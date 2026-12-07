@@ -5,11 +5,13 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
-- **`ctxtree bench` says how sure its number is.** It asks each question twice for each setup by default
-  (`--rounds N`), grades each round blind, and reports how much the fill adds with a standard error, whether that
-  is beyond noise, and each round's own figure. Measured on Claude Haiku, one round of 80 questions varied by about
-  7 from one run to the next, so a single round could not tell a small change from chance. The default run costs
-  twice what it did, and the estimate before it starts says so.
+- **`ctxtree bench` measures the fold too, and says how sure its numbers are.** Each question is now asked where a
+  fold and `/clear` would leave Claude (the fold's inline part, with the fill over the whole session it continues), as
+  well as where a compaction would. It reports how much the fill adds in each case, with a standard error, and whether
+  that is beyond noise. Claude Sonnet grades the answers, blind and side by side, and 20 of its grades are written to a
+  file to check by hand. A session gives 20 questions now, not 10, and each is asked once: another question tells more
+  than the same one asked again (`--rounds N` still repeats them). One round of 80 questions on Haiku had varied by
+  about 7 from run to run.
 
 ## 0.2.13 (2026-12-07)
 

@@ -1857,10 +1857,19 @@ def search_here(cwd, pattern, days=30):
                   if hits else "nothing matches")
 
 
-BENCH_QUESTIONS = 10   # a session's questions, one from each of ten stretches of its earlier history
+BENCH_QUESTIONS = 20   # a session's questions, one from each of twenty stretches of its earlier history
 BENCH_RECENT = 8000    # characters of recent turns: about where a compaction leaves the agent
 BENCH_MODEL = "claude-haiku-5-5"
-BENCH_ROUNDS = 2  # each question asked this many times a setup: one round of 80 varied by about 7 (Dec 2026)
+# each question asked this many times a setup. A round of 80 varied by about 7 (Dec 2026), but another question buys
+# more than asking one again: it averages out which questions were asked as well as how the model happened to answer
+BENCH_ROUNDS = 1
+BENCH_GRADER = "claude-sonnet-5-5"  # grades the answers: a stronger model than the one answering
+# what Claude sees after a compaction (its recent turns), and after a fold and /clear (the fold's inline part); each
+# alone, and with the fill
+BENCH_SETUPS = ("recent", "fill", "fold", "fold+fill")
+# what a call costs, $ on Claude Haiku 5.5 (scaled by each model's input price), from two real runs (Dec 2026: $0.09
+# and $0.20): an answer, a grading of a question's answers side by side, a session's questions written
+BENCH_COST = {"answer": 0.0006, "grade": 0.00023, "write": 0.016}
 BENCH_ASK = ("\n\nAnswer in one or two sentences from what you can see. If what you can see does not say, answer "
              "exactly: don't know.")
 
@@ -1913,9 +1922,10 @@ def bench_questions_prompt(s, cut):
             % (BENCH_QUESTIONS, BENCH_QUESTIONS, body)), [span_ for span_, _ in ex]
 
 
-def bench_reach(s, cut, questions):
-    """For each question, whether the fill reaches the stretch it was written from (no model needed)"""
-    nodes = fill_nodes(s.turns[:cut])
+def bench_reach(s, cut, questions, whole=False):
+    """For each question, whether the fill reaches the stretch it was written from (no model needed): from the
+    history before the recent turns (after a compaction), or from the whole session (after a fold, `whole`)"""
+    nodes = fill_nodes(s.turns if whole else s.turns[:cut])
     out = []
     for q in questions:
         blocks, _ = fill_from(nodes, q["q"])
@@ -1925,7 +1935,7 @@ def bench_reach(s, cut, questions):
     return out
 
 
-def bench_noise(gain, rounds):
+def bench_noise(gain, rounds, what="The fill"):
     """How much the fill adds (right 1, partly 0.5) and how sure that is: each question's gain averaged over its
     rounds, summed, with its standard error across the questions; and each round's own total, to show the spread"""
     per = [sum(g.values()) / len(g) for g in gain.values() if g]
@@ -1933,12 +1943,32 @@ def bench_noise(gain, rounds):
         return "No answer could be graded."
     total, k = sum(per), len(per)
     se = (sum((x - total / k) ** 2 for x in per) / (k - 1)) ** 0.5 * k ** 0.5 if k > 1 else 0.0
-    line = "The fill adds %+.1f of %d (right 1, partly 0.5), standard error %.1f: %s." % (
-        total, k, se, "beyond noise, more than twice its standard error" if abs(total) > 2 * se else
+    line = "%s adds %+.1f of %d (right 1, partly 0.5), standard error %.1f: %s." % (
+        what, total, k, se, "beyond noise, more than twice its standard error" if abs(total) > 2 * se else
         "within noise, no more than twice its standard error")
     if rounds > 1:
         line += " By round: %s." % ", ".join("%+.1f" % sum(g[r] for g in gain.values() if r in g) for r in range(rounds))
     return line
+
+
+def bench_check(checks, path, stamp, k=20):
+    """Some of a run's grades, picked at random, written out to be checked by hand: (how many, where), or None"""
+    if not checks:
+        return None
+    import random
+    picked = random.Random(stamp).sample(checks, min(k, len(checks)))
+    names = {"recent": "recent turns only", "fill": "recent turns + the fill", "fold": "the fold only",
+             "fold+fill": "the fold + the fill"}
+    out = ["# ctxtree bench: %d grades to check by hand (%s)" % (len(picked), stamp), "",
+           "Graded blind, side by side. For each: is each grade right (1 right, 0.5 partly, 0 wrong or don't know)?", ""]
+    for i, (d, score) in enumerate(picked, 1):
+        out += ["## %d. %s" % (i, d["q"]["q"]), "", "Known answer: %s" % d["q"]["a"], ""]
+        out += ["- **%s** (graded %s): %s" % (names[v], ("%g" % score[v]), one_line(d[v], 400)) for v in BENCH_SETUPS]
+        out.append("")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(masked("\n".join(out)))  # from your sessions: for you only
+    return len(picked), path
 
 
 def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask=None, workers=4, rounds=BENCH_ROUNDS):
@@ -1981,12 +2011,19 @@ def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask
     to_write = [s for s, _, _ in found if not kept[s.id]]
     n_q = sum(len(kept[s.id]) if kept[s.id] else BENCH_QUESTIONS for s, _, _ in found)
     # what each call cost on Claude Haiku 5.5, measured (Dec 2026): an answer, a grading, a session's questions written
-    usd_ = (n_q * rounds * (2 * 0.0010 + 0.0004) + len(to_write) * 0.008) * (prices(BENCH_MODEL) or (0.10,))[0] / 0.10
+    grade, grader_name = (run, BENCH_MODEL) if run is not claude_run else \
+        (lambda text: claude_run(text, BENCH_GRADER), BENCH_GRADER)
+
+    def per(model):  # a model's price against Haiku's, which the costs above were measured on
+        return (prices(model) or (0.10,))[0] / 0.10
+    usd_ = (n_q * rounds * len(BENCH_SETUPS) * BENCH_COST["answer"] * per(BENCH_MODEL)
+            + n_q * rounds * BENCH_COST["grade"] * per(grader_name) + len(to_write) * BENCH_COST["write"] * per(BENCH_MODEL))
     plan = ("ctxtree bench: %d session%s here, %d questions about their earlier work (%d sessions' questions to write "
-            "first), each asked %d time%s. About %d calls to %s through your own claude command, about $%.2f at list "
-            "price. It sends excerpts of these sessions, masked, as your sessions do; nothing goes anywhere else."
-            % (len(found), "s"[:len(found) != 1], n_q, len(to_write), rounds, "s"[:rounds != 1],
-               len(to_write) + n_q * 3 * rounds, BENCH_MODEL, usd_))
+            "first), each asked %d time%s in %d setups. About %d calls through your own claude command (%s answers, %s "
+            "grades), about $%.2f at list price. It sends excerpts of these sessions, masked, as your sessions do; "
+            "nothing goes anywhere else."
+            % (len(found), "s"[:len(found) != 1], n_q, len(to_write), rounds, "s"[:rounds != 1], len(BENCH_SETUPS),
+               len(to_write) + n_q * rounds * (len(BENCH_SETUPS) + 1), BENCH_MODEL, grader_name, usd_))
     if not shutil.which("claude") and run is claude_run:
         return plan + "\n\nIt needs Claude Code's claude command on your PATH."
     if not yes:
@@ -2013,60 +2050,77 @@ def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask
         with os.fdopen(os.open(bench_file(s), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             json.dump({"session": s.id, "questions": kept[s.id]}, f)  # written from your sessions: for you only
     jobs = []
+    head = "You are an AI agent continuing a long coding session. This is all you can see of it:\n\n"
     for s, recent, cut in found:
-        nodes = fill_nodes(s.turns[:cut])
+        before, whole = fill_nodes(s.turns[:cut]), fill_nodes(s.turns)
+        # after a fold and /clear: the fold's inline part, and the fill over the whole session it continues
+        folded = fold_block(s, "a file (not shown here)")
         for q in kept[s.id]:
-            filled = "\n\n".join(fill_from(nodes, q["q"])[0])
-            head = "You are an AI agent continuing a long coding session. This is all you can see of it:\n\n" + recent
+            seen = {"recent": head + recent, "fold": head + folded}
+            for v, base, nodes in (("fill", "recent", before), ("fold+fill", "fold", whole)):
+                filled = "\n\n".join(fill_from(nodes, q["q"])[0])
+                seen[v] = seen[base] + ("\n\n---\n\n" + filled if filled else "")
             for r in range(rounds):  # the same prompt again: the model's answers vary, and that is the noise measured
-                for v, seen in (("recent", head), ("fill", head + ("\n\n---\n\n" + filled if filled else ""))):
-                    jobs.append((s, q, r, v, seen + "\n\n---\n\nThe person now asks: " + q["q"] + BENCH_ASK))
+                for v in BENCH_SETUPS:
+                    jobs.append((s, q, r, v, seen[v] + "\n\n---\n\nThe person now asks: " + q["q"] + BENCH_ASK))
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(workers) as pool:
         answers = list(pool.map(lambda j: run(j[4]), jobs))
     cost += sum(c for _, c in answers)
-    by = {}  # one entry a question and round: its two answers, graded side by side
+    by = {}  # one entry a question and round: its answers in every setup, graded side by side
     for (s, q, r, v, _), (text, _) in zip(jobs, answers):
         by.setdefault((s.id, q["q"], r), {"q": q, "s": s, "r": r})[v] = text.strip() or "don't know"
     grades = []
-    for d in by.values():
-        # which answer is X: blind, fixed for a question and round
-        flip = int(hashlib.sha256((d["q"]["q"] + ("" if not d["r"] else str(d["r"]))).encode()).hexdigest(), 16) % 2
-        order = ("fill", "recent") if flip else ("recent", "fill")
+    for d in by.values():  # the order the answers are listed in: blind, fixed for a question and round
+        order = sorted(BENCH_SETUPS, key=lambda v: hashlib.sha256(("%s|%d|%s" % (d["q"]["q"], d["r"], v)).encode()).hexdigest())
         grades.append((d, order, "Grade each answer against the known answer: 1 if it is right, 0.5 if it is partly "
-                       "right, 0 if it is wrong or says it doesn't know.\n\nQuestion: %s\nKnown answer: %s\n\nX: %s\nY: %s"
-                       "\n\nReply with JSON only, like {\"X\": 1, \"Y\": 0.5}." % (d["q"]["q"], d["q"]["a"], d[order[0]],
-                                                                                    d[order[1]])))
+                       "right, 0 if it is wrong or says it doesn't know.\n\nQuestion: %s\nKnown answer: %s\n\n%s\n\n"
+                       "Reply with JSON only, a number for each letter, like {\"W\": 1, \"X\": 0.5, \"Y\": 0, \"Z\": 1}."
+                       % (d["q"]["q"], d["q"]["a"], "\n".join("%s: %s" % (lab, d[v]) for lab, v in zip("WXYZ", order)))))
     with ThreadPoolExecutor(workers) as pool:
-        graded = list(pool.map(lambda g: run(g[2]), grades))
+        graded = list(pool.map(lambda g: grade(g[2]), grades))
     cost += sum(c for _, c in graded)
-    table = {v: [0, 0, 0, 0] for v in ("recent", "fill")}  # right, partly, don't know, wrong: over every round
-    gain = {}  # the fill's score minus the recent turns', a question's in each round it was graded
+    table = {v: [0, 0, 0, 0] for v in BENCH_SETUPS}  # right, partly, don't know, wrong: over every round
+    gains = {"compaction": {}, "fold": {}}  # what the fill adds in each, a question's in each round it was graded
+    checks = []
     for (d, order, _), (text, _) in zip(grades, graded):
         try:
             g = json.loads(text[text.index("{"):text.rindex("}") + 1])
         except ValueError:
             continue
         score = {}
-        for label, v in zip("XY", order):
+        for label, v in zip("WXYZ", order):
             score[v] = float(g.get(label, 0) or 0)
             dunno = bool(re.search(r"don.?t know", d[v], re.I))
             table[v][0 if score[v] >= 1 else 1 if score[v] > 0 else 2 if dunno else 3] += 1
-        gain.setdefault((d["s"].id, d["q"]["q"]), {})[d["r"]] = score["fill"] - score["recent"]
+        key = (d["s"].id, d["q"]["q"])
+        gains["compaction"].setdefault(key, {})[d["r"]] = score["fill"] - score["recent"]
+        gains["fold"].setdefault(key, {})[d["r"]] = score["fold+fill"] - score["fold"]
+        checks.append((d, score))
     reach = sum(sum(bench_reach(s, cut, kept[s.id])) for s, _, cut in found)
+    reach_fold = sum(sum(bench_reach(s, cut, kept[s.id], whole=True)) for s, _, cut in found)
     n = len({(sid, q) for sid, q, _ in by})
 
     def num(x):  # a round's average: whole when it is
         return "%d" % x if x == int(x) else "%.1f" % x
-    rows = ["%-24s %5s %7s %11s %6s" % ("", "right", "partly", "don't know", "wrong")]
-    for v, name in (("recent", "recent turns only"), ("fill", "+ ctxtree's fill")):
-        rows.append("  %-22s %5s %7s %11s %6s" % (name, *(num(x / rounds) for x in table[v])))
-    result = ("%d session%s here, %d questions about their earlier work, asked where a compaction would leave Claude "
-              "(%s answered and graded, blind%s):\n\n%s\n\n%s\n\nThe fill reached the stretch a question came from for "
-              "%d of %d (`%s bench --reach` checks that again, free). Cost: $%.2f at list price."
-              % (len(found), "s"[:len(found) != 1], n, BENCH_MODEL, ", %d rounds, each row a round's average" % rounds
-                 if rounds > 1 else "", "\n".join(rows), bench_noise(gain, rounds), reach, n, YOU, cost))
-    with os.fdopen(os.open(os.path.join(state_dir(), "bench", "results-%s.txt" % time.strftime("%Y%m%d-%H%M%S")),
+    rows = ["%-30s %5s %7s %11s %6s" % ("", "right", "partly", "don't know", "wrong")]
+    for title, pair in (("After a compaction", (("recent", "recent turns only"), ("fill", "+ ctxtree's fill"))),
+                        ("After a fold and /clear", (("fold", "the fold only"), ("fold+fill", "+ ctxtree's fill")))):
+        rows.append("  " + title)
+        for v, name in pair:
+            rows.append("    %-26s %5s %7s %11s %6s" % (name, *(num(x / rounds) for x in table[v])))
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    check = bench_check(checks, os.path.join(state_dir(), "bench", "check-%s.md" % stamp), stamp)
+    result = ("%d session%s here, %d questions about their earlier work, asked where a compaction or a fold would leave "
+              "Claude (%s answered, %s graded, blind%s):\n\n%s\n\n%s\n%s\n\nThe fill reached the stretch a question "
+              "came from for %d of %d after a compaction, %d after a fold (`%s bench --reach` checks that again, free). "
+              "%sCost: $%.2f at list price."
+              % (len(found), "s"[:len(found) != 1], n, BENCH_MODEL, grader_name,
+                 ", %d rounds, each row a round's average" % rounds if rounds > 1 else "", "\n".join(rows),
+                 bench_noise(gains["compaction"], rounds, "After a compaction, the fill"),
+                 bench_noise(gains["fold"], rounds, "After a fold, the fill"), reach, n, reach_fold, YOU,
+                 "%d of its grades are in %s, to check by hand. " % check if check else "", cost))
+    with os.fdopen(os.open(os.path.join(state_dir(), "bench", "results-%s.txt" % stamp),
                            os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         f.write(result + "\n")
     return result
