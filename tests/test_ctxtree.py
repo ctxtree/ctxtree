@@ -1567,6 +1567,30 @@ class Bench(unittest.TestCase):
         ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
         self.assertEqual(sum("Write 10 questions" in c for c in self.calls), 0)  # kept: the same questions again
 
+    def test_rounds_say_how_far_the_fill_is_beyond_noise(self):
+        seen, right_again = {}, set()
+
+        def varies(text):  # the fill's answers change between rounds, as a model's do: round 2 gets only four right
+            out = self.fake(text)
+            if "The person now asks:" in text and out[0].startswith("It was"):
+                term = re.search(r"quokka\d+x", text.rsplit("The person now asks:", 1)[1]).group()
+                seen[term] = seen.get(term, 0) + 1
+                if seen[term] == 1 and len(right_again) < 4:
+                    right_again.add(term)
+                if seen[term] == 2 and term not in right_again:
+                    return "don't know", 0.001
+            return out
+        out = ctxtree.bench(APP, yes=True, run=varies, workers=1, rounds=2)
+        self.assertIn("2 rounds, each row a round's average", out)
+        self.assertRegex(out, r"\+ ctxtree's fill\s+7\s+0\s+3\s+0")  # 10 right, then 4: 7 a round
+        self.assertIn("The fill adds +7.0 of 10 (right 1, partly 0.5), standard error 0.8: beyond noise", out)
+        self.assertIn("By round: +10.0, +4.0.", out)
+        self.assertEqual(sum("The person now asks:" in c for c in self.calls), 40)  # 10 questions, 2 setups, 2 rounds
+        once = ctxtree.bench(APP, yes=True, run=self.fake, workers=1, rounds=1)
+        self.assertIn("The fill adds +10.0 of 10", once)
+        self.assertNotIn("By round", once)
+        self.assertIn("within noise", ctxtree.bench_noise({"a": {0: 1, 1: -1}, "b": {0: 0.5, 1: 0}}, 2))
+
     def test_reach_is_free_and_nothing_is_sent_without_a_yes(self):
         ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
         self.calls.clear()

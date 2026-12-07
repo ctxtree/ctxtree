@@ -3,6 +3,14 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **`ctxtree bench` says how sure its number is.** It asks each question twice for each setup by default
+  (`--rounds N`), grades each round blind, and reports how much the fill adds with a standard error, whether that
+  is beyond noise, and each round's own figure. Measured on Claude Haiku, one round of 80 questions varied by about
+  7 from one run to the next, so a single round could not tell a small change from chance. The default run costs
+  twice what it did, and the estimate before it starts says so.
+
 ## 0.2.13 (2026-12-07)
 
 - **A word when a session is worth folding.** Once a session's window passes 700k tokens, the plugin's prompt hook
