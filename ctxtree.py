@@ -2420,15 +2420,28 @@ def last_compaction(path):
         return None
 
 
-def resumed_from(path, size=65536):
-    """The session this one was picked up from with `ctxtree resume`, read from its first message: its log, or None"""
+# a session that carries on another says so in its first lines: `ctxtree resume` in its first message, a fold in the
+# words the SessionStart hook added at the /clear (Claude Code keeps them in the new session's log)
+CAME_FROM = re.compile(r"folded view of an earlier session in this folder \(([0-9a-f]{8})\)"
+                       r"|This session continues session ([0-9a-f]{8})\b")
+
+
+def came_from(path, size=65536):
+    """The session this one carries on, picked up with `ctxtree resume` or folded into it at a /clear: the first 8 of
+    its id, or None"""
     try:
         with open(path, "rb") as f:
             head = f.read(size).decode("utf-8", "replace")
     except (OSError, TypeError):
         return None
-    m = re.search(r"folded view of an earlier session in this folder \(([0-9a-f]{8})\)", head)
-    return find_session(m.group(1)) if m else None
+    m = CAME_FROM.search(head)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def resumed_from(path, size=65536):
+    """The log of the session this one carries on (`ctxtree resume`, or a fold and /clear), or None"""
+    sid = came_from(path, size)
+    return find_session(sid) if sid else None
 
 
 def fill_sources(path, cwd, me, now, earlier=4, days=30):
@@ -2673,9 +2686,14 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     def leaf(kind, key, who, what, at, play, name):  # name: what doing it is called, a few words, for a reply in words
         leaves.append({"id": "%s:%s" % (kind, hashlib.sha256(key.encode()).hexdigest()[:10]), "kind": kind, "who": who,
                        "what": what, "at": at, "play": play, "name": name})
+    # a session another here carries on (picked up with resume, or folded and cleared) is not a loose end: its thread,
+    # and its last question, went on in the one that carries it
+    carried = {came_from(p) for p in paths} - {None}
     for p in sorted(paths, key=os.path.getmtime, reverse=True):
         sid = os.path.basename(p)[:-len(".jsonl")]
         if sid == me or machine_run(tail(p)["entrypoint"] or ""):  # a program's run: no one to answer or pick it up
+            continue
+        if sid[:8] in carried:
             continue
         ask = last_ask(p)
         if ask and ask[1] and now - ask[1] > TTL:  # left hanging: more than the cache's life ago
