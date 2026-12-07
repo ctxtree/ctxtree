@@ -1440,7 +1440,7 @@ class Agents(unittest.TestCase):
 class ProjectFixture(unittest.TestCase):
     """What the fill reaches in a made-up project's long session, public (tests/project_fixture.py): held to what it
     reaches today. A change to the ranking that reaches more raises REACHED; one that reaches fewer fails here."""
-    REACHED = 11  # of 20, Dec 2026 (10 ** 12 for FILL_NODES, the weights before: 8)
+    REACHED = 19  # of 20, Dec 2026: BM25's order (today's weights summed reached 11; the weights before 0.2.11, 8)
 
     def test_the_fill_reaches_at_least_what_it_did(self):
         import project_fixture
