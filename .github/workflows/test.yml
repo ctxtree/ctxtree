@@ -1,5 +1,11 @@
 name: test
-on: [push, pull_request]
+# once a commit: a pull request's commits run as the pull request (the run the required checks come from, the PR merged
+# into main), and main's own commits run when pushed (the run the release lane's preflight looks up). Pushes to other
+# branches and tags don't run it: a tag's tests run in publish.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 jobs:
