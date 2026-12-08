@@ -697,6 +697,36 @@ class Report(unittest.TestCase):
         self.assertIn("Of 1 session that began from a ctxtree opening, 1 looked back. Of 2 compacted, 1 looked back "
                       "after the compaction.", said)
 
+    def test_it_counts_how_often_the_fill_spoke(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as root:
+            mock.patch.dict(os.environ, {"XDG_STATE_HOME": state, "CTXTREE_FILL": "on"}).start()
+            self.addCleanup(mock.patch.stopall)
+            now = 1796760000
+            folder = os.path.join(root, "-home-me-app")
+            os.makedirs(folder)
+            open(os.path.join(folder, "aaaa1111-0000.jsonl"), "w").close()
+            rows = [{"t": now - 8 * 86400, "session": "aaaa1111", "excerpts": 9, "chars": 9000},  # before the week
+                    {"t": now - 3600, "session": "aaaa1111", "excerpts": 5, "chars": 5130},
+                    {"t": now - 60, "session": "aaaa1111", "excerpts": 3, "chars": 2000},
+                    {"t": now - 30, "session": "bbbb2222", "excerpts": 8, "chars": 6154}]
+            os.makedirs(os.path.join(state, "ctxtree"))
+            with open(os.path.join(state, "ctxtree", "fill.log"), "w") as f:
+                f.write("\n".join(json.dumps(x) for x in rows) + "\nnot json\n")
+            self.assertEqual(ctxtree.fill_count(now - 7 * 86400, now),
+                             {"on": True, "spoke": 3, "sessions": 2, "excerpts": 16, "tokens": 1282 + 500 + 1538})
+            self.assertEqual(ctxtree.fill_count(now - 7 * 86400, now, only=folder)["spoke"], 2)  # one folder's
+            r = {"days": 7, "spend_usd": 10.0, "lapses": 0, "lapse_usd": 0, "biggest": [],
+                 "fill": ctxtree.fill_count(now - 7 * 86400, now)}
+            self.assertIn("The fill spoke on 3 messages in 2 sessions, adding about 3k tokens of history the agent "
+                          "could no longer see (16 excerpts).", ctxtree.say_report(r))
+            os.environ["CTXTREE_FILL"] = "off"
+            r["fill"] = ctxtree.fill_count(now - 60, now - 50)
+            self.assertIn("The fill, off now, spoke on 1 message in 1 session, adding about 500 tokens",
+                          ctxtree.say_report(r))
+            r["fill"] = ctxtree.fill_count(now - 50, now - 40)
+            self.assertIn("The fill is off: `", ctxtree.say_report(r))
+
 
 class Standing(unittest.TestCase):
     """What is put back after a compaction: the user's latest words, Claude's words they answer, pins, files edited"""
