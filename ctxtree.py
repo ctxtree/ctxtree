@@ -1961,7 +1961,8 @@ def main(argv):
             print(json.dumps(y) if a.json else say_yard(y))
             return 0
         r = sweep(days=a.days)
-        remember_sweep(r)
+        if not a.json:  # a tool reading the field is not the person sweeping: `clear 2` keeps meaning the 2 they saw
+            remember_sweep(r)
         print(json.dumps(r) if a.json else say_sweep(r))
         return 0
     if a.verb == "check":
@@ -3111,6 +3112,16 @@ def last_ask(path, size=262144):
     return re.sub(r"[*_`#>]+", "", asking[-1]).strip(), at
 
 
+def asked_in(path, ask):
+    """The node of the turn whose words from the agent hold a question, the newest such (`ctxtree open <id> <node>`)"""
+    try:
+        s = Session(path)
+    except OSError:
+        return None
+    return next((t.node for t in reversed(s.turns) if any(k == "text" and ask in re.sub(r"[*_`#>]+", "", x)
+                                                          for k, x in t.items)), None)
+
+
 def release_state(folder):
     """A repository's release: its last version tag, the commits since (not merges), whether it publishes a package,
     and whether it has a release path (a release.json, which the release lane reads). None outside a repository."""
@@ -3190,9 +3201,10 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     running = live() if running is None else running
     leaves = []
 
-    def leaf(kind, key, who, what, at, play, name):  # name: what doing it is called, a few words, for a reply in words
-        leaves.append({"id": "%s:%s" % (kind, hashlib.sha256(key.encode()).hexdigest()[:10]), "kind": kind, "who": who,
-                       "what": what, "at": at, "play": play, "name": name})
+    def leaf(kind, key, who, what, at, play, name, **source):  # name: what doing it is called, for a reply in words
+        # source: where it comes from, for a tool to act on (a session and its node, a handoff and its file)
+        leaves.append(dict({"id": "%s:%s" % (kind, hashlib.sha256(key.encode()).hexdigest()[:10]), "kind": kind,
+                            "who": who, "what": what, "at": at, "play": play, "name": name}, **source))
     # a session another here carries on (picked up with resume, or folded and cleared) is not a loose end: its thread,
     # and its last question, went on in the one that carries it
     carried = {came_from(p) for p in paths} - {None}
@@ -3207,7 +3219,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             open_in = (", still open " + where_it_runs(running[sid])) if sid in running else ""
             leaf("ask", sid + ask[0], "you", "%s asked you something, unanswered%s: \"%s\"" % (sid[:8], open_in,
                  one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]),
-                 "answer %s" % sid[:8])
+                 "answer %s" % sid[:8], session=sid, **({} if quick else {"node": asked_in(p, ask[0])}))
         i = tail(p)
         if i["window"] >= 100000 and i["last"] + TTL <= now and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
             st = {} if quick else status_of(p, level_in_force(), now)  # quick: the yard counts, it doesn't price
@@ -3215,7 +3227,8 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
                 if st.get("fresh_usd") is not None and st.get("cold_usd") is not None else ""
             leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "%s: %dk tokens, cooled, on \"%s\"%s" % (
                 sid[:8], i["window"] // 1000, one_line(masked(i["said"]), 70), (", still open " + where_it_runs(running[sid]))
-                if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices, "let %s go" % sid[:8])
+                if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices, "let %s go" % sid[:8],
+                session=sid)
     rel = release_state(folder)
     if rel and rel["tag"] and rel["since"]:
         n = len(rel["since"])
@@ -3237,11 +3250,12 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         if ours_to and not ours_from:
             leaf("handoff-in", str(h.get("id")), "me", "a handoff for this project from %s: \"%s\"" % (
                 h.get("from_name") or frm[:8], title), h.get("at"), "read it, act on it, mark it done",
-                "read \"%s\"" % first_words(title))
+                "read \"%s\"" % first_words(title), handoff=h.get("id"), path=h.get("path"))
         elif ours_from and not ours_to:
             state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
             leaf("handoff-out", str(h.get("id")), "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
-                 h.get("at"), "nothing yet: nudge it if it stalls", "nudge %s on \"%s\"" % (to, first_words(title)))
+                 h.get("at"), "nothing yet: nudge it if it stalls", "nudge %s on \"%s\"" % (to, first_words(title)),
+                 handoff=h.get("id"), path=h.get("path"))
     st = sweep_state(folder)
     kept = [x for x in leaves if x["id"] not in st["cleared"] and x["kind"] not in st["muted"]]
     order = {w: k for k, (w, _) in enumerate(WHO)}
@@ -3369,11 +3383,15 @@ def sweep_act(folder, verb, items):
         st["muted"] = sorted(set(st["muted"]) | set(items)) if verb == "mute" else [k for k in st["muted"] if k not in items]
         save_sweep(folder, st)
         return "Muted here: %s" % (", ".join(st["muted"]) or "nothing")
-    done = []
+    done, fresh = [], None
     for n in items:
         x = st["shown"].get(str(n)) or next((v for v in st["shown"].values() if v["id"] == n), None)
+        if not x and re.fullmatch(r"[a-z-]+:[0-9a-f]{10}", str(n)):  # a leaf's id, as `sweep --json` gives it
+            fresh = fresh or sweep(folder)["leaves"]
+            x = next(({"id": v["id"], "what": v["what"]} for v in fresh if v["id"] == n), None)
         if not x:
-            sys.exit("no %r in the last sweep shown here: run %s sweep first" % (n, YOU))
+            sys.exit("no %r in the last sweep shown here, and no loose end here has that id: run %s sweep first"
+                     % (n, YOU))
         st["cleared"][x["id"]] = {"at": time.time(), "what": x["what"]}
         done.append(x["what"])
     save_sweep(folder, st)
