@@ -1163,20 +1163,58 @@ def hook(event, now=None):
         waiting = None
     if waiting:
         return waiting
+    try:  # once a day: this project's loose ends that are someone's move
+        out = sweep_nudge(event, now) or {}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        out = {}
     folder = os.path.join(ROOT, folder_key(os.path.abspath(event.get("cwd") or os.getcwd())))
     others = sorted((p for p in glob.glob(os.path.join(folder, "*.jsonl")) if os.path.getsize(p) > 2000 and
                      os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")), key=os.path.getmtime)
-    if not others:
+    i = tail(others[-1]) if others else None
+    age = now - i["last"] if i else 0
+    if i and TTL < age <= 14 * 86400 and i["window"] >= 100000:
+        note = ("Earlier work in this folder is kept in full and can be searched. The last session here (%s, %s) ended "
+                "on: \"%s\". When the user refers to earlier work, find it with `%s search --here '<regex>'`, then open "
+                "the node a hit names with `%s open <session> <node>`; `%s show <session>` maps a session."
+                % (os.path.basename(others[-1])[:8], ago(age), one_line(i["said"], 160), ME, ME, ME))
+        told = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart",
+                                     "additionalContext": note + ("\n\n" + told if told else "")}
+    return out or None
+
+
+SWEEP_NUDGE = 86400  # a new session hears its project's loose ends at most this often (and not after a sweep there)
+
+
+def sweep_nudge(event, now, **given):
+    """At a new session's start, at most once a day for each project and not on a day it was swept: its loose ends that
+    are someone's move, a line for the person and the list for Claude, so "what next" has an answer. `given` passes
+    root, handoffs and running on to the sweep (for tests)."""
+    if (os.environ.get("CTXTREE_NUDGE") or config_get("nudge") or "on").lower() == "off" or machine_run():
         return None
-    i = tail(others[-1])
-    age = now - i["last"]
-    if age <= TTL or age > 14 * 86400 or i["window"] < 100000:
+    folder = os.path.abspath(event.get("cwd") or os.getcwd())
+    st = sweep_state(folder)
+    last = max([st.get("nudged") or 0] + [x.get("at") or 0 for x in st["runs"] if isinstance(x, dict)])
+    if now - last < SWEEP_NUDGE:
         return None
-    note = ("Earlier work in this folder is kept in full and can be searched. The last session here (%s, %s) ended "
-            "on: \"%s\". When the user refers to earlier work, find it with `%s search --here '<regex>'`, then open "
-            "the node a hit names with `%s open <session> <node>`; `%s show <session>` maps a session."
-            % (os.path.basename(others[-1])[:8], ago(age), one_line(i["said"], 160), ME, ME, ME))
-    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
+    r = sweep(folder, now=now, quick=True, **given)
+    st = sweep_state(folder)  # read again: the sweep doesn't write it, but another session may have
+    st["nudged"] = int(now)
+    save_sweep(folder, st)
+    moves = [x for x in r["leaves"] if x["who"] in ("you", "me")]
+    if not moves:
+        return None
+    yours, mine = len([x for x in moves if x["who"] == "you"]), len([x for x in moves if x["who"] == "me"])
+    oldest = min((x["at"] for x in moves if x["at"]), default=None)
+    parts = (["%d yours" % yours] if yours else []) + (["%d the agent's, on your yes" % mine] if mine else [])
+    line = "ctxtree: %d loose end%s in %s %s someone's move (%s)%s. /ctxtree:sweep clears them in one pass." % (
+        len(moves), "" if len(moves) == 1 else "s", r["project"], "is" if len(moves) == 1 else "are", ", ".join(parts),
+        ", the oldest from %s" % ago(now - oldest) if oldest else "")
+    note = ("ctxtree's sweep found loose ends in this project (said to the user once today). If the user asks what's "
+            "next, or the session has no other work yet, offer to clear them with the sweep skill:\n" +
+            "\n".join("- %s: %s (play: %s)" % ({"you": "theirs", "me": "yours, on their yes"}[x["who"]], x["what"],
+                                              x["play"]) for x in moves[:8]))
+    return {"systemMessage": line, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
 
 
 FOLD_INLINE = 9000  # characters a hook's context can hold inline: 8,927 arrived whole, 22,427 was saved to a file

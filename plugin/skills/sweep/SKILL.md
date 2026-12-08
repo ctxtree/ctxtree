@@ -24,7 +24,11 @@ count drop. Keep it to about two minutes. You guide it; the user decides.
    - **Theirs (YOURS):** give them exactly what they need to do it: the command, the link, or the session to open.
      Never answer a question for them, and never write a yes for them.
      A cooled session they let go needs nothing done to it: clearing it from the sweep is the whole act.
-   - **Waiting on others:** nothing, unless it has stalled; then offer to nudge.
+   - **Waiting on others:** nothing, unless it has stalled; then nudge it. If the session it's for is running on
+     this machine (`ListAgents` shows it), send that session a message (`SendMessage`): the handoff's title, its
+     path and the ask, in a first line that says what it wants. Then it doesn't wait for the user to open that
+     session. If two sessions fit, pick the one whose tmux session is named for the project, and say which you
+     picked. If none is running, tell the user which session to open. Don't ask a session to do what was refused here.
    Then record what is done with `ctxtree sweep clear <numbers>` (the numbers from the sweep you showed). Cleared
    items stay away until they change.
 

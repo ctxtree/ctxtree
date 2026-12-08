@@ -131,6 +131,9 @@ each is. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it propo
 line (`all`, `1 3`, `skip`), it does its part and tells you yours. `ctxtree sweep clear 2 3` marks items done; they stay
 away until they change. `ctxtree sweep mute cooled` stops showing a kind of loose end in this project.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
+With the plugin, a new session hears once a day (not on a day you swept) how many of the project's loose ends
+are someone's move, and Claude gets the list, so "what next?" has an answer. `nudge = off` turns it off with the
+fold's nudge. A stalled handoff is nudged by a message to its session when that session is running.
 
 The rest, mostly for the agent in the new session:
 

@@ -1286,6 +1286,53 @@ class Sweep(unittest.TestCase):
         mine = sorted(x["n"] for x in r["leaves"] if x["who"] == "me")[:2]
         self.assertIn(" Reply in words: all, skip, or which to do, as in `%d release, %d add a release path`." % tuple(mine), said)
 
+    def test_a_new_session_hears_the_moves_once_a_day_and_not_after_a_sweep(self):
+        from unittest import mock
+        mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli", "CTXTREE_NUDGE": "on"}).start()
+        self.addCleanup(mock.patch.stopall)
+        event = {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.app, "session_id": "zzzz9999"}
+        nudge = lambda now: ctxtree.sweep_nudge(event, now, root=self.root, handoffs=self.handoffs, running={})
+        out = nudge(self.now)
+        self.assertIn("ctxtree: 5 loose ends in app are someone's move (2 yours, 3 the agent's, on your yes), the oldest "
+                      "from ", out["systemMessage"])
+        self.assertIn("/ctxtree:sweep", out["systemMessage"])
+        told = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("- theirs: aaaa1111 asked you something, unanswered", told)
+        self.assertIn("- yours, on their yes: 1 commit since v0.1.0", told)
+        self.assertNotIn("Work on ice", told)  # waiting on others is no one's move here
+        self.assertIsNone(nudge(self.now + 3600))  # once a day
+        self.assertIsNotNone(nudge(self.now + 86400 + 60))  # the next day, again
+        r = ctxtree.sweep(self.app, root=self.root, now=self.now + 3 * 86400, handoffs=self.handoffs, running={})
+        ctxtree.remember_sweep(r)
+        self.assertIsNone(nudge(self.now + 3 * 86400 + 600))  # swept today: nothing to add
+        os.environ["CTXTREE_NUDGE"] = "off"
+        self.assertIsNone(nudge(self.now + 9 * 86400))
+        os.environ["CTXTREE_NUDGE"] = "on"
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"  # a program's run: no one to tell
+        self.assertIsNone(nudge(self.now + 9 * 86400))
+
+    def test_the_startup_hook_carries_the_nudge_beside_its_own_note(self):
+        from unittest import mock
+        said = {"systemMessage": "ctxtree: 1 loose end", "hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": "the moves"}}
+        mock.patch.object(ctxtree, "sweep_nudge", lambda event, now: dict(said)).start()
+        mock.patch.object(ctxtree, "ROOT", self.root).start()
+        self.addCleanup(mock.patch.stopall)
+        big = os.path.join(self.where, "dddd4444.jsonl")
+        e = dict(human("refactor the parser", 0), cwd=self.app, timestamp=iso(self.now - 60 * 400))
+        done = says("m1", "Done: the parser is split in two. " + "x" * 3000, 0)
+        done["timestamp"] = iso(self.now - 60 * 300)
+        done["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": 250000,
+                                                               "cache_creation_input_tokens": 0, "output_tokens": 10})
+        write_session(big, [e, done])
+        os.utime(big, (time.time() + 5, time.time() + 5))  # the newest log here: the big one, cooled
+        out = ctxtree.hook({"hook_event_name": "SessionStart", "source": "startup", "cwd": self.app,
+                            "session_id": "zzzz9999"}, now=self.now)
+        self.assertEqual(out["systemMessage"], "ctxtree: 1 loose end")
+        context = out["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(context.startswith("Earlier work in this folder is kept in full"))  # dddd4444: big, cooled
+        self.assertTrue(context.endswith("\n\nthe moves"))
+
     def test_cleared_stays_away_until_it_changes_and_muted_kinds_stay_away(self):
         import contextlib, io
         r = self.run_sweep()
