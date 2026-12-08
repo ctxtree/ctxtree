@@ -14,6 +14,10 @@ heading, and posts that section as the GitHub release.
   `ctxtree folds` lists the folds still waiting, and `--json` lets other tools show them (runwatch, a tmux tab);
   `ctxtree status --json` gives a session's own as `"fold"`.
 
+- **`ctxtree export` gives the tree to other tools.** It prints a session as JSON: its episodes, its turns, and in
+  each turn the agent's words and tool calls in order, each under the id `ctxtree open` takes, with its line in the
+  log. `--full` puts in each tool's output, so nothing is left out. FORMAT.md says how the ids are counted and kept
+  stable as a session grows, what each field holds, and how to import ctxtree from Python.
 - **`ctxtree show` names the thread a session sits in.** When a session carries on another (picked up with
   `ctxtree resume`, or folded and cleared) or is carried on by one, the folded view says so in one line, oldest
   first, marking this one: "One thread across 4 sessions, oldest first: e956eb01 > 5524df7d > 45d433df (this

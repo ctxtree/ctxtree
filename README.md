@@ -141,11 +141,15 @@ ctxtree search --here 'queue'  # every session in this folder from the last 30 d
 ctxtree pin t21               # keep a node in view: put back after every compaction, carried in every opening
 ctxtree standing             # what a compaction leaves in view: your latest words, the pins, the files edited
 ctxtree status --json        # warm or cooled, and what each way back costs, read fast from the end of each log
+ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
 ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds
 ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices
 ctxtree mcp                  # recall, search, open, show and report as an MCP server, for any MCP client
 ctxtree titles               # name each stretch of work in a few words (opt-in: asks Claude Haiku, see below)
 ```
+
+To build on ctxtree, see [FORMAT.md](https://github.com/ctxtree/ctxtree/blob/main/FORMAT.md): how the node ids are
+counted and kept stable, the fields `export` gives, and how to import it from Python.
 
 With the Claude Code plugin, it also works without a command: after a compaction Claude is told the dropped turns still
 open word for word, and after `/clear` on a big session the fresh one is pointed at the folded map of the one you
