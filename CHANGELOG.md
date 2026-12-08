@@ -5,6 +5,10 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **`ctxtree show` names the thread a session sits in.** When a session carries on another (picked up with
+  `ctxtree resume`, or folded and cleared) or is carried on by one, the folded view says so in one line, oldest
+  first, marking this one: "One thread across 4 sessions, oldest first: e956eb01 > 5524df7d > 45d433df (this
+  one) > a5456b2d". The opening a resumed or folded session starts from carries the same line.
 - **`ctxtree bench` asks your own questions too.** It finds the messages where you asked about earlier work (the
   fill's own cue), and has Claude Sonnet keep the ones that asked for a fact the agent's reply gave, with that
   reply as the known answer. Each is asked again as the session stood when you asked it. They're reported apart
