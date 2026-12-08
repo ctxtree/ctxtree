@@ -1217,7 +1217,9 @@ class Sweep(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
         self.root = os.path.join(self.dir.name, "projects")
-        self.app = os.path.join(self.dir.name, "app")
+        # the real path: a folder the sweep finds from the working directory is named as the system resolves it
+        # (on macOS the temporary folder is a link: /var -> /private/var)
+        self.app = os.path.join(os.path.realpath(self.dir.name), "app")
         os.makedirs(self.app)
         self.git = lambda *a: subprocess.run(["git", "-C", self.app, "-c", "user.email=t@example.com", "-c", "user.name=t",
                                               "-c", "commit.gpgsign=false", *a], capture_output=True, text=True, check=True)
@@ -1332,6 +1334,34 @@ class Sweep(unittest.TestCase):
         context = out["hookSpecificOutput"]["additionalContext"]
         self.assertTrue(context.startswith("Earlier work in this folder is kept in full"))  # dddd4444: big, cooled
         self.assertTrue(context.endswith("\n\nthe moves"))
+
+    def test_leaves_say_what_they_come_from_and_clear_by_id_for_a_tool(self):
+        import contextlib, io
+        from unittest import mock
+        r = self.run_sweep()
+        by = {x["kind"]: x for x in r["leaves"]}
+        self.assertEqual((by["ask"]["session"], by["ask"]["node"]), ("aaaa1111", "t1"))
+        self.assertEqual(by["cooled"]["session"], "dddd4444")
+        self.assertEqual(by["handoff-in"]["handoff"], "h1")
+        self.assertEqual(by["handoff-out"]["handoff"], "h2")
+        self.assertNotIn("node", ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=self.handoffs, running={},
+                                               quick=True)["leaves"][0])  # the yard's quick count reads no whole log
+        # a tool reads the field as JSON: that's not the person sweeping, so the numbers they saw keep their meaning
+        for name, value in (("ROOT", self.root), ("handoffs_now", lambda: self.handoffs), ("live", lambda: {})):
+            mock.patch.object(ctxtree, name, value).start()
+        self.addCleanup(mock.patch.stopall)
+        cwd = os.getcwd()
+        os.chdir(self.app)
+        self.addCleanup(os.chdir, cwd)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ctxtree.main(["sweep", "--json"])
+        self.assertEqual(len(json.loads(out.getvalue())["leaves"]), 6)
+        self.assertEqual(ctxtree.sweep_state(self.app)["runs"], [])
+        # and clears a leaf by its id, with no sweep shown
+        self.assertIn("Cleared 1", ctxtree.sweep_act(self.app, "clear", [by["cooled"]["id"]]))
+        self.assertNotIn("cooled", [x["kind"] for x in self.run_sweep()["leaves"]])
+        with self.assertRaises(SystemExit):
+            ctxtree.sweep_act(self.app, "clear", ["cooled:0000000000"])
 
     def test_cleared_stays_away_until_it_changes_and_muted_kinds_stay_away(self):
         import contextlib, io
