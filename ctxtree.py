@@ -567,6 +567,11 @@ def fold(s, tokens):
            % (s.id[:8], short(s.cwd), stamp(start), stamp(end), len(s.turns), len(eps)),
            "Folded, nothing lost. Open a node with `%s open %s <node>`: e3 is an episode, t12 a turn, t12.3 one tool "
            "call with its full input and output." % (ME, s.id[:8])]
+    ids = chain(s)
+    if len(ids) > 1:  # one thread across sessions: each picked up the one before it
+        out.append("One thread across %d sessions, oldest first: %s. Each carried on the one before it (`%s resume`, or "
+                   "a fold and /clear); `%s show <id>` maps any of them."
+                   % (len(ids), " > ".join(x + (" (this one)" if x == s.id[:8] else "") for x in ids), ME, ME))
     named = load_titles(s.id)
     lines_ = [episode_line(i, ep, named.get(span(ep))) for i, ep in enumerate(eps, 1)]
     if tokens is None:
@@ -2640,6 +2645,35 @@ def came_from(path, size=65536):
         return None
     m = CAME_FROM.search(head)
     return (m.group(1) or m.group(2)) if m else None
+
+
+def chain(s, most=12):
+    """The sessions this one sits among, oldest first, each carried on into the next (`ctxtree resume`, or a fold and
+    /clear): their ids' first 8, this one's included; [this one] alone when it carries on none and none carries it on"""
+    me = s.id[:8]
+    back, path, seen = [], s.path, {me}
+    while len(back) < most:
+        sid = came_from(path)
+        if not sid or sid in seen:
+            break
+        seen.add(sid)
+        back.append(sid)
+        path = find_session(sid)
+        if not path:
+            break
+    # the ones that carry it on are in its folder, and newer than it: only their first lines are read
+    since = os.path.getmtime(s.path) - 3600 if os.path.exists(s.path) else 0
+    heads = {os.path.basename(p)[:8]: came_from(p) for p in glob.glob(os.path.join(os.path.dirname(s.path), "*.jsonl"))
+             if p != s.path and os.path.getmtime(p) >= since}
+    ahead, at = [], me
+    while len(ahead) < most:
+        nxt = sorted(k for k, v in heads.items() if v == at and k not in seen)
+        if not nxt:
+            break
+        at = nxt[0]
+        seen.add(at)
+        ahead.append(at)
+    return list(reversed(back)) + [me] + ahead
 
 
 def resumed_from(path, size=65536):

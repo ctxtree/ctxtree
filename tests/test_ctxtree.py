@@ -888,6 +888,22 @@ class Fill(unittest.TestCase):
         self.assertIn("aaaa1111 t1", [n for n, _ in nodes])  # the session it continues, though four newer ones came first
         self.assertEqual(where[0], "the session this one was picked up from (aaaa1111)")
 
+    def test_show_names_the_thread_a_session_sits_in(self):
+        cleared = os.path.join(self.where, "cccc3333.jsonl")
+        handed = {"type": "attachment", "timestamp": ts(0), "attachment": {
+            "type": "hook_additional_context", "hookEvent": "SessionStart", "content": [
+                "This session continues session aaaa1111 (~/app), folded by ctxtree when the user cleared it."]}}
+        write_session(cleared, [handed, human("carry on", 1), says("m1", "Back on the tray icon.", 2)])
+        write_session(os.path.join(self.where, "dddd4444.jsonl"), [human(
+            "Read /x/opening-cccc3333.md first, all of it: it is a folded view of an earlier session in this folder "
+            "(cccc3333), whose work you are picking up.", 0), says("m1", "It left off at the tray icon.", 1)])
+        self.assertEqual(ctxtree.chain(ctxtree.Session(cleared)), ["aaaa1111", "cccc3333", "dddd4444"])
+        view = ctxtree.fold(ctxtree.Session(cleared), 2000)[0]
+        self.assertIn("One thread across 3 sessions, oldest first: aaaa1111 > cccc3333 (this one) > dddd4444.", view)
+        self.assertIn("aaaa1111 (this one) > cccc3333 > dddd4444", ctxtree.fold(ctxtree.Session(self.path), 2000)[0])
+        alone = ctxtree.fold(ctxtree.Session(os.path.join(self.where, "bbbb2222.jsonl")), 2000)[0]
+        self.assertNotIn("One thread", alone)  # a session no other carries on, and that carries on none
+
     def test_the_nodes_are_kept_between_messages(self):
         from unittest import mock
         first, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
