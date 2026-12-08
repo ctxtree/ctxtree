@@ -3,6 +3,23 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.2.15 (2026-12-09)
+
+- **A new session hears what's waiting in its project, once a day.** When a project has loose ends that are someone's
+  move (a question an agent left you, a cooled session, commits not released, a handoff to read), the first session
+  of the day there says how many in one line ("7 loose ends in sawbuck-public are someone's move (1 yours, 6 the
+  agent's, on your yes), the oldest from 5 days ago. /ctxtree:sweep clears them in one pass."), and Claude gets the
+  list, so "what next?" has an answer. It stays quiet on a day you swept, and for programs' runs. `nudge = off` in
+  `~/.config/ctxtree/config` turns it off.
+- **The sweep nudges a stalled handoff itself.** When a handoff to another session has stalled and that session is
+  running, `/ctxtree:sweep` sends it a message, rather than waiting for you to open it.
+- **Other tools can act on the sweep.** Each loose end in `ctxtree sweep --json` names where it comes from: the
+  session, the turn an open question was asked in, the handoff and its file. `ctxtree sweep clear <id>` takes a loose
+  end's id, which holds between runs where the numbers move, so a dashboard can offer "let it go" as one press.
+  `sweep --json` no longer counts as a sweep, so a tool reading it changes nothing you see.
+- **`ctxtree report` counts the fill:** how often it spoke, in how many sessions, and how much history it added. It
+  says so when the fill is off, or on and silent.
+
 ## 0.2.14 (2026-12-08)
 
 - **A fold waits for its own session's `/clear`, overnight too.** It was forgotten after 2 hours, so a fold made
