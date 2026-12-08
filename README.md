@@ -80,6 +80,8 @@ commands still running, pins, files edited) and its newest stretches of work, an
 Nothing is lost: every turn of the old one still opens word for word. The fold waits for `/clear` in that very
 session, overnight too (up to a week). Until it's picked up, the folded session says so when you come back to it,
 and a new session in the folder says a fold is waiting, so you can tell Claude to pick it up there.
+`ctxtree folds` lists the folds still waiting on this machine (`--json` for other tools to show, as `status --json`
+does for one session under "fold").
 Once a session's window passes 700k tokens, the
 plugin says so once, with what each message costs now and after a fold (`nudge = off` in `~/.config/ctxtree/config`
 turns that off).

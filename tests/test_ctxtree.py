@@ -1092,6 +1092,22 @@ class Fold(unittest.TestCase):
                               "cwd": APP}, now=self.now + 9 * 3600 + 60)
         self.assertNotIn("A FOLDED SESSION IS WAITING", (again or {}).get("systemMessage", ""))  # once a session
 
+    def test_other_tools_can_list_the_folds_waiting_for_their_clear(self):
+        import contextlib, io
+        s = ctxtree.Session(self.path)
+        ctxtree.fold_for_clear(s, APP, now=self.now, note="NOW: finish the tray icon.")
+        waiting = ctxtree.folds_waiting(now=self.now + 60)
+        self.assertEqual([(w["session"], w["cwd"], w["now"]) for w in waiting], [("aaaa1111", APP, "finish the tray icon.")])
+        self.assertTrue(os.path.exists(waiting[0]["opening"]))
+        self.assertEqual(ctxtree.status_of(self.path, "auto", now=self.now + 60)["fold"]["session"], "aaaa1111")
+        self.assertIsNone(ctxtree.status_of(os.path.join(self.where, "bbbb2222.jsonl"), "auto")["fold"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ctxtree.main(["folds", "--json"])
+        self.assertEqual(json.loads(out.getvalue())[0]["session"], "aaaa1111")
+        self.cleared()  # picked up: no longer waiting
+        self.assertEqual(ctxtree.folds_waiting(now=self.now + 120), [])
+
     def test_the_inline_part_keeps_to_what_a_hook_can_hold(self):
         rows = self.rows + [human("a long message " + "word " * 3000, 6 + k) for k in range(3)]
         s = write_session(self.path, rows)

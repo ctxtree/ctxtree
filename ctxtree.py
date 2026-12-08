@@ -1058,7 +1058,8 @@ def status_of(path, level, now=None):
     out = {"session": os.path.basename(path)[:-len(".jsonl")], "cwd": i["cwd"], "last": int(i["last"]), "ttl": TTL,
            "window": i["window"], "model": i["model"], "said": one_line(i["said"], 200),
            "warm_usd": money(i["window"], read), "cold_usd": money(i["window"], write),
-           "fresh_tokens": None, "fresh_usd": None}
+           "fresh_tokens": None, "fresh_usd": None,
+           "fold": next((x for x in folds_waiting(now) if x["session"] == os.path.basename(path)[:-len(".jsonl")]), None)}
     if i["last"] + TTL <= now and i["window"] >= 20000:
         try:
             out["fresh_tokens"] = opening_tokens(path, level)
@@ -1220,6 +1221,26 @@ def fold_mark(cwd):
         return None
 
 
+def folds_waiting(now=None):
+    """Every fold on this machine still waiting for its /clear, newest first, for other tools to show (runwatch,
+    deskblock, a tmux tab): its session, folder, when it was folded, where the whole view is and the note's NOW line.
+    `ctxtree folds --json` prints it; `ctxtree status --json` gives a session's own as "fold"."""
+    now, out = now or time.time(), []
+    for f in glob.glob(os.path.join(state_dir(), "fold-*.json")):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                m = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(m, dict) or now - m.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(m.get("path", "")):
+            continue
+        note = fold_note(m.get("note"))
+        out.append({"session": str(m.get("session") or ""), "cwd": m.get("cwd") or tail(m["path"])["cwd"],
+                    "folded_at": int(m["at"]), "opening": m.get("opening", ""), "told": m.get("told"),
+                    "now": next((ln[4:].strip() for ln in note.splitlines() if ln.startswith("NOW:")), "")})
+    return sorted(out, key=lambda x: -x["folded_at"])
+
+
 def cleared_from(path, size=16384):
     """The session a /clear started this one from, as Claude Code names it at the top of the new log (a derived-from
     line, via clear): its id, or None"""
@@ -1292,7 +1313,8 @@ def fold_for_clear(s, cwd=None, now=None, note=None):
     now = now or time.time()
     opening = write_opening(s, budget(level_in_force(), s))
     with os.fdopen(os.open(fold_file(cwd), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump({"session": s.id, "path": s.path, "opening": opening, "at": now, "note": fold_note(note)}, f)
+        json.dump({"session": s.id, "path": s.path, "opening": opening, "at": now, "note": fold_note(note),
+                   "cwd": os.path.abspath(cwd or s.cwd or os.getcwd())}, f)
     return opening, fold_block(s, opening, note=note)
 
 
@@ -1677,6 +1699,8 @@ def main(argv):
     p = sub.add_parser("recall")
     p.add_argument("question", nargs="+")
     p.add_argument("--days", type=int, default=30)
+    p = sub.add_parser("folds", help="folds still waiting for their /clear, on this machine")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("report")
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
@@ -1705,6 +1729,16 @@ def main(argv):
             out = None
         if out:
             print(json.dumps(out))
+        return 0
+    if a.verb == "folds":
+        rows = folds_waiting()
+        if a.json:
+            print(json.dumps(rows))
+        elif not rows:
+            print("No fold is waiting for a /clear.")
+        for r in rows if not a.json else []:
+            print("%s  %s  folded %s, waiting for /clear in it%s" % (r["session"][:8], short(r["cwd"] or "?"),
+                  ago(time.time() - r["folded_at"]), ("\n          NOW: " + one_line(r["now"], 110)) if r["now"] else ""))
         return 0
     if a.verb == "status":
         level = level_in_force(a.level)
