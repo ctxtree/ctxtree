@@ -86,6 +86,7 @@ To see what the fill does on your own sessions, rather than take our numbers for
 ```
 ctxtree bench              # questions about your sessions' earlier work, with and without the fill, graded blind
 ctxtree bench --reach      # free: how often the fill reaches the right stretch, no model involved
+ctxtree bench --yours      # only your own questions: the messages where you asked about earlier work
 ```
 
 It shows what it will send (excerpts of your sessions, masked, through your own claude command) and about what it
