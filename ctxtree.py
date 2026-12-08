@@ -2066,8 +2066,9 @@ def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask
     cands = {s.id: bench_candidates(s) for s, _, _ in found if yours[s.id] is None}
     to_pick = [sid for sid, c in cands.items() if c]
     n_q = 0 if yours_only else sum(len(kept[s.id]) if kept[s.id] else BENCH_QUESTIONS for s, _, _ in found)
-    # your own: as kept, or (not picked yet) about a third of the messages that refer back, as on ripcut (Dec 2026)
-    n_y = sum(len(yours[s.id]) if yours[s.id] is not None else len(cands[s.id]) // 3 for s, _, _ in found)
+    # your own: as kept, or (not picked yet) about one in fifteen of the messages that refer back (ripcut, Dec 2026:
+    # 10 of about 150, most of them asking for a judgment or a status, not a fact said earlier)
+    n_y = sum(len(yours[s.id]) if yours[s.id] is not None else round(len(cands[s.id]) / 15) for s, _, _ in found)
     grade, grader_name = (run, BENCH_MODEL) if run is not claude_run else \
         (lambda text: claude_run(text, BENCH_GRADER), BENCH_GRADER)
 
