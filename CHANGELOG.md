@@ -11,6 +11,8 @@ heading, and posts that section as the GitHub release.
   Until it's picked up, it says so plainly. In the folded session, a message typed instead of `/clear` hears that
   the fold is waiting and what each message re-reads (the first time, and again after time away). A new session in
   the folder hears that a fold is waiting, and Claude is told where it is, so "pick up the fold" works there.
+  `ctxtree folds` lists the folds still waiting, and `--json` lets other tools show them (runwatch, a tmux tab);
+  `ctxtree status --json` gives a session's own as `"fold"`.
 
 - **`ctxtree show` names the thread a session sits in.** When a session carries on another (picked up with
   `ctxtree resume`, or folded and cleared) or is carried on by one, the folded view says so in one line, oldest
