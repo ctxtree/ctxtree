@@ -1078,6 +1078,7 @@ def hook(event, now=None):
         out = fill_hook(event, now) or {}
         try:  # a word to you, beside what the fill adds for Claude; it never gets in the message's way
             out.update(fold_nudge(event, now) or {})
+            out.update(fold_waiting(event, now) or {})  # a fold not picked up comes first
         except (OSError, ValueError, KeyError, TypeError):
             pass
         return out or None
@@ -1110,6 +1111,12 @@ def hook(event, now=None):
         return after_clear(event, now)
     if event.get("source") != "startup":
         return None
+    try:
+        waiting = fold_waiting(event, now)
+    except (OSError, ValueError, KeyError, TypeError):
+        waiting = None
+    if waiting:
+        return waiting
     folder = os.path.join(ROOT, folder_key(os.path.abspath(event.get("cwd") or os.getcwd())))
     others = sorted((p for p in glob.glob(os.path.join(folder, "*.jsonl")) if os.path.getsize(p) > 2000 and
                      os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")), key=os.path.getmtime)
@@ -1127,7 +1134,8 @@ def hook(event, now=None):
 
 
 FOLD_INLINE = 9000  # characters a hook's context can hold inline: 8,927 arrived whole, 22,427 was saved to a file
-FOLD_HOURS = 2     # a fold not followed by /clear within this long is forgotten
+FOLD_HOURS = 2     # when the /clear can't say which session it cleared, a fold older than this is not used
+FOLD_DAYS = 7      # a fold waits this long for its own session's /clear: overnight, a weekend
 
 
 def fold_file(cwd):
@@ -1202,6 +1210,81 @@ def fold_block(s, opening, chars=FOLD_INLINE, note=None):
     return (head + mine + stands + tail_)[:chars]
 
 
+def fold_mark(cwd):
+    """The fold waiting for a /clear in this folder, or None"""
+    try:
+        with open(fold_file(cwd), encoding="utf-8") as f:
+            mark = json.load(f)
+        return mark if isinstance(mark, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def cleared_from(path, size=16384):
+    """The session a /clear started this one from, as Claude Code names it at the top of the new log (a derived-from
+    line, via clear): its id, or None"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(size).decode("utf-8", "replace")
+    except (OSError, TypeError):
+        return None
+    for line in head.splitlines()[:40]:
+        if '"derived-from"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        for x in e.get("sessions") or [] if isinstance(e, dict) else []:
+            if isinstance(x, dict) and x.get("via") == "clear" and x.get("id"):
+                return str(x["id"])
+    return None
+
+
+FOLD_AGAIN = 1800  # seconds: in the folded session, a prompt after this long away hears again that the fold waits
+
+
+def fold_waiting(event, now):
+    """A fold not picked up, said plainly. In the folded session (a prompt typed instead of /clear): the first time,
+    and again after time away. In a new session in its folder: once, with where the fold is, so Claude can pick it up
+    if the user carries on that work. None otherwise."""
+    mark = fold_mark(event.get("cwd"))
+    if not mark or now - mark.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(mark.get("path", "")):
+        return None
+    sid, folded = str(event.get("session_id") or ""), str(mark.get("session") or "")
+    when = "%s, %s" % (time.strftime("%H:%M", time.localtime(mark["at"])), ago(now - mark["at"]))
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        if not sid or sid[:8] != folded[:8] or str(event.get("prompt") or "").lstrip().startswith("/"):
+            return None
+        last = tail(mark["path"])
+        if mark.get("told") and now - max(mark["told"], last["last"] or 0) < FOLD_AGAIN:
+            return None
+        mark["told"] = int(now)
+        with open(fold_file(event.get("cwd")) + ".new", "w", encoding="utf-8") as f:
+            json.dump(mark, f)
+        os.replace(fold_file(event.get("cwd")) + ".new", fold_file(event.get("cwd")))
+        read = READ.get(last["model"] or "")
+        cost = " (about $%.2f at list price)" % (last["window"] * read / 1e6) if read and last["window"] else ""
+        return {"systemMessage": "ctxtree: THIS SESSION IS FOLDED AND WAITING (folded %s). Type /clear to carry it over "
+                                 "into a fresh session. Every message here re-reads its %dk tokens%s; anything said "
+                                 "here after the fold comes over too." % (when, last["window"] // 1000, cost)}
+    if event.get("source") == "startup" and sid[:8] != folded[:8] and mark.get("told_new") != sid:
+        mark["told_new"] = sid
+        with open(fold_file(event.get("cwd")) + ".new", "w", encoding="utf-8") as f:
+            json.dump(mark, f)
+        os.replace(fold_file(event.get("cwd")) + ".new", fold_file(event.get("cwd")))
+        note = fold_note(mark.get("note"))
+        now_line = next((ln for ln in note.splitlines() if ln.startswith("NOW:")), "")
+        return {"systemMessage": "ctxtree: A FOLDED SESSION IS WAITING HERE: %s, folded %s, was never picked up. Say "
+                                 "\"pick up the fold\" and Claude reads it, or /clear in that session." % (folded[:8], when),
+                "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
+                    "Session %s in this folder was folded %s, to be carried on after a /clear, and was never picked up. "
+                    "If the user wants to carry on that work (they may say \"pick up the fold\"), read %s first: its "
+                    "note, its last turns and a map of the rest, with how to open any part word for word. Otherwise "
+                    "leave it.%s" % (folded[:8], when, mark.get("opening", ""), "\n\n" + now_line if now_line else ""))}}
+    return None
+
+
 def fold_for_clear(s, cwd=None, now=None, note=None):
     """Fold a session for the /clear that follows: its opening written, and a mark that the next /clear here carries
     it over in full (inline what fits, the rest a read away), with the session's own note if it wrote one. Returns
@@ -1217,14 +1300,21 @@ def after_clear(event, now):
     """After /clear: a session folded with `ctxtree fold` comes over in full (inline what a hook can hold, the rest a
     read away). Otherwise, if the session just cleared here was big, its folded map, ready for the fresh session to
     read if the next message carries on that work. Nothing is read unless it's needed."""
-    try:
-        with open(fold_file(event.get("cwd")), encoding="utf-8") as f:
-            mark = json.load(f)
-        os.remove(fold_file(event.get("cwd")))  # one fold, one clear
-    except (OSError, ValueError):
-        mark = None
-    if mark and now - mark.get("at", 0) <= FOLD_HOURS * 3600 and os.path.exists(mark.get("path", "")) \
-            and mark.get("session") != event.get("session_id"):
+    mark = fold_mark(event.get("cwd"))
+    cleared = cleared_from(event.get("transcript_path") or "")
+    if mark:
+        age = now - mark.get("at", 0)
+        own = cleared is not None and cleared[:8] == str(mark.get("session"))[:8]
+        # the fold is for this clear: its own session's (however long after), or within the hours when the clear
+        # can't say which session it was. Another session's clear leaves it waiting for its own.
+        use = (own and age <= FOLD_DAYS * 86400) or (cleared is None and age <= FOLD_HOURS * 3600)
+        if use or cleared is None or age > FOLD_DAYS * 86400:
+            try:
+                os.remove(fold_file(event.get("cwd")))  # one fold, one clear
+            except OSError:
+                pass
+        mark = mark if use else None
+    if mark and os.path.exists(mark.get("path", "")) and mark.get("session") != event.get("session_id"):
         s = Session(mark["path"])
         try:  # written again: the session went on after the fold (its last turns, the reply that sent the user here)
             opening = write_opening(s, budget(level_in_force(), s))
@@ -1708,7 +1798,8 @@ def main(argv):
               "characters, what a hook can hold), and the whole folded view is a read away: %s\n" % (
                   s.id[:8], len(s.turns), s.window // 1000, len(block), short(opening, 120)))
         print(block)
-        print("\nNow type /clear in that session. The fold is kept for %d hours." % FOLD_HOURS)
+        print("\nNow type /clear in that session. The fold waits for it, overnight too (up to %d days); until then, "
+              "this folder's sessions say a fold is waiting." % FOLD_DAYS)
         return 0
     if a.verb == "fill":
         if a.args in (["on"], ["off"]):

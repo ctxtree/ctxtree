@@ -1049,6 +1049,49 @@ class Fold(unittest.TestCase):
         ctxtree.fold_for_clear(s, APP, now=self.now)
         self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "aaaa1111", "cwd": APP}, now=self.now + 60))
 
+    def clear_from(self, old, new="new99999", now=None):
+        """A /clear of session `old`, as Claude Code starts the new log: derived-from names the session it cleared"""
+        path = os.path.join(self.where, new + ".jsonl")
+        write_session(path, [{"type": "derived-from", "v": 1, "sessionId": new,
+                              "sessions": [{"type": "claude_code_session", "id": old, "via": "clear"}]}])
+        return ctxtree.hook({"source": "clear", "session_id": new, "cwd": APP, "transcript_path": path}, now=now)
+
+    def test_a_fold_waits_overnight_for_its_own_clear_and_not_anothers(self):
+        s = ctxtree.Session(self.path)
+        ctxtree.fold_for_clear(s, APP, now=self.now)
+        other = self.clear_from("bbbb2222", "new11111", now=self.now + 3600)  # another session cleared meanwhile
+        self.assertNotIn("folded aaaa1111", (other or {}).get("systemMessage", ""))
+        self.assertTrue(os.path.exists(ctxtree.fold_file(APP)))  # still waiting for its own
+        out = self.clear_from("aaaa1111", now=self.now + 10 * 3600)  # the next morning, past the old two hours
+        self.assertIn("folded aaaa1111", out["systemMessage"])
+        self.assertTrue(out["hookSpecificOutput"]["additionalContext"].startswith("This session continues session aaaa1111"))
+        self.assertFalse(os.path.exists(ctxtree.fold_file(APP)))  # used once
+        ctxtree.fold_for_clear(s, APP, now=self.now)
+        late = self.clear_from("aaaa1111", "new22222", now=self.now + (ctxtree.FOLD_DAYS + 1) * 86400)
+        self.assertNotIn("folded aaaa1111", (late or {}).get("systemMessage", ""))  # a week on: forgotten
+
+    def test_a_fold_not_picked_up_says_so_in_its_session_and_in_a_new_one(self):
+        s = ctxtree.Session(self.path)
+        ctxtree.fold_for_clear(s, APP, now=self.now, note="NOW: finish the tray icon.\nOPEN: none")
+        prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "ok one more thing", "transcript_path": self.path,
+                  "session_id": "aaaa1111", "cwd": APP}
+        said = ctxtree.hook(prompt, now=self.now + 60)["systemMessage"]
+        self.assertIn("THIS SESSION IS FOLDED AND WAITING", said)
+        self.assertIn("Type /clear to carry it over", said)
+        self.assertNotIn("systemMessage", ctxtree.hook(prompt, now=self.now + 120) or {})  # not on every message
+        later = ctxtree.hook(prompt, now=self.now + 120 + ctxtree.FOLD_AGAIN + 3600)  # back after time away
+        self.assertIn("FOLDED AND WAITING", later["systemMessage"])
+        start = ctxtree.hook({"hook_event_name": "SessionStart", "source": "startup", "session_id": "new33333",
+                              "cwd": APP}, now=self.now + 9 * 3600)  # the next morning, a new terminal
+        self.assertIn("A FOLDED SESSION IS WAITING HERE: aaaa1111", start["systemMessage"])
+        context = start["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("pick up the fold", context)
+        self.assertIn(ctxtree.fold_mark(APP)["opening"], context)  # where the fold is, for Claude to read
+        self.assertIn("NOW: finish the tray icon.", context)
+        again = ctxtree.hook({"hook_event_name": "SessionStart", "source": "startup", "session_id": "new33333",
+                              "cwd": APP}, now=self.now + 9 * 3600 + 60)
+        self.assertNotIn("A FOLDED SESSION IS WAITING", (again or {}).get("systemMessage", ""))  # once a session
+
     def test_the_inline_part_keeps_to_what_a_hook_can_hold(self):
         rows = self.rows + [human("a long message " + "word " * 3000, 6 + k) for k in range(3)]
         s = write_session(self.path, rows)

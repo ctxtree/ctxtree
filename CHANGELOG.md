@@ -5,6 +5,13 @@ heading, and posts that section as the GitHub release.
 
 ## 0.2.14 (2026-12-08)
 
+- **A fold waits for its own session's `/clear`, overnight too.** It was forgotten after 2 hours, so a fold made
+  before bed was gone by morning. Claude Code names the session a `/clear` came from at the top of the new log, so
+  the fold now waits for that session's clear, up to a week, and a clear in another session leaves it waiting.
+  Until it's picked up, it says so plainly. In the folded session, a message typed instead of `/clear` hears that
+  the fold is waiting and what each message re-reads (the first time, and again after time away). A new session in
+  the folder hears that a fold is waiting, and Claude is told where it is, so "pick up the fold" works there.
+
 - **`ctxtree show` names the thread a session sits in.** When a session carries on another (picked up with
   `ctxtree resume`, or folded and cleared) or is carried on by one, the folded view says so in one line, oldest
   first, marking this one: "One thread across 4 sessions, oldest first: e956eb01 > 5524df7d > 45d433df (this

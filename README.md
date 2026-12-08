@@ -77,7 +77,10 @@ ctxtree fold     # or /ctxtree:fold in the session; then /clear
 The fresh session starts with the old one's own note (with `/ctxtree:fold`, Claude writes it: now, decisions and why,
 your rules, what's open), what the old one stands on (your latest words, Claude's last words before and after them,
 commands still running, pins, files edited) and its newest stretches of work, and the whole folded view a read away.
-Nothing is lost: every turn of the old one still opens word for word. Once a session's window passes 700k tokens, the
+Nothing is lost: every turn of the old one still opens word for word. The fold waits for `/clear` in that very
+session, overnight too (up to a week). Until it's picked up, the folded session says so when you come back to it,
+and a new session in the folder says a fold is waiting, so you can tell Claude to pick it up there.
+Once a session's window passes 700k tokens, the
 plugin says so once, with what each message costs now and after a fold (`nudge = off` in `~/.config/ctxtree/config`
 turns that off).
 
