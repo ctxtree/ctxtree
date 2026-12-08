@@ -163,6 +163,56 @@ class Fixture(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ctxtree.main(["open", self.path, "t3", "--upto", "t2"])
 
+    def test_export_holds_the_tree_under_the_node_ids_open_takes(self):
+        x = ctxtree.export(self.s)
+        self.assertEqual(x["format"], "ctxtree/1")
+        self.assertEqual(x["session"]["id"], "abcdef12-0000-0000-0000-000000000000")
+        self.assertEqual(x["session"]["agent"], "claude")
+        self.assertEqual([(e["node"], e["first"], e["last"]) for e in x["episodes"]],
+                         [("e1", "t1", "t1"), ("e2", "t2", "t2"), ("e3", "t3", "t3"), ("e4", "t4", "t5")])
+        self.assertEqual(x["episodes"][0]["commits"], 1)
+        self.assertEqual(x["episodes"][0]["edited"], ["/repo/src/tray.rs"])
+        self.assertEqual([(t["node"], t["episode"], t["who"]) for t in x["turns"]],
+                         [("t1", "e1", "you"), ("t2", "e2", "you"), ("t3", "e3", "you"), ("t4", "e4", "you"),
+                          ("t5", "e4", "task")])
+        self.assertTrue(x["turns"][3]["after_compaction"])
+        t1 = x["turns"][0]
+        self.assertEqual(t1["words"], "fix the tray icon")
+        self.assertEqual(t1["items"][0], {"type": "text", "text": "Looking at the tray code."})
+        self.assertEqual([i["node"] for i in t1["items"] if i["type"] == "call"], ["t1.1", "t1.2", "t1.3"])
+        self.assertEqual(t1["notes"][0]["text"], "Stop hook feedback: all good")
+        # every node in it opens, and a call points at its lines in the log
+        nodes = [e["node"] for e in x["episodes"]] + [t["node"] for t in x["turns"]] + \
+            [i["node"] for t in x["turns"] for i in t["items"] if i["type"] == "call"]
+        self.assertTrue(all(ctxtree.open_node(self.s, n) for n in nodes))
+        with open(self.path) as f:
+            log = f.read().splitlines()
+        read = t1["items"][1]
+        self.assertEqual(read["input"], {"file_path": "/repo/src/tray.rs"})
+        self.assertIn('"u1"', log[read["line"] - 1])
+        self.assertIn('"tool_use_id": "u1"', log[read["result_line"] - 1])
+
+    def test_export_leaves_outputs_out_unless_full_and_keeps_them_exact(self):
+        brief = ctxtree.export(self.s)["turns"][1]["items"]
+        self.assertNotIn("output", brief[1])
+        self.assertEqual(brief[1]["output_chars"], len(BIG))
+        self.assertTrue(brief[0]["error"])
+        whole = ctxtree.export(self.s, full=True)
+        self.assertEqual(whole["turns"][1]["items"][1]["output"], BIG)
+        self.assertEqual(whole["turns"][0]["items"][1]["output"], "line1\nline2\nSECRET_WORD here\n")
+        calls = [i for t in whole["turns"] for i in t["items"] if i["type"] == "call"]
+        self.assertEqual(len(calls), ctxtree.check(self.s)["calls"])  # lossless: every call the log holds
+
+    def test_export_on_the_command_line_with_upto(self):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ctxtree.main(["export", self.path, "--json", "--upto", "t3"])
+        x = json.loads(out.getvalue())
+        self.assertEqual([t["node"] for t in x["turns"]], ["t1", "t2"])
+        self.assertEqual(x["session"]["upto"], "t3")
+        self.assertEqual(x["session"]["thread"], ["abcdef12"])
+
     def test_prime_tells_the_new_session_how_to_open_and_search(self):
         p = ctxtree.prime(self.s)[0]
         self.assertIn("open abcdef12 <node>", p)

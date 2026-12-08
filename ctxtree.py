@@ -16,6 +16,7 @@ For Claude and other tools:
   ctxtree show [--opening]      the folded view: the map, then recent turns word for word (or the exact opening)
   ctxtree open NODE             e3 an episode, t12 a turn, t12.3 one tool call with its full input and output
   ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
+  ctxtree export [--full]       the session's tree as JSON under its node ids, for other tools to build on
   ctxtree recall QUESTION       what this folder's sessions (Claude Code's and Codex's) say about a question
   ctxtree init [--write]        set ctxtree up for each agent here (Claude Code, Codex, any MCP client)
   ctxtree bench [--reach]       how much the fill helps on your own sessions, graded blind (--reach: free)
@@ -625,6 +626,50 @@ def open_node(s, node):
                       json.dumps(x.args, indent=1, ensure_ascii=False),
                       "output%s:" % (" (an error)" if x.error else ""),
                       x.result if x.result is not None else "(no result recorded)"])
+
+
+FORMAT = "ctxtree/1"  # the export's format: FORMAT.md in the repository says what each field holds
+
+
+def export(s, full=False, upto=None):
+    """The session's tree as plain data, in the format FORMAT.md describes: its episodes, its turns and, in each turn,
+    the agent's words and its tool calls in order, each under its node id. Exact, like `open`: nothing is masked. A
+    tool's output is left out unless `full` (its size and its line in the log say where it is); `upto` only records
+    the turn the caller cut the session before."""
+    eps = s.episodes()
+    in_ep = {t.node: "e%d" % i for i, ep in enumerate(eps, 1) for t in ep}
+    named = load_titles(s.id)
+
+    def edited(turns):
+        out = []
+        for t in turns:
+            for c in t.calls():
+                f = c.args.get(EDITS.get(c.name, ""))
+                if isinstance(f, str) and f and f not in out:
+                    out.append(f)
+        return out
+
+    def call(c):
+        x = {"type": "call", "node": c.node, "id": c.id, "name": c.name, "input": c.args, "line": c.line,
+             "result_line": c.result_line, "error": c.error,
+             "output_chars": len(c.result) if c.result is not None else None}
+        if full:
+            x["output"] = c.result
+        return x
+
+    return {
+        "format": FORMAT, "ctxtree": __version__,
+        "session": {"id": s.id, "agent": agent_of(s.path), "log": s.path, "cwd": s.cwd, "model": s.model,
+                    "window": s.window, "chars": s.chars, "start": s.turns[0].t0 if s.turns else None,
+                    "end": s.turns[-1].t1 if s.turns else None, "thread": chain(s), "upto": upto},
+        "episodes": [{"node": "e%d" % i, "first": ep[0].node, "last": ep[-1].node, "start": ep[0].t0,
+                      "end": ep[-1].t1, "title": named.get(span(ep)), "commits": sum(t.commits for t in ep),
+                      "edited": edited(ep)} for i, ep in enumerate(eps, 1)],
+        "turns": [{"node": t.node, "episode": in_ep[t.node], "who": t.who, "words": t.words, "line": t.line,
+                   "start": t.t0, "end": t.t1, "after_compaction": t.after_compact, "commits": t.commits,
+                   "items": [{"type": "text", "text": x} if k == "text" else call(x) for k, x in t.items],
+                   "notes": [{"line": n, "text": w} for n, w in t.notes]} for t in s.turns],
+    }
 
 
 def search(s, pattern, most=50):
@@ -1670,6 +1715,10 @@ def main(argv):
     p.add_argument("session", nargs="?")
     p.add_argument("--dry-run", action="store_true", help="write the opening and print the command, but don't start")
     sub.add_parser("open", parents=[upto]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    p = sub.add_parser("export", parents=[upto], help="the session's tree as JSON, for other tools (FORMAT.md)")
+    p.add_argument("session", nargs="?")
+    p.add_argument("--json", action="store_true", help="the only form there is; accepted so scripts can say so")
+    p.add_argument("--full", action="store_true", help="put each tool call's output in too")
     sub.add_parser("pin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
     sub.add_parser("unpin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
     sub.add_parser("standing").add_argument("session", nargs="?")
@@ -1913,6 +1962,8 @@ def main(argv):
         print(card(s, level_in_force(getattr(a, "level", None)), live(), named=session is not None))
     elif a.verb == "resume":
         return resume(s, tokens_for(a.level, s)[1], a.dry_run, a.upto, level_in_force(a.level))
+    elif a.verb == "export":
+        print(json.dumps(export(s, full=a.full, upto=a.upto), ensure_ascii=False))
     elif a.verb == "show" and not a.opening:
         print(masked(fold(s, tokens_for(a.level, s)[1])[0]))
     elif a.verb in ("show", "prime"):
