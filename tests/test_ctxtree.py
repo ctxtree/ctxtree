@@ -1217,7 +1217,9 @@ class Sweep(unittest.TestCase):
         state.start()
         self.addCleanup(state.stop)
         self.root = os.path.join(self.dir.name, "projects")
-        self.app = os.path.join(self.dir.name, "app")
+        # the real path: a folder the sweep finds from the working directory is named as the system resolves it
+        # (on macOS the temporary folder is a link: /var -> /private/var)
+        self.app = os.path.join(os.path.realpath(self.dir.name), "app")
         os.makedirs(self.app)
         self.git = lambda *a: subprocess.run(["git", "-C", self.app, "-c", "user.email=t@example.com", "-c", "user.name=t",
                                               "-c", "commit.gpgsign=false", *a], capture_output=True, text=True, check=True)
