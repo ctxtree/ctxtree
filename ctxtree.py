@@ -9,7 +9,7 @@ For you:
   ctxtree fill on|off           add the history a message points at to it (opt-in); `fill "<message>"` to see
   ctxtree fold                  fold this session for the /clear that follows: it comes over whole, nothing lost
   ctxtree fold --note -         and carry the session's own note over (now, decisions, rules, open), from stdin
-  ctxtree report [--days N]     how often you went back to a cooled session lately, and what that cost
+  ctxtree report [--days N]     how often you went back to a cooled session lately, what that cost, how often the fill spoke
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
 For Claude and other tools:
@@ -2701,7 +2701,35 @@ def report(days=7, root=None, now=None, only=None):
             look["compacted_looked"] += looked_after > 0
     lapses.sort(key=lambda x: -x["usd"])
     return {"days": days, "spend_usd": spend, "lapses": len(lapses), "lapse_usd": sum(x["usd"] for x in lapses),
-            "biggest": lapses[:3], "looking": look}
+            "biggest": lapses[:3], "looking": look, "fill": fill_count(since, now, only)}
+
+
+def fill_count(since, now, only=None):
+    """How often the fill spoke between `since` and `now`, from the line it writes each time to fill.log: messages,
+    sessions, excerpts and tokens added; `only`: one folder's sessions. Whether it is on, too."""
+    out, seen = {"on": fill_on(), "spoke": 0, "sessions": 0, "excerpts": 0, "tokens": 0}, set()
+    mine = {os.path.basename(p)[:8] for p in glob.glob(os.path.join(only, "*.jsonl"))} if only else None
+    try:
+        with open(os.path.join(state_dir(), "fill.log"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    x = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(x, dict) or not isinstance(x.get("t"), (int, float)) or not since <= x["t"] <= now:
+                    continue
+                sid = str(x.get("session") or "")
+                if mine is not None and sid not in mine:
+                    continue
+                num = lambda k, x=x: x.get(k) if isinstance(x.get(k), int) else 0
+                out["spoke"] += 1
+                out["excerpts"] += num("excerpts")
+                out["tokens"] += num("chars") // CHARS
+                seen.add(sid)
+    except OSError:
+        pass
+    out["sessions"] = len(seen)
+    return out
 
 
 def say_report(r):
@@ -2733,6 +2761,17 @@ def say_report(r):
             more.append("Of %d compacted, %d looked back after the compaction." % (lk["compacted"], lk["compacted_looked"]))
         if more:
             out.append("  " + " ".join(more))
+    fl = r.get("fill") or {}
+    if fl.get("spoke"):
+        out += ["", "The fill%s spoke on %d message%s in %d session%s, adding about %s tokens of history the agent could "
+                    "no longer see (%d excerpts)." % (
+                        "" if fl.get("on") else ", off now,", fl["spoke"], "" if fl["spoke"] == 1 else "s",
+                        fl["sessions"], "" if fl["sessions"] == 1 else "s",
+                        "%dk" % round(fl["tokens"] / 1000) if fl["tokens"] >= 1000 else fl["tokens"], fl["excerpts"])]
+    elif fl.get("on"):
+        out += ["", "The fill is on and didn't speak: no message referred back to history the agent could no longer see."]
+    elif fl:
+        out += ["", "The fill is off: `%s fill on` adds the history a message points at to it." % YOU]
     return "\n".join(out)
 
 
