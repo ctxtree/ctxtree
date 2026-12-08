@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.2.14 (2026-12-08)
 
 - **`ctxtree show` names the thread a session sits in.** When a session carries on another (picked up with
   `ctxtree resume`, or folded and cleared) or is carried on by one, the folded view says so in one line, oldest
