@@ -13,6 +13,7 @@ send it.
 |---|---|
 | `t12` | The 12th turn in the session. |
 | `t12.3` | The 3rd tool call in turn 12. |
+| `t12.3.7` | The 7th tool call made by the subagent that call `t12.3` started. |
 | `e3` | The 3rd episode, a stretch of work: one or more turns in a row. |
 
 **Turns.** A turn starts at each message that sets the agent working:
@@ -34,6 +35,13 @@ the order of the log.
 
 **Tool calls.** They are numbered from 1 within their turn, in the order the log holds them. A call is counted once,
 however often the log repeats it.
+
+**Subagents.** Claude Code keeps each subagent's work in a log of its own, in `<session>/subagents/`, with a meta
+file that names the tool call that started it. The session's log holds only that call and the report. A subagent's
+tool calls are numbered from 1 under the call that started it, in the order its log holds them: `t12.3.7`. A
+subagent can start its own, one level further: `t12.3.7.2`. A fork's log opens with a copy of its parent's history,
+and its calls are counted from after the call that forked it. A subagent that no tool call started (a skill run as
+a fork from a slash command) has no place in the tree yet; `ctxtree check` counts it and says so.
 
 **Episodes.** The first turn starts episode `e1`. A new episode starts at a turn that:
 - comes more than 45 minutes after the turn before it ended,
@@ -116,6 +124,7 @@ Times are Unix seconds (UTC), and any of them can be `null`. Line numbers count 
 | `items[].error` | Whether the tool reported an error. |
 | `items[].output_chars` | The output's length, or `null` when no result was recorded. |
 | `items[].output` | The output, exactly (only with `--full`). |
+| `items[].agent` | On a call that started a subagent whose log is kept: its `id`, `kind` (such as `general-purpose` or `fork`), `description`, its `log`, and its own `items` in the same shape. Line numbers inside it count that log's lines. |
 | `turns[].notes` | Text injected into the turn, such as skills, hook feedback and the context a hook added, with its line. Context a hook adds before the first turn is on `t1`. |
 
 ## From Python

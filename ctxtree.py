@@ -14,7 +14,7 @@ For you:
 
 For Claude and other tools:
   ctxtree show [--opening]      the folded view: the map, then recent turns word for word (or the exact opening)
-  ctxtree open NODE             e3 an episode, t12 a turn, t12.3 one tool call with its full input and output
+  ctxtree open NODE             e3 an episode, t12 a turn, t12.3 one tool call in full, t12.3.7 one its subagent made
   ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
   ctxtree export [--full]       the session's tree as JSON under its node ids, for other tools to build on
   ctxtree recall QUESTION       what this folder's sessions (Claude Code's and Codex's) say about a question
@@ -179,10 +179,25 @@ def hook_context(e):
 
 
 class Call:
-    def __init__(self, cid, name, args, line, turn):
+    def __init__(self, cid, name, args, line, turn, node=None):
         self.id, self.name, self.args, self.line, self.turn = cid, name, args, line, turn
-        self.node = "%s.%d" % (turn.node, sum(1 for k, _ in turn.items if k == "call") + 1)
+        self.node = node or "%s.%d" % (turn.node, sum(1 for k, _ in turn.items if k == "call") + 1)
         self.result, self.result_line, self.error = None, None, False
+        self.log = None       # the subagent's log that holds this call; None: the session's own
+        self.up = None        # the call whose subagent made this one; None: the session's own call
+        self.has_sub = False  # it started a subagent whose own log is kept (Session.sub reads it)
+        self.sub = None       # that subagent's work once read; False once looked for and not found
+
+
+class Sub:
+    """A subagent's work, under the tool call that started it: the words it wrote and the tool calls it made, in order.
+    Claude Code keeps a log for each subagent beside the session's own, which holds only the call and its report."""
+    def __init__(self, path, meta):
+        self.path, self.meta, self.items, self.prompt = path, meta, [], ""
+        self.id = os.path.basename(path)[len("agent-"):-len(".jsonl")]
+
+    def calls(self):
+        return [x for k, x in self.items if k == "call"]
 
 
 class Turn:
@@ -277,6 +292,7 @@ class Session:
         self.path, self.id = path, os.path.basename(path)[:-len(".jsonl")]
         self.turns, self.orphans, self.cwd, self.chars, self.window, self.model = [], 0, None, 0, 0, None
         self.notices = {}  # a background command's notice that it ended: its call's id, or task:<its id> -> when
+        self._subs = None  # its subagents' logs, by the tool call that started each: found when first asked for
         calls, seen, compacted, cur = {}, set(), False, None
         own = {}  # what another agent's log says of itself
         early = []  # what hooks added before the first turn (a session's start): the first turn's notes
@@ -372,6 +388,87 @@ class Session:
         if own.get("id"):  # another agent's log (Codex CLI's): its id, window and model come from its own fields
             self.id, self.window = own["id"], own.get("window") or self.window
             self.model = own.get("model") or self.model
+        if calls and os.path.isdir(os.path.join(path[:-len(".jsonl")], "subagents")):
+            subs = self.subagents()
+            for c in calls.values():
+                c.has_sub = c.id in subs
+
+    def subagents(self):
+        """This session's subagent logs, by the tool call that started each: {tool_use id: (log, its meta file's
+        fields)}. Claude Code keeps them in <session>/subagents/, each with a meta file that names the call."""
+        if self._subs is None:
+            self._subs = {}
+            for m in sorted(glob.glob(os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-*.meta.json"))):
+                log = m[:-len(".meta.json")] + ".jsonl"
+                try:
+                    with open(m, encoding="utf-8") as f:
+                        meta = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(meta, dict) and os.path.exists(log):  # a fork has no call: kept under its own name
+                    self._subs[meta.get("toolUseId") or "none:" + os.path.basename(log)] = (log, meta)
+        return self._subs
+
+    def sub(self, call):
+        """The subagent a tool call started, read from its own log the first time it's asked for; None if none"""
+        if call.sub is None:
+            got = self.subagents().get(call.id)
+            try:
+                call.sub = self.read_sub(call, *got) if got else False
+            except OSError:
+                call.sub = False
+        return call.sub or None
+
+    def read_sub(self, parent, path, meta):
+        sub, calls, seen = Sub(path, meta), {}, set()
+        above, c = {path}, parent  # the logs this one hangs under: none of them is read again beneath it
+        while c is not None:
+            above.add(c.log)
+            c = c.up
+        for line_no, e in entries(path):
+            if e.get("type") not in ("user", "assistant"):
+                continue
+            message = e.get("message") if isinstance(e.get("message"), dict) else {}
+            content = message.get("content")
+            if e.get("type") == "user":
+                results = [x for x in content if isinstance(x, dict) and x.get("type") == "tool_result"] \
+                    if isinstance(content, list) else []
+                for x in results:
+                    c = calls.get(x.get("tool_use_id"))
+                    if c is not None:
+                        c.result, c.result_line, c.error = text_of(x.get("content")), line_no, bool(x.get("is_error"))
+                if not results and not sub.prompt:
+                    sub.prompt = text_of(content)  # what it was asked: the call's own input holds it too
+                continue
+            for x in content if isinstance(content, list) else []:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type") == "text" and (x.get("text") or "").strip():
+                    if (message.get("id"), x["text"]) not in seen:
+                        seen.add((message.get("id"), x["text"]))
+                        sub.items.append(("text", x["text"]))
+                elif x.get("type") == "tool_use" and x.get("id") == parent.id:
+                    # a fork's log opens with a copy of its parent's history, up to the call that forked it: its own
+                    # work is what comes after
+                    sub.items, calls, seen = [], {}, set()
+                elif x.get("type") == "tool_use" and x.get("id") not in calls:
+                    c = Call(x.get("id"), x.get("name") or "?", x.get("input") if isinstance(x.get("input"), dict) else {},
+                             line_no, parent.turn, node="%s.%d" % (parent.node, len(calls) + 1))
+                    c.log, c.up = path, parent
+                    c.has_sub = self.subagents().get(c.id, (None,))[0] not in above | {None}  # it can start its own
+                    calls[c.id] = c
+                    sub.items.append(("call", c))
+        return sub
+
+    def every_call(self):
+        """Each tool call in order, a subagent's own right after the call that started it (and theirs after those)"""
+        def under(calls):
+            for c in calls:
+                yield c
+                if c.has_sub and self.sub(c):
+                    yield from under(self.sub(c).calls())
+        for turn in self.turns:
+            yield from under(turn.calls())
     def episodes(self):
         """Turns split into stretches of work: a new one after a pause, a compaction or a commit"""
         eps, prev = [], None
@@ -387,13 +484,15 @@ class Session:
         return (self.turns[-1].t1 if self.turns else None) or os.path.getmtime(self.path)
 
     def find(self, node):
-        m = re.fullmatch(r"t(\d+)(?:\.(\d+))?", node)
+        m = re.fullmatch(r"t(\d+)((?:\.\d+)*)", node)
         if m and 0 < int(m.group(1)) <= len(self.turns):
-            turn = self.turns[int(m.group(1)) - 1]
-            if m.group(2) is None:
-                return turn
-            calls = turn.calls()
-            return calls[int(m.group(2)) - 1] if 0 < int(m.group(2)) <= len(calls) else None
+            x = self.turns[int(m.group(1)) - 1]
+            for k in (int(k) for k in m.group(2).split(".")[1:]):  # t12.3: a call; t12.3.7: one its subagent made
+                calls = x.calls() if isinstance(x, Turn) else self.sub(x).calls() if self.sub(x) else []
+                if not 0 < k <= len(calls):
+                    return None
+                x = calls[k - 1]
+            return x
         m = re.fullmatch(r"e(\d+)", node)
         eps = self.episodes()
         return eps[int(m.group(1)) - 1] if m and 0 < int(m.group(1)) <= len(eps) else None
@@ -444,7 +543,8 @@ def gist(c):
     n = lines(c.result)
     got = "no result" if c.result is None else "error: " + one_line(c.result, 50) if c.error \
         else "ok" if c.name in ("Edit", "Write", "NotebookEdit") else "%d line%s" % (n, "" if n == 1 else "s")
-    return "%s %s: %s → %s" % (c.node, c.name, one_line(what), got)
+    return "%s %s: %s → %s%s" % (c.node, c.name, one_line(what), got,
+                                 " · its subagent's steps: open %s" % c.node if c.has_sub else "")
 
 
 def heading_words(turn):
@@ -668,12 +768,17 @@ def open_node(s, node):
         return "\n\n".join([episode_line(int(node[1:]), x)] + [render_turn(t) for t in x])
     if isinstance(x, Turn):
         return render_turn(x, notes=True)
-    where = "%s, line %d" % (short(s.path, 120), x.line) + \
+    where = "%s, line %d" % (short(x.log or s.path, 120), x.line) + \
         (", result at line %d" % x.result_line if x.result_line else "")
-    return "\n".join(["### %s %s (%s)" % (x.node, x.name, where), "input:",
-                      json.dumps(x.args, indent=1, ensure_ascii=False),
-                      "output%s:" % (" (an error)" if x.error else ""),
-                      x.result if x.result is not None else "(no result recorded)"])
+    out = ["### %s %s (%s)" % (x.node, x.name, where), "input:", json.dumps(x.args, indent=1, ensure_ascii=False),
+           "output%s:" % (" (an error)" if x.error else ""), x.result if x.result is not None else "(no result recorded)"]
+    sub = s.sub(x) if x.has_sub else None
+    if sub:  # the work behind the report, folded like a turn: each of its calls opens the same way
+        n = len(sub.calls())
+        out += ["", "its subagent (%s, %d tool call%s, %s):" % (sub.meta.get("agentType") or "agent", n,
+                                                               "" if n == 1 else "s", short(sub.path, 120))]
+        out += [("agent: " + v.strip()) if k == "text" else "  " + gist(v) for k, v in sub.items]
+    return "\n".join(out)
 
 
 FORMAT = "ctxtree/2"  # the export's format: FORMAT.md in the repository says what each field holds
@@ -703,6 +808,11 @@ def export(s, full=False, upto=None):
              "output_chars": len(c.result) if c.result is not None else None}
         if full:
             x["output"] = c.result
+        sub = s.sub(c) if c.has_sub else None
+        if sub:  # its lines are lines of the subagent's own log
+            x["agent"] = {"id": sub.id, "kind": sub.meta.get("agentType"), "description": sub.meta.get("description"),
+                          "log": sub.path, "items": [{"type": "text", "text": v} if k == "text" else call(v)
+                                                     for k, v in sub.items]}
         return x
 
     return {
@@ -729,14 +839,22 @@ def search(s, pattern, most=50):
         if m:
             hits.append("%s %s: %s" % (node, where, one_line(text[max(0, m.start() - 120):m.end() + 120], 300)))
 
+    def look_call(x):
+        look(x.node, "input", json.dumps(x.args, ensure_ascii=False))
+        look(x.node, "output", x.result)
+        for kind, y in (s.sub(x).items if x.has_sub and s.sub(x) else []):  # what its subagent wrote and did
+            if kind == "text":
+                look(x.node, "subagent", y)
+            else:
+                look_call(y)
+
     for turn in s.turns:
         look(turn.node, turn.who, turn.words)
         for kind, x in turn.items:
             if kind == "text":
                 look(turn.node, "agent", x)
             else:
-                look(x.node, "input", json.dumps(x.args, ensure_ascii=False))
-                look(x.node, "output", x.result)
+                look_call(x)
         for _, words in turn.notes:
             look(turn.node, "note", words)
     return hits[:most] + (["… and %d more" % (len(hits) - most)] if len(hits) > most else [])
@@ -1555,25 +1673,54 @@ def resume(s, tokens, dry=False, upto=None, level=None):
     os.execvp("claude", ["claude", ask])
 
 
-def check(s):
-    """Every tool call and every tool result in the file opens, and opens to exactly the text the file holds"""
+def log_calls(path, own=True, after=None):
+    """What a log itself holds: ({its tool calls' ids}, {a call's id: (its result's line, the result's text)}).
+    own: the session's own entries only, as in its main log, where a subagent's entries can sit too. after: the call
+    that started this subagent; a fork's log copies its parent's history up to that call, which is not its work."""
     uses, results = set(), {}
-    for line_no, e in entries(s.path):
-        if e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
+    for line_no, e in entries(path):
+        if (own and e.get("isSidechain")) or e.get("type") not in ("user", "assistant"):
             continue
         content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
         for x in content if isinstance(content, list) else []:
-            if isinstance(x, dict) and x.get("type") == "tool_use":
+            if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("id") == after:
+                uses, results = set(), {}
+            elif isinstance(x, dict) and x.get("type") == "tool_use":
                 uses.add(x.get("id"))
-            elif isinstance(x, dict) and x.get("type") == "tool_result":
+            elif isinstance(x, dict) and x.get("type") == "tool_result" and x.get("tool_use_id") != after:
                 results[x.get("tool_use_id")] = (line_no, text_of(x.get("content")))
+    return uses, results
+
+
+def check(s):
+    """Every tool call and every tool result in the file opens, and opens to exactly the text the file holds. The same
+    for each subagent's log beside it: its calls open under the call that started it."""
+    uses, results = log_calls(s.path)
     calls = {c.id: c for t in s.turns for c in t.calls()}
     missing = uses - set(calls)
     unopened = [k for k in results if k not in calls]
     wrong = [k for k, (line_no, body) in results.items() if k in calls and
              (calls[k].result != body or calls[k].result_line != line_no)]
+    held = {}  # a subagent's log -> the calls the tree holds from it
+    for c in s.every_call():
+        if c.has_sub and s.sub(c):
+            held[s.sub(c).path] = {x.id: x for x in s.sub(c).calls()}
+    agent_calls = agent_lost = unlinked = 0
+    for starter, (path, _) in s.subagents().items():
+        try:
+            its, got = log_calls(path, own=False, after=starter)
+        except OSError:
+            continue
+        agent_calls += len(its)
+        have = held.get(path)
+        if have is None:  # no call in the tree started it (a fork, or a call the log no longer holds)
+            unlinked += 1
+            continue
+        agent_lost += len(its - set(have)) + sum(1 for k, (line_no, body) in got.items() if k not in have or
+                                                 have[k].result != body or have[k].result_line != line_no)
     return {"calls": len(uses), "results": len(results), "missing_calls": len(missing),
-            "unopened_results": len(unopened), "wrong_results": len(wrong)}
+            "unopened_results": len(unopened), "wrong_results": len(wrong), "agents": len(s.subagents()),
+            "agent_calls": agent_calls, "agent_lost": agent_lost, "agents_unlinked": unlinked}
 
 
 def folder_key(path):
@@ -2021,12 +2168,15 @@ def main(argv):
         for path in paths:
             s = Session(path)
             r = check(s)
-            lost = r["missing_calls"] + r["unopened_results"] + r["wrong_results"]
+            lost = r["missing_calls"] + r["unopened_results"] + r["wrong_results"] + r["agent_lost"]
             bad += lost > 0
             if lost or not a.all:
-                print("%s  %d calls, %d results: %d calls missing, %d results that don't open, %d that open wrong"
+                print("%s  %d calls, %d results: %d calls missing, %d results that don't open, %d that open wrong%s"
                       % (s.id[:8], r["calls"], r["results"], r["missing_calls"],
-                         r["unopened_results"], r["wrong_results"]))
+                         r["unopened_results"], r["wrong_results"], "" if not r["agents"] else
+                         "; %d subagent%s with %d calls: %d that don't open or open wrong%s" % (
+                             r["agents"], "" if r["agents"] == 1 else "s", r["agent_calls"], r["agent_lost"],
+                             ", %d not started by a call here" % r["agents_unlinked"] if r["agents_unlinked"] else "")))
         print("%d of %d sessions lossless" % (len(paths) - bad, len(paths)))
         return 1 if bad else 0
 
