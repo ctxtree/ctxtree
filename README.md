@@ -261,8 +261,9 @@ the turn ran), and `search` marks every hit inside it. `ctxtree open t21` still 
 the turn is in the log, so it holds when turns are counted differently later.
 
 Only you know a turn was wrong, so only your word sets one aside: say so and Claude runs the command (the plugin's
-skills tell it how). A session already running keeps what its window holds until it folds or is cleared; what
-changes is everything carried or found after that.
+skills tell it how). A session already running still holds the turn in its window, since that is Claude Code's to
+change. It leaves there at the next fold: a fold in place (`ctxtree compact fold`) never leaves a turn set aside
+whole, and a fold and `/clear` starts from the correction.
 
 ## What it touches
 

@@ -13,8 +13,8 @@ heading, and posts that section as the GitHub release.
   where the turn was; the fill and `recall` give them to a question that points there, and none of what the turn
   ran; `search` marks each hit inside it. Nothing is removed: `open` has every word, `check` still proves it, and
   `aside --back` undoes it. It is kept by where the turn is in the log, not by its number. `export` gains
-  `turns[].aside` (the format stays `ctxtree/2`: a field added). A session already running keeps what its window
-  holds until it folds or is cleared. On the author's machine one misread word had five sessions research it on one
+  `turns[].aside` (the format stays `ctxtree/2`: a field added). A running session's window still holds the turn
+  until it folds: a fold in place then leaves whole only what comes after the last turn set aside. On the author's machine one misread word had five sessions research it on one
   morning, 135 thousand characters in all; of 588 messages typed that week, those five corrections were the only
   ones a search for such words found, so nothing sets a turn aside by itself.
 - **The sweep reads what a handoff waits on.** A handoff's header can say what it is held on (`waits: owner <link>`,

@@ -595,6 +595,26 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertEqual([r["uuid"] for r in rows], ["c1", "c2"])
         self.assertEqual([(who, words) for _, who, _, words in said], [("you", "wait, the tray first")])
 
+    def test_a_turn_set_aside_is_not_left_whole_in_the_window(self):
+        rows = self.rows + [row(human("and the menu bar", 20), "c1"), row(says("m4", "The menu bar is done.", 21), "c2"),
+                            row(human("then the settings pane", 30), "d1"), row(says("m5", "The settings pane is done.", 31), "d2")]
+        write_session(self.path, rows)
+        self.all = [r["uuid"] for r in rows]
+        os.environ["CTXTREE_KEPT"] = str(sum(r["size"] for r in ctxtree.message_rows(self.path)[0][4:]) // 4 + 1)
+        self.addCleanup(os.environ.pop, "CTXTREE_KEPT", None)
+        self.assertEqual(self.ask()["keep"], "b1")           # room for the three newest turns: they stay whole
+        ctxtree.set_aside(ctxtree.Session(self.path), "t3", "the menu bar was never asked for", now=1796800000)
+        told = self.ask()
+        self.assertEqual(told["keep"], "d1")                 # what stays whole begins after the turn set aside
+        self.assertIn("the menu bar was never asked for", told["text"])
+        self.assertNotIn("The menu bar is done.", told["text"])
+        self.assertIn("The badge counts agents now.", told["text"])   # the turn before it is in the fold, in words
+        ctxtree.set_aside(ctxtree.Session(self.path), "t4", "nor the settings pane", now=1796800001)
+        told = self.ask()
+        self.assertIsNone(told["keep"])                      # the newest turn set aside: nothing after it to leave whole
+        self.assertIn("nor the settings pane", told["text"])
+        self.assertNotIn("The settings pane is done.", told["text"])
+
     def test_it_keeps_as_many_of_the_newest_whole_turns_as_fit(self):
         self.assertEqual(self.kept(), "a1")  # all of it fits
         last = sum(r["size"] for r in ctxtree.message_rows(self.path)[0][4:])

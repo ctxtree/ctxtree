@@ -1031,7 +1031,8 @@ def kept_from(rows, handles, tokens):
     (message_rows), or None to leave the fold alone. It takes as many of the newest whole turns as fit in `tokens`,
     and when the newest turn alone is too big, the newest part of it that fits. It begins on a row the hook can hand
     back (`handles`: the ids the engine gave it), at a turn's start or a reply's first block, and never parts a reply's
-    blocks or a tool call from its result (the API refuses both), nor takes in a copy of an older row."""
+    blocks or a tool call from its result (the API refuses both), nor takes in a copy of an older row, nor a row of a
+    turn set aside (`aside`): what stays whole begins after the last of those, and the fold holds its correction."""
     handles, room = set(handles or ()), tokens * CHARS
     if room <= 0:
         return None
@@ -1039,7 +1040,7 @@ def kept_from(rows, handles, tokens):
     for i, r in enumerate(rows):
         if r["mid"]:
             first.setdefault(r["mid"], i)
-    floor = max((i + 1 for i, r in enumerate(rows) if r["copy"]), default=0)
+    floor = max((i + 1 for i, r in enumerate(rows) if r["copy"] or r.get("aside")), default=0)
     size, uses, owed, low = 0, set(), set(), len(rows)  # owed: results in the part whose calls are before it
     turn = part = None
     for i in range(len(rows) - 1, floor - 1, -1):
@@ -1107,6 +1108,9 @@ def module_hook(event, now=None):
         return None
     handles = [h for h in event.get("handles") or () if isinstance(h, str)]
     rows, said = message_rows(path) if handles else ([], [])
+    gone = load_aside(sid)
+    for r in rows:  # a wrong turn is not left whole in the window: this is where it leaves a running session
+        r["aside"] = any(a["lines"][0] <= r["line"] < a["lines"][1] for a in gone)
     at = kept_from(rows, handles, kept_tokens(rows)) if handles else None
     s = Session(path, until=rows[at]["line"]) if at is not None else None
     if s is None or not s.turns:  # nothing comes before what would be kept: fold it all, as with nothing kept
