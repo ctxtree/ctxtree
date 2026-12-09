@@ -15,6 +15,15 @@ heading, and posts that section as the GitHub release.
   turn too big its newest part, never a reply cut in two or a tool call without its result, and never more than a
   quarter of what is being compacted. What you typed while those newest messages were being written is carried in
   the fold's own words, because Claude Code keeps such a message apart from the rows it hands back.
+- **A session can fold by itself as it grows: `ctxtree compact fold --at 200k`.** Claude Code compacts only near the
+  model's limit, and until then every reply reads the whole window again (`ctxtree report` prices it). With a size
+  set, when a turn ends with the window past it, the plugin's hooks module asks Claude Code to compact and answers
+  with the fold. Only in a session where the module is loaded, so a session that couldn't fold is never compacted for
+  it, and Claude Code's own setting for when it compacts is left alone. In a trial at the prompt, a turn ended at 73k
+  tokens and the session went on from its fold and its last reply 56 ms later; the next question was answered right.
+  It works at a turn's end in a session with a person at the prompt (a `claude -p` run can't compact from a plugin).
+  A fold that can't bring a session under the size ends it there. `status --json` has `fold_at` beside `compact`,
+  and `report` names the command beside what folding would have cost.
 - **It was tried mid-task.** One task that automatic compactions interrupted twice, three runs each way on Claude
   Haiku: with the fold all three finished with every answer right in 25 to 27 seconds, getting back what they no
   longer held with one `ctxtree search`; with Claude Code's own summary all three were right in 32 to 38 seconds. One

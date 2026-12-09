@@ -182,6 +182,21 @@ as they were, tool results and all (up to 20k tokens of them, and never more tha
 compacted; `kept = 30k` in `~/.config/ctxtree/config` changes that). No model is called. The session and its log stay
 the ones they were, so there is no `/clear` and no new session, and every folded turn still opens.
 
+**And a session can fold by itself as it grows.** Claude Code compacts only near the model's limit, and every reply
+until then reads the whole window again:
+
+```sh
+ctxtree compact fold --at 200k     # --at off: only when a compaction comes
+```
+
+When a turn ends with the window past that size, the plugin asks Claude Code to compact and answers with the fold.
+It does this only in a session where it can fold, so a session that couldn't is never compacted for it, and when
+Claude Code itself compacts is left as it is. In a trial the window went from 73k tokens to its fold and its last
+reply in 56 ms. What you see: "Conversation compacted", then the fold printed in full, then the last messages. It
+works in a session with a person at the prompt (a `claude -p` run can't compact from a plugin), at a turn's end, so
+one very long turn can still pass the size. If a fold can't bring a session under the size, it stops there and
+doesn't fold at every turn.
+
 It was tried on one task that automatic compactions interrupted twice (Claude Haiku reading six files in turn, then
 asked for a fact from each), three runs each way. With the fold, all three finished with every fact right, in 25 to 27
 seconds: each compaction took about 55 ms, and Claude got the facts it no longer held with one `ctxtree search`. With
