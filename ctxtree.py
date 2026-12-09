@@ -11,6 +11,7 @@ For you:
   ctxtree fold --note -         and carry the session's own note over (now, decisions, rules, open), from stdin
   ctxtree compact fold|summary  what a compaction leaves: this session's fold with its newest messages whole, or
                                 Claude Code's summary (the default); the plugin answers the compaction
+  ctxtree keep [--all] [--list] keep a session past the day Claude Code deletes its log: it still opens by its id
   ctxtree report [--days N]     how often you went back to a cooled session lately, what that cost, how often the fill spoke
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -2168,7 +2169,8 @@ def newest_here(cwd=None):
 
 
 def find_session(arg):
-    """A session's log by id, id prefix (6 or more characters) or path; None when not exactly one matches"""
+    """A session's log by id, id prefix (6 or more characters) or path; None when not exactly one matches. A session
+    whose own log is gone is found in ctxtree's archive, if it was kept (`ctxtree keep`)."""
     if arg.endswith(".jsonl") and os.path.exists(arg):
         return arg
     found = []
@@ -2176,7 +2178,145 @@ def find_session(arg):
         found = x.find(arg)
         if found:
             break
+    if not found and len(arg) >= 6:
+        kept = kept_find(arg)
+        if len(kept) == 1:
+            try:
+                return kept_open(kept[0])
+            except (OSError, ValueError, EOFError):
+                return None
     return found[0] if len(found) == 1 else None
+
+
+CLEANUP_DAYS = 30  # how long Claude Code keeps a session's log after it was last written, unless told otherwise
+SETTINGS = os.path.expanduser("~/.claude/settings.json")
+
+
+def cleanup_days():
+    """How many days Claude Code keeps a session's log (`cleanupPeriodDays` in its settings; 30 when unset)"""
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            days = json.load(f).get("cleanupPeriodDays")
+        return days if isinstance(days, (int, float)) and not isinstance(days, bool) and days >= 0 else CLEANUP_DAYS
+    except (OSError, ValueError, AttributeError):
+        return CLEANUP_DAYS
+
+
+def kept_dir():
+    d = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "ctxtree", "kept")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def kept_meta(archive):
+    """What an archive says of the session it holds (its first member), or None if it isn't one of ctxtree's"""
+    import tarfile
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            first = tar.next()
+            if first is None or first.name != "meta.json" or not first.isfile():
+                return None
+            meta = json.load(tar.extractfile(first))
+        return meta if isinstance(meta, dict) else None
+    except (OSError, tarfile.TarError, ValueError, EOFError):
+        return None
+
+
+def keep(path, now=None):
+    """Keep a session past the day Claude Code deletes its log: the log, and the folder beside it that holds its
+    subagents' logs and the tool outputs too big for the log, in one compressed file of ctxtree's own. Nothing of
+    Claude Code's is touched. Every command still opens the session by its id once its own log is gone (find_session).
+    Returns (what the archive says of it, whether it was written now: an archive of the same files is left alone)."""
+    import io, tarfile
+    now, name = now or time.time(), os.path.basename(path)[:-len(".jsonl")]
+    beside = path[:-len(".jsonl")]
+    files = [(path, name + ".jsonl")]
+    for root, _, names in os.walk(beside):
+        for n in sorted(names):
+            full = os.path.join(root, n)
+            if os.path.isfile(full) and not os.path.islink(full):
+                files.append((full, "/".join([name] + os.path.relpath(full, beside).split(os.sep))))
+    size, newest = sum(os.path.getsize(f) for f, _ in files), int(max(os.path.getmtime(f) for f, _ in files))
+    archive = os.path.join(kept_dir(), name + ".tar.gz")
+    had = kept_meta(archive) if os.path.exists(archive) else None
+    if had and had.get("bytes") == size and had.get("newest") == newest:
+        return had, False
+    s = Session(path)
+    said = next((t.words for t in s.turns if t.who == "you" and t.words.strip()), "")
+    meta = {"session": s.id, "name": name, "agent": agent_of(path), "cwd": s.cwd, "path": path, "kept": int(now),
+            "bytes": size, "newest": newest, "files": len(files), "turns": len(s.turns),
+            "start": s.turns[0].t0 if s.turns else None, "end": s.turns[-1].t1 if s.turns else None,
+            "said": one_line(masked(said), 160)}
+    part = archive + ".part"
+    with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as raw:
+        with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+            body = json.dumps(meta).encode("utf-8")
+            info = tarfile.TarInfo("meta.json")
+            info.size, info.mtime = len(body), int(now)
+            tar.addfile(info, io.BytesIO(body))
+            for full, arc in files:
+                tar.add(full, arcname=arc, recursive=False)
+    os.replace(part, archive)
+    return dict(meta, archive=archive, packed=os.path.getsize(archive)), True
+
+
+def kept_find(prefix):
+    """ctxtree's archives of sessions whose id starts with `prefix`"""
+    return sorted(glob.glob(os.path.join(kept_dir(), glob.escape(prefix) + "*.tar.gz")))
+
+
+def kept_open(archive):
+    """A kept session, taken out of its archive into ctxtree's cache (once, and again when the archive is newer): the
+    path of its log, with its subagents' logs and big tool outputs beside it as Claude Code had them. Only plain files
+    under the session's own name are taken out, whatever the archive holds."""
+    import tarfile
+    name = os.path.basename(archive)[:-len(".tar.gz")]
+    out = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ctxtree", "kept")
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    log, stamp = os.path.join(out, name + ".jsonl"), os.path.join(out, name + ".kept")
+    made = str(os.path.getmtime(archive))
+    try:
+        with open(stamp, encoding="utf-8") as f:
+            if f.read() == made and os.path.exists(log):
+                return log
+    except OSError:
+        pass
+    try:
+        tar = tarfile.open(archive, "r:gz")
+    except tarfile.TarError as ex:  # not an archive at all
+        raise ValueError(str(ex)) from ex
+    with tar:
+        for m in tar:
+            parts = m.name.split("/")
+            if not m.isfile() or parts[0] not in (name + ".jsonl", name) or (parts[0] == name) == (len(parts) == 1) \
+                    or any(x in ("", ".", "..") or os.sep in x or (os.altsep or os.sep) in x for x in parts):
+                continue
+            dest = os.path.join(out, *parts)
+            os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+            with tar.extractfile(m) as src, \
+                    os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.utime(dest, (m.mtime, m.mtime))
+    if not os.path.exists(log):
+        raise ValueError("no session log in %s" % archive)
+    with open(stamp, "w", encoding="utf-8") as f:
+        f.write(made)
+    return log
+
+
+def kept_list():
+    """Every session in ctxtree's archive, newest first: what each archive says of it, its size packed, and whether
+    Claude Code's own log of it is still there"""
+    out = []
+    for a in glob.glob(os.path.join(kept_dir(), "*.tar.gz")):
+        meta = kept_meta(a)
+        if meta:
+            out.append(dict(meta, archive=a, packed=os.path.getsize(a), live=os.path.exists(str(meta.get("path") or ""))))
+    return sorted(out, key=lambda m: -(m.get("end") or m.get("kept") or 0))
+
+
+def megabytes(n):
+    return "%.1f MB" % (n / 1e6) if n < 1e8 else "%.0f MB" % (n / 1e6) if n < 1e9 else "%.1f GB" % (n / 1e9)
 
 
 def locate(arg):
@@ -2263,6 +2403,12 @@ def main(argv):
                    "from a file, or - for stdin")
     p.add_argument("--in-place", action="store_true", help="print the fold that stands in for a compaction's summary "
                    "(for the plugin's compaction hook; exit 3 and nothing unless `compact = fold` is set)")
+    p = sub.add_parser("keep")
+    p.add_argument("session", nargs="?")
+    p.add_argument("--all", action="store_true", help="every session of this folder")
+    p.add_argument("--everywhere", action="store_true", help="with --all: every folder's sessions on this machine")
+    p.add_argument("--list", action="store_true", help="what is kept")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("sweep")
     p.add_argument("args", nargs="*", metavar="[clear N... | mute KIND | unmute KIND]")
     p.add_argument("--days", type=float, default=14)
@@ -2283,6 +2429,52 @@ def main(argv):
             out = None
         if out:
             print(json.dumps(out))
+        return 0
+    if a.verb == "keep":
+        days = cleanup_days()
+        if a.list:
+            rows = kept_list()
+            if a.json:
+                print(json.dumps(rows))
+            elif not rows:
+                print("Nothing is kept yet. `%s keep` keeps this folder's newest session; `%s keep --all` all of them." % (YOU, YOU))
+            for m in rows if not a.json else []:
+                print("%s  %s  %s to %s  %d turns  %s kept in %s  %s%s" % (
+                    str(m.get("name"))[:8], short(m.get("cwd") or "?", 40), stamp(m.get("start")), stamp(m.get("end")),
+                    m.get("turns") or 0, megabytes(m.get("bytes") or 0), megabytes(m["packed"]),
+                    "Claude Code still has its log" if m["live"] else "its own log is gone: it opens from here",
+                    ("\n          " + m["said"]) if m.get("said") else ""))
+            return 0
+        if a.all:
+            paths = [p for p in glob.glob(os.path.join(ROOT, "*", "*.jsonl")) if os.path.getsize(p) > 2000] \
+                if a.everywhere else here(agents=("claude",))
+        else:
+            paths = [locate(a.session)]
+            if agent_of(paths[0]) != "claude":  # an archive is found again by a Claude Code session's id
+                sys.exit("`%s keep` keeps Claude Code's sessions, whose logs Claude Code deletes; this one is %s's."
+                         % (YOU, agent_of(paths[0])))
+        done = [keep(p) for p in sorted(paths, key=os.path.getmtime)]
+        fresh = [m for m, made in done if made]
+        if a.json:
+            print(json.dumps([dict(m, written=made) for m, made in done]))
+            return 0
+        if not done:
+            print("No sessions here to keep.")
+            return 0
+        if len(done) == 1:
+            m, made = done[0]
+            print("%s %s (%s, %s to %s, %d turns): %s%s." % (
+                "Kept" if made else "Already kept, and unchanged since:", str(m.get("name"))[:8], short(m.get("cwd") or "?", 40),
+                stamp(m.get("start")), stamp(m.get("end")), m.get("turns") or 0, megabytes(m.get("bytes") or 0),
+                " in %s, at %s" % (megabytes(m["packed"]), short(m["archive"], 100)) if made else ""))
+        else:
+            print("Kept %d session%s%s: %s in %s, in %s." % (
+                len(fresh), "s"[:len(fresh) != 1], " (%d more were kept already and are unchanged)" % (len(done) - len(fresh))
+                if len(done) > len(fresh) else "", megabytes(sum(m.get("bytes") or 0 for m in fresh)),
+                megabytes(sum(m["packed"] for m in fresh)), short(kept_dir(), 100)))
+        print("Claude Code deletes a session's log %s after it was last written (cleanupPeriodDays). What is kept "
+              "stays, and still opens by its id: `%s show <id>`, `open`, `search`, `resume`. `%s keep --list` shows it."
+              % ("%g days" % days if days else "as soon as it ends", YOU, YOU))
         return 0
     if a.verb == "folds":
         rows = folds_waiting()
