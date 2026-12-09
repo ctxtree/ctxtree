@@ -2880,6 +2880,49 @@ class Bench(unittest.TestCase):
         self.calls.clear()
         ctxtree.bench(APP, yes=True, run=claude, workers=1)
         self.assertFalse([c for c in self.calls if c.startswith("Below are messages a person typed")])  # kept
+        # kept by where it is in the log too: with a turn number left over from another count of turns (0.2.15 counted
+        # them anew), it is still asked where you asked it, with nothing from your turn or after it
+        s = ctxtree.Session(self.path)
+        with open(ctxtree.bench_file(s), encoding="utf-8") as f:
+            got = json.load(f)
+        self.assertEqual(got["yours"][0]["line"], s.turns[43].line)
+        got["yours"][0]["at"] = 400
+        ctxtree.bench_save(s, got["questions"], got["yours"])
+        self.calls.clear()
+        out = ctxtree.bench(APP, yes=True, run=claude, workers=1)
+        asked = [c for c in self.calls if c.endswith(ctxtree.BENCH_ASK) and "quokka3x?" in c.rsplit("now asks:", 1)[1]]
+        self.assertEqual(len(asked), 4)
+        self.assertFalse(any("Step 3 had quokka3x." in c for c in asked))
+        self.assertRegex(out.split("Your own questions (1)", 1)[1], r"\+ ctxtree's fill\s+1\s+0\s+0\s+0")
+
+    def test_a_kept_question_points_at_its_stretch_by_log_line_so_turns_counted_anew_do_not_move_it(self):
+        # 0.2.15 counts turns anew (a message typed mid-turn starts one), and questions kept by turn number then pointed
+        # elsewhere: on the author's machine the fill's reach read 27 of 40 where it was, and still is, 35
+        ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
+        s = ctxtree.Session(self.path)
+        with open(ctxtree.bench_file(s), encoding="utf-8") as f:
+            got = json.load(f)
+        for q in got["questions"]:  # from the stretch's first turn to where the turn after its last begins
+            a, b = q["turns"]
+            self.assertEqual(q["lines"], [s.turns[a - 1].line, s.turns[b].line])
+        for q in got["questions"]:  # the numbers as another count of turns would leave them: pointing elsewhere
+            q["turns"] = [q["turns"][0] + 500, q["turns"][1] + 500]
+        ctxtree.bench_save(s, got["questions"], got["yours"])
+        out = ctxtree.bench(APP, reach_only=True)
+        self.assertIn("for 10 of 10 questions", out)
+        self.assertNotIn("turn number", out)
+        self.assertEqual(ctxtree.bench_reach(s, ctxtree.bench_view(s)[1], got["questions"], whole=True), [True] * 10)
+        # three kept before 0.2.17, by number alone: read as they are, and the reader is told what that can mean
+        for q in got["questions"][:3]:
+            del q["lines"]
+        ctxtree.bench_save(s, got["questions"], got["yours"])
+        out = ctxtree.bench(APP, reach_only=True)
+        self.assertIn("for 7 of 10 questions", out)
+        self.assertIn("3 of them were kept by turn number (before 0.2.17)", out)
+        self.assertIn("bench --new", out)
+        graded = ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
+        self.assertIn("for 7 of 10 after a compaction, 7 after a fold", graded)
+        self.assertIn("3 of them were kept by turn number (before 0.2.17)", graded)
 
     def test_yours_only_asks_your_own_questions_alone(self):
         with open(self.path, encoding="utf-8") as f:

@@ -13,6 +13,14 @@ heading, and posts that section as the GitHub release.
   parsed (`{"on": "release", "tool", "version"}` and the like): that reads as the header's line does, the two
   group together, and its label for a link of yours is shown beside it. In `sweep --json` such a loose end has
   `waits` as that line, and a group has `handoffs` and `paths` beside the oldest one's `handoff` and `path`.
+- **`ctxtree bench` keeps where a question came from by its place in the log.** A kept question pointed at its
+  stretch by turn numbers, and 0.2.15 counts turns anew in a session with messages typed mid-turn or from another
+  session. There `bench --reach` checked the kept questions against the wrong stretches and read low: 27 of 40 on the
+  author's machine, where the fill reaches 35, as it did before. One of your own questions could also be asked some
+  turns away from where you asked it. A question is now kept with the log lines of its stretch too, which do not
+  move. One kept before this is read by its numbers as before, and the result says how many are, and that
+  `ctxtree bench --new` writes them afresh. The written questions' grades were not affected: only what their
+  reach was checked against.
 
 ## 0.2.16 (2026-12-09)
 

@@ -2893,6 +2893,35 @@ def bench_questions_prompt(s, cut):
             % (BENCH_QUESTIONS, BENCH_QUESTIONS, body)), [span_ for span_, _ in ex]
 
 
+def bench_turn(s, line):
+    """The number of the turn a line of the session's log is in: a log only grows, so a line stays where it is when
+    turns come to be counted differently, and a turn's number does not (0.2.15 counted them anew)"""
+    import bisect
+    return max(1, bisect.bisect_right([t.line for t in s.turns], line))
+
+
+def bench_span(s, q):
+    """The turns a kept question was written from, first and last, as turns are numbered now: from the log lines
+    its stretch began at and ended before, or (kept before 0.2.17) the numbers it was kept with"""
+    if not q.get("lines"):
+        return tuple(q["turns"])
+    start, end = q["lines"]
+    a = bench_turn(s, start)
+    return a, max(a, bench_turn(s, end - 1) if end else len(s.turns))
+
+
+def bench_at(s, q):
+    """The turn one of your own questions was asked in, as turns are numbered now"""
+    return bench_turn(s, q["line"]) if q.get("line") else q["at"]
+
+
+def bench_by_number(questions):
+    """A sentence for questions kept by turn number alone, whose reach can read low; "" when none is"""
+    n = sum(1 for q in questions or [] if not q.get("lines"))
+    return (" %d of them were kept by turn number (before 0.2.17), which points elsewhere in a session whose turns "
+            "0.2.15 counts anew, so their reach can read low: `%s bench --new` writes them afresh." % (n, YOU)) if n else ""
+
+
 def bench_reach(s, cut, questions, whole=False):
     """For each question, whether the fill reaches the stretch it was written from (no model needed): from the
     history before the recent turns (after a compaction), or from the whole session (after a fold, `whole`)"""
@@ -2901,7 +2930,7 @@ def bench_reach(s, cut, questions, whole=False):
     for q in questions:
         blocks, _ = fill_from(nodes, q["q"])
         turns = [int(m.group(1)) for m in (re.match(r"\[t(\d+)", b) for b in blocks) if m]
-        a, b = q["turns"]
+        a, b = bench_span(s, q)
         out.append(any(a - 1 <= n <= b + 1 for n in turns))
     return out
 
@@ -3029,8 +3058,9 @@ def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask
             got = bench_reach(s, cut, kept[s.id])
             hit, n = hit + sum(got), n + len(got)
             lines.append("  %s: %d of %d" % (s.id[:8], sum(got), len(got)))
-        return "The fill reached the stretch a question came from for %d of %d questions (no model used):\n%s" % (
-            hit, n, "\n".join(lines))
+        by_number = bench_by_number([q for s, _, _ in found for q in kept[s.id] or []]).strip()
+        return "The fill reached the stretch a question came from for %d of %d questions (no model used):\n%s%s" % (
+            hit, n, "\n".join(lines), "\n\n" + by_number if by_number else "")
     to_write = [] if yours_only else [s for s, _, _ in found if not kept[s.id]]
     cands = {s.id: bench_candidates(s) for s, _, _ in found if yours[s.id] is None}
     to_pick = [sid for sid, c in cands.items() if c]
@@ -3069,16 +3099,20 @@ def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask
             prompt, spans = bench_questions_prompt(s, cut)
             text, c = run(prompt)
             cost += c
-            kept[s.id] = [{"q": str(q["q"]), "a": str(q["a"]), "turns": list(spans[int(q["k"]) - 1])}
-                          for q in json_list(text) if q.get("q") and q.get("a") and 1 <= int(q.get("k") or 0) <= len(spans)]
+            # the stretch by its turns' numbers, and by the log lines it begins at and ends before (None: the log's end)
+            kept[s.id] = [{"q": str(q["q"]), "a": str(q["a"]), "turns": list(spans[int(q["k"]) - 1]),
+                           "lines": [s.turns[a - 1].line, s.turns[b].line if b < len(s.turns) else None]}
+                          for q in json_list(text) if q.get("q") and q.get("a") and 1 <= int(q.get("k") or 0) <= len(spans)
+                          for a, b in [spans[int(q["k"]) - 1]]]
             changed = True
         if yours[s.id] is None:
             picked = []
             if cands[s.id]:
                 text, c = grade(bench_yours_prompt(cands[s.id]))
                 cost += c
-                picked = [{"q": str(q["q"]), "a": str(q["a"]), "at": cands[s.id][int(q["i"]) - 1][0]}
-                          for q in json_list(text) if q.get("q") and q.get("a") and 1 <= int(q.get("i") or 0) <= len(cands[s.id])]
+                picked = [{"q": str(q["q"]), "a": str(q["a"]), "at": at, "line": s.turns[at - 1].line}
+                          for q in json_list(text) if q.get("q") and q.get("a") and 1 <= int(q.get("i") or 0) <= len(cands[s.id])
+                          for at in [cands[s.id][int(q["i"]) - 1][0]]]
             yours[s.id], changed = picked, True
         if changed:
             bench_save(s, kept[s.id], yours[s.id])
@@ -3093,7 +3127,7 @@ def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask
         # what Claude sees there after a compaction (recent turns) and after a fold and /clear (the fold's inline part)
         views = {None: (recent, cut, fold_block(s, "a file (not shown here)"), whole)}
         written = [] if yours_only else kept[s.id]
-        for src, q, at in [("written", q, None) for q in written] + [("yours", q, q["at"]) for q in yours[s.id]]:
+        for src, q, at in [("written", q, None) for q in written] + [("yours", q, bench_at(s, q)) for q in yours[s.id]]:
             if at not in views:
                 sq = copy.copy(s)
                 sq.turns = s.turns[:at - 1]
@@ -3176,10 +3210,11 @@ def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask
     result = ("%d session%s here, %d questions written about their earlier work and %d of your own, asked where a "
               "compaction or a fold would leave Claude (%s answered, %s graded, blind%s).\n\nWritten questions (%d):\n\n"
               "%s\n\n%s\n\nThe fill reached the stretch a question came from for %d of %d after a compaction, %d after a "
-              "fold, of the written ones (`%s bench --reach` checks that again, free). %sCost: $%.2f at list price."
+              "fold, of the written ones (`%s bench --reach` checks that again, free).%s %sCost: $%.2f at list price."
               % (len(found), "s"[:len(found) != 1], count["written"], count["yours"], BENCH_MODEL, grader_name,
                  ", %d rounds, each row a round's average" % rounds if rounds > 1 else "", count["written"],
                  block("written"), mine, reach, count["written"], reach_fold, YOU,
+                 bench_by_number([q for s, _, _ in found for q in kept[s.id] or []]),
                  "%d of its grades are in %s, to check by hand. " % check if check else "", cost))
     with os.fdopen(os.open(os.path.join(state_dir(), "bench", "results-%s.txt" % stamp),
                            os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
