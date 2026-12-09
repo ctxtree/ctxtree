@@ -1,4 +1,4 @@
-import type { SessionCompactResult, SessionMessage } from 'claude-code'
+import type { RenderElement, SessionCompactResult, SessionMessage } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 // The hooks module, with the engine and ctxtree.py both played by the test: `process.run` answers as ctxtree would.
@@ -210,4 +210,58 @@ test('with no size told, or where a hook cannot compact, a turn ends as it alway
   canCompact = true
   await $.turn.complete(TURN) // and the next turn's end tries again
   expect(compactions).toBe(1)
+})
+
+// The fold's row on screen: one line on a terminal, the whole of it wherever a row is drawn in full.
+const FOLD = [
+  'ctxtree folded this conversation in place of a compaction summary. Nothing of it is lost and nothing was summarized.',
+  '',
+  '# Session c38b8b73 · ~/repo · Dec 08 17:22 to Dec 08 23:46 · 17 turns in 7 episodes',
+  '## Map',
+  ...Array.from({ length: 300 }, (_, i) => `e${i} · a stretch of work, a hundred characters of it or so, as a map's line usually is, give or take`),
+].join('\n')
+const row = (text: string, isExpanded = false) =>
+  ({ plugin: 'ctxtree', component: 'UserMessage', requestId: 'm1', props: { text, origin: { kind: 'composer' }, isExpanded } }) as const
+
+test('on a terminal the fold is drawn as one line; in full where the view is, and on other surfaces', async ($, on) => {
+  // the engine's own drawing of a message row, played by the test: the text it was handed
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return h(Text, null, e.component === 'UserMessage' ? e.props.text : '') as RenderElement
+  })
+  const drawn = async (target: Parameters<typeof $.ui.mount>[0]) => {
+    const ui = await $.ui.mount(target)
+    const text = (await ui.find({ type: 'Text' }))?.text
+    await ui.unmount()
+    return text
+  }
+
+  expect(await drawn({ ...row(FOLD), surface: 'terminal' })).toBe(
+    'ctxtree folded this conversation in place of a compaction summary: 17 turns in 7 episodes, about 8k tokens. ' +
+      'Nothing is lost (ctrl+o shows the fold).',
+  )
+  expect(await drawn({ ...row(FOLD, true), surface: 'terminal' })).toBe(FOLD) // ctrl+o: all of it
+  expect(await drawn({ ...row(FOLD), surface: 'desktop' })).toBe(FOLD) // no ctrl+o there to show it
+  // a small fold, of one turn, and one with no heading to count from
+  const small = FOLD.split('\n').slice(0, 3).join('\n').replace('17 turns in 7 episodes', '1 turns in 1 episodes')
+  expect(await drawn({ ...row(small), surface: 'terminal' })).toBe(
+    'ctxtree folded this conversation in place of a compaction summary: 1 turn in 1 episode, under 1k tokens. ' +
+      'Nothing is lost (ctrl+o shows the fold).',
+  )
+  expect(await drawn({ ...row(FOLD.split('\n')[0] ?? ''), surface: 'terminal' })).toBe(
+    'ctxtree folded this conversation in place of a compaction summary: under 1k tokens. Nothing is lost (ctrl+o shows the fold).',
+  )
+})
+
+test('any other message is drawn as the engine draws it', async ($, on) => {
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return h(Text, null, e.component === 'UserMessage' ? e.props.text : '') as RenderElement
+  })
+  const said = 'why did ctxtree folded this conversation in place of a compaction summary. show up?'
+
+  const ui = await $.ui.mount({ ...row(said), surface: 'terminal' })
+
+  expect((await ui.find({ type: 'Text' }))?.text).toBe(said)
+  await ui.unmount()
 })

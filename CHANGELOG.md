@@ -24,6 +24,10 @@ heading, and posts that section as the GitHub release.
   It works at a turn's end in a session with a person at the prompt (a `claude -p` run can't compact from a plugin).
   A fold that can't bring a session under the size ends it there. `status --json` has `fold_at` beside `compact`,
   and `report` names the command beside what folding would have cost.
+- **On a terminal a fold is one line.** A fold in place is a message of hundreds of lines for a long session, and
+  Claude Code printed all of it at each fold. The plugin now draws that row as one line saying what was folded
+  ("17 turns in 7 episodes, about 8k tokens"); ctrl+o shows the fold whole, and what Claude reads is unchanged. Tried
+  at the prompt on 2.1.327 and 2.1.340. The desktop app and the editor extensions draw the row as before.
 - **It was tried mid-task.** One task that automatic compactions interrupted twice, three runs each way on Claude
   Haiku: with the fold all three finished with every answer right in 25 to 27 seconds, getting back what they no
   longer held with one `ctxtree search`; with Claude Code's own summary all three were right in 32 to 38 seconds. One

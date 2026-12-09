@@ -14,10 +14,25 @@ import type { EngineInterface, Register } from 'claude-code'
 // that size, it asks the engine to compact, and answers that compaction as any other. Only in a session where this
 // module is loaded, so a session that couldn't fold is never compacted for it.
 //
+// On a terminal the fold's row is drawn as one line: its hundreds of lines are for the model to read, and the
+// transcript view (ctrl+o) still shows them all.
+//
 // It hooks only events that older versions know too: one they don't know keeps the whole module from loading there
 // (`session.state` and `session.load` are such, on 2.1.327).
 
 type Told = { compact?: string; fold_at?: number; text?: string; keep?: string | null; skip?: string }
+
+// How a fold in place opens (FOLDED in ctxtree.py): the row that begins so is the fold.
+const FOLDED = 'ctxtree folded this conversation in place of a compaction summary.'
+
+// The fold as the one line a terminal draws for it: what it folds, read from its own heading, and how big it is.
+function line(text: string): string {
+  const some = (n: string | undefined, one: string) => `${n} ${one}${n === '1' ? '' : 's'}`
+  const counted = /^# Session .* · (\d+) turns? in (\d+) episodes?$/m.exec(text)
+  const turns = counted ? `${some(counted[1], 'turn')} in ${some(counted[2], 'episode')}, ` : ''
+  const size = text.length < 2000 ? 'under 1k' : `about ${Math.round(text.length / 4000)}k`
+  return `${FOLDED.slice(0, -1)}: ${turns}${size} tokens. Nothing is lost (ctrl+o shows the fold).`
+}
 
 // Asks ctxtree.py, which is beside the plugin's manifest: python3 where it exists, else what Windows has.
 async function tell($: EngineInterface, event: Record<string, unknown>): Promise<Told> {
@@ -70,6 +85,13 @@ export const register: Register = on => {
       isJustFolded = false // a headless run can't compact from a hook: passed by, and tried at the next turn's end
     }
     return out
+  }).catch(($, e, next) => next(e))
+
+  // The fold's row on a terminal: one line where the engine would print the whole fold, at each fold. Left as it is
+  // where the view draws rows in full (ctrl+o, --verbose) and on the other surfaces, which have no ctrl+o to show it.
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    if (e.surface !== 'terminal' || e.props.isExpanded || !e.props.text.startsWith(FOLDED)) return next(e)
+    return next({ ...e, props: { ...e.props, text: line(e.props.text) } })
   }).catch(($, e, next) => next(e))
 
   on('session.compact', async ($, e, next) => {

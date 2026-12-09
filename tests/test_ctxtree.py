@@ -1065,8 +1065,12 @@ class ThePluginsHooksModule(unittest.TestCase):
         with open(os.path.join(root, "hooks", "register.ts"), encoding="utf-8") as f:
             src = f.read()
         # an event a Claude Code doesn't know keeps the whole module from loading there (session.load did, on 2.1.275)
-        # (turn.complete, for the fold by itself at a size, is known to 2.1.327; session.state and session.load are not)
-        self.assertEqual(re.findall(r"\bon\('([a-z.]+)'", src), ["session.start", "turn.complete", "session.compact"])
+        # (turn.complete, for the fold by itself at a size, and ui.render, for the fold's one line on screen, are known
+        # to 2.1.327; session.state and session.load are not)
+        self.assertEqual(re.findall(r"\bon\('([a-z.]+)'", src),
+                         ["session.start", "turn.complete", "ui.render", "session.compact"])
+        # the row it redraws is the one that opens as ctxtree.py opens a fold in place
+        self.assertIn("const FOLDED = '%s'" % ctxtree.FOLDED, src)
         # and it asks ctxtree.py beside the manifest, by the names module_hook answers to
         self.assertIn("`${$.plugin.root}/ctxtree.py`, 'hook'", src)
         self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))), ["session.compact", "session.start"])
