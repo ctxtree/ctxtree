@@ -25,6 +25,9 @@ For Claude and other tools:
   ctxtree bench [--reach]       how much the fill helps on your own sessions, graded blind (--reach: free)
   ctxtree standing              what is put back after a compaction: your latest words, the pins, the files edited
   ctxtree pin NODE              keep a node in that block and in every opening (unpin NODE takes it out)
+  ctxtree aside NODE WHY        set a wrong turn aside (t12, t12-t14, a stretch e3) with what is right instead: the
+                                fold, the fill, search and recall give your words in its place, and it still opens
+                                word for word; `aside` lists them, `aside --back NODE` takes one back
   ctxtree status [--json]       warm or cold, and what each way back costs, read fast
   ctxtree hook                  for the Claude Code plugin's SessionStart hook (reads its JSON on stdin)
   ctxtree statusline            a line for Claude Code's status line: the cache's minutes left, then both prices
@@ -212,6 +215,7 @@ class Turn:
         self.items = []  # in order: ("text", words the agent wrote) or ("call", Call)
         self.notes = []  # text injected into the turn (skills, hook feedback, what hooks add): (line, text)
         self.commits, self.after_compact, self.queued = 0, False, False  # queued: delivered while the agent worked
+        self.aside = None  # set aside as a wrong turn: {"why": what is right instead, "at": when} (set_aside)
 
     @property
     def node(self):
@@ -416,6 +420,10 @@ class Session:
             subs = self.subagents()
             for c in calls.values():
                 c.has_sub = c.id in subs
+        for row in load_aside(self.id):  # by where a turn begins in the log; the newest word on a turn holds
+            for t in self.turns:
+                if row["lines"][0] <= t.line < row["lines"][1]:
+                    t.aside = {"why": row["why"], "at": row["at"]}
 
     def subagents(self):
         """This session's subagent logs, by the tool call that started each: {tool_use id: (log, its meta file's
@@ -589,13 +597,25 @@ def heading_words(turn):
 
 
 def task_of(turns):
-    """The turn that best says what a stretch of work was about: its first prompt of some length, else its first"""
-    yours = [t for t in turns if t.who == "you"] or turns
+    """The turn that best says what a stretch of work was about: its first prompt of some length, else its first;
+    one set aside only when no other is the person's"""
+    yours = [t for t in turns if t.who == "you" and not t.aside] or [t for t in turns if t.who == "you"] or turns
     return next((t for t in yours if len(t.words.strip()) >= 25), yours[0])
 
 
-def render_turn(turn, notes=False):
-    out = ["### %s · %s · %s" % (turn.node, turn.who, stamp(turn.t0)), heading_words(turn)]
+def aside_words(turn):
+    return "set aside %s: %s" % (stamp(turn.aside["at"], "%b %d"), turn.aside["why"])
+
+
+def render_turn(turn, notes=False, whole=False):
+    """A turn folded: its words, the agent's, and each tool call on a line. One set aside is its correction and how it
+    began, unless `whole` (open): then every word, under the correction."""
+    if turn.aside and not whole:
+        return "\n".join(["### %s · %s · %s · set aside" % (turn.node, turn.who, stamp(turn.t0)), aside_words(turn),
+                          'It began: "%s". Not carried here; `open %s` has every word.'
+                          % (one_line(heading_words(turn), 160), turn.node)])
+    out = ["### %s · %s · %s" % (turn.node, turn.who, stamp(turn.t0))] + ([aside_words(turn)] if turn.aside else []) + \
+        [heading_words(turn)]
     for kind, x in turn.items:
         out.append(("agent: " + x.strip()) if kind == "text" else "  " + gist(x))
     if turn.notes and not notes:
@@ -620,6 +640,13 @@ def episode_line(i, turns, title=None):
         parts.append("edited " + ", ".join(files[:5]) + (" and %d more" % (len(files) - 5) if len(files) > 5 else ""))
     if commits:
         parts.append("%d commit%s" % (commits, "" if commits == 1 else "s"))
+    gone = [t for t in turns if t.aside]
+    if gone and len(gone) == len(turns):
+        parts.append("set aside: " + one_line(gone[-1].aside["why"], 90))
+    elif gone:
+        run = gone[-1].n - gone[0].n + 1 == len(gone)  # one run of turns, or several apart
+        parts.append("%s set aside" % (gone[0].node if len(gone) == 1 else "%s-%s" % (gone[0].node, gone[-1].node)
+                                       if run else ", ".join(t.node for t in gone)))
     if title:  # a name from `ctxtree titles`; the exact words follow it, so the map still quotes the session
         parts.insert(1, title)
     return " · ".join(parts) + ' · "%s"' % one_line(heading_words(task_of(turns)), 100 if not title else 70)
@@ -791,9 +818,9 @@ def open_node(s, node):
     if x is None:
         return None
     if isinstance(x, list):
-        return "\n\n".join([episode_line(int(node[1:]), x)] + [render_turn(t) for t in x])
+        return "\n\n".join([episode_line(int(node[1:]), x)] + [render_turn(t, whole=True) for t in x])
     if isinstance(x, Turn):
-        return render_turn(x, notes=True)
+        return render_turn(x, notes=True, whole=True)
     where = "%s, line %d" % (short(x.log or s.path, 120), x.line) + \
         (", result at line %d" % x.result_line if x.result_line else "")
     out = ["### %s %s (%s)" % (x.node, x.name, where), "input:", json.dumps(x.args, indent=1, ensure_ascii=False),
@@ -852,18 +879,19 @@ def export(s, full=False, upto=None):
         "turns": [{"node": t.node, "episode": in_ep[t.node], "who": t.who, "words": t.words, "line": t.line,
                    "start": t.t0, "end": t.t1, "after_compaction": t.after_compact, "commits": t.commits,
                    "items": [{"type": "text", "text": x} if k == "text" else call(x) for k, x in t.items],
-                   "notes": [{"line": n, "text": w} for n, w in t.notes]} for t in s.turns],
+                   "notes": [{"line": n, "text": w} for n, w in t.notes],
+                   "aside": dict(t.aside) if t.aside else None} for t in s.turns],
     }
 
 
 def search(s, pattern, most=50):
     rx = re.compile(pattern, re.I)
-    hits = []
+    hits, tag = [], [""]  # tag: said of every hit in a turn that is set aside, so a wrong turn is not read as a finding
 
     def look(node, where, text):
         m = rx.search(text or "")
         if m:
-            hits.append("%s %s: %s" % (node, where, one_line(text[max(0, m.start() - 120):m.end() + 120], 300)))
+            hits.append("%s %s%s: %s" % (node, where, tag[0], one_line(text[max(0, m.start() - 120):m.end() + 120], 300)))
 
     def look_call(x):
         look(x.node, "input", json.dumps(x.args, ensure_ascii=False))
@@ -875,6 +903,7 @@ def search(s, pattern, most=50):
                 look_call(y)
 
     for turn in s.turns:
+        tag[0] = " (set aside)" if turn.aside else ""
         look(turn.node, turn.who, turn.words)
         for kind, x in turn.items:
             if kind == "text":
@@ -1160,6 +1189,124 @@ def save_pins(sid, pins):
         json.dump(pins, f)
 
 
+def aside_file(sid):
+    # not through state_dir(): reading a session must not make a folder
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "ctxtree",
+                        "aside-%s.json" % sid[:8])
+
+
+def load_aside(sid):
+    """What is set aside in a session, oldest first: [{"lines": [from, before], "why", "at", "node"}]. By log line: a
+    log only grows, and a turn's number does not hold when turns come to be counted differently (0.2.15 did that)."""
+    try:
+        with open(aside_file(sid), encoding="utf-8") as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("why"), str) and isinstance(r.get("lines"), list)
+            and len(r["lines"]) == 2 and all(isinstance(x, int) for x in r["lines"])] if isinstance(rows, list) else []
+
+
+def save_aside(sid, rows):
+    state_dir()
+    if not rows:
+        try:
+            os.remove(aside_file(sid))
+        except OSError:
+            pass
+        return
+    with os.fdopen(os.open(aside_file(sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(rows, f)  # the person's own words about their work: for them only
+
+
+def aside_key(sid):
+    """What changes when a session's set-aside turns do, for whatever keeps its nodes between messages"""
+    try:
+        st = os.stat(aside_file(sid))
+        return "|aside:%d:%d" % (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+
+
+def aside_span(s, node):
+    """The turns a node names for setting aside, first and last: a turn (t12), a run of them (t12-t14) or a stretch of
+    work (e3). A tool call alone is not set aside: its turn is."""
+    m = re.fullmatch(r"t(\d+)(?:-t?(\d+))?", node or "")
+    if m:
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        if 0 < a <= b <= len(s.turns):
+            return s.turns[a - 1], s.turns[b - 1]
+    x = s.find(node) if re.fullmatch(r"e\d+", node or "") else None
+    if not x:
+        raise ValueError("no turn or stretch of work %r in %s: give a turn (t12), a run of turns (t12-t14) or a stretch "
+                         "of work (e3)" % (node, s.id[:8]))
+    return x[0], x[-1]
+
+
+def set_aside(s, node, why, now=None):
+    """Set a turn, a run of turns or a stretch of work aside as a wrong turn, with what is right instead (`why`, the
+    person's own words where they gave them). Nothing is removed: the fold, the fill, search and recall then give
+    `why` in its place, and `open` still has every word. Returns the first and last turn set aside."""
+    why = " ".join(str(why or "").split())
+    if not why:
+        raise ValueError("say what is right instead: the fold and the fill give those words in the wrong turn's place")
+    first, last = aside_span(s, node)
+    if last.n < len(s.turns):
+        before = s.turns[last.n].line       # where the turn after it begins
+    else:
+        with open(s.path, "rb") as f:        # the session's last turn: where the log ends now
+            before = sum(1 for _ in f) + 1
+    save_aside(s.id, load_aside(s.id) + [{"lines": [first.line, before], "why": why, "at": int(now or time.time()),
+                                          "node": node}])
+    return first, last
+
+
+def take_back(s, node):
+    """Carry a turn, a run or a stretch as it was again: how many set-asides that undid"""
+    first, last = aside_span(s, node)
+    lines = [t.line for t in s.turns[first.n - 1:last.n]]
+    rows = load_aside(s.id)
+    keep = [r for r in rows if not any(r["lines"][0] <= x < r["lines"][1] for x in lines)]
+    save_aside(s.id, keep)
+    return len(rows) - len(keep)
+
+
+def aside_command(args, back=None):
+    """`ctxtree aside [SESSION] [NODE WHY...]` and `--back NODE`: what to print. Inside a Claude Code session it is
+    that session's own turns, since the wrong turn is usually one of them."""
+    args = list(args)
+    session = args.pop(0) if args and not re.fullmatch(r"t\d+(-t?\d+)?|e\d+", args[0]) else None
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    s = Session(locate(session) if session else (find_session(me) if me else None) or newest_here())
+    try:
+        if back:
+            n = take_back(s, back)
+            return ("Taken back: %s in %s is carried as it was." % (back, s.id[:8]) if n else
+                    "Nothing was set aside at %s in %s." % (back, s.id[:8]))
+        if args:
+            first, last = set_aside(s, args[0], " ".join(args[1:]))
+            return ("Set aside %s in %s: %s\nThe fold, the fill, search and recall now give those words in its place. "
+                    "Nothing is removed: `%s open %s %s` still has every word. To take it back: %s aside %s --back %s"
+                    % (args[0], s.id[:8], " ".join(" ".join(args[1:]).split()), ME, s.id[:8], first.node, YOU, s.id[:8],
+                       args[0]))
+    except ValueError as e:
+        sys.exit(str(e))
+    runs, cur = [], None
+    for t in s.turns:  # each run of turns under one correction
+        if t.aside and cur and cur[2] == t.aside and cur[1].n == t.n - 1:
+            cur[1] = t
+        elif t.aside:
+            cur = [t, t, t.aside]
+            runs.append(cur)
+        else:
+            cur = None
+    if not runs:
+        return ("Nothing is set aside in %s. A wrong turn: `%s aside %s t12 \"what is right instead\"` (a run of turns "
+                "t12-t14, a stretch of work e3)." % (s.id[:8], YOU, s.id[:8]))
+    return "Set aside in %s (each still opens word for word):\n%s" % (s.id[:8], "\n".join(
+        "  %s (%s), %s" % (a.node if a is b else "%s-%s" % (a.node, b.node), stamp(a.t0), aside_words(a)) for a, b, _ in runs))
+
+
 NEWEST_WORDS = 3  # the user's newest messages, kept however short; older ones only if they say more than a word or two
 
 
@@ -1167,7 +1314,7 @@ def last_said(turns):
     """Claude's last words in these turns, newest first: (the turn, its words), or (None, "")"""
     for t in reversed(turns):
         said = [x for k, x in t.items if k == "text" and x.strip()]
-        if said:
+        if said and not t.aside:  # a wrong turn's answer is not quoted back as where things stand
             return t, said[-1].strip()
     return None, ""
 
@@ -1212,7 +1359,8 @@ def standing(s, words=True, chars=STANDING, running=True):
             text = text if len(text) <= 700 else text[:700] + " [... open %s for the rest]" % t.node
             if picked and (used + len(text) > chars // 2 or len(picked) == 8):
                 break
-            picked.append("  %s (%s): %s" % (t.node, stamp(t.t0) if t.t0 else "?", text.replace("\n", "\n    ")))
+            picked.append("  %s (%s%s): %s" % (t.node, stamp(t.t0) if t.t0 else "?", ", set aside: %s" % one_line(
+                t.aside["why"], 200) if t.aside else "", text.replace("\n", "\n    ")))
             used += len(text)
         if picked:
             parts.append("The user's latest words, word for word, newest last:\n" + "\n".join(reversed(picked)))
@@ -1349,7 +1497,7 @@ def card(s, level, running=None, named=False):
     mine = next((ep for ep in reversed(eps) if any(t.who == "you" for t in ep)), eps[-1] if eps else None)
     task = task_of(mine) if mine else None
     me = (lambda verb: "%s %s %s" % (YOU, verb, s.id[:8])) if named else (lambda verb: "%s %s" % (YOU, verb))
-    latest = next((t for t in reversed(s.turns) if t.who == "you"), None)
+    latest = next((t for t in reversed(s.turns) if t.who == "you" and not t.aside), None)
     opening = len(prime(s, budget(level, s))[0]) // CHARS
     out = ["%s: your last session here (%s) was active %s, %s." % (
         os.path.basename(s.cwd or "?"), s.id[:8], stamp(last), ago(now - last))]
@@ -2412,6 +2560,9 @@ def main(argv):
     p.add_argument("--full", action="store_true", help="put each tool call's output in too")
     sub.add_parser("pin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
     sub.add_parser("unpin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    p = sub.add_parser("aside", help="set a wrong turn aside, with what is right instead; alone, list them")
+    p.add_argument("args", nargs="*", metavar="[SESSION] [NODE WHY]")
+    p.add_argument("--back", metavar="NODE", help="carry it as it was again")
     sub.add_parser("standing").add_argument("session", nargs="?")
     p = sub.add_parser("search", parents=[upto])
     p.add_argument("args", nargs="+", metavar="[SESSION] PATTERN")
@@ -2617,6 +2768,9 @@ def main(argv):
     if a.verb == "report":
         r = report(a.days)
         print(json.dumps(r) if a.json else say_report(r))
+        return 0
+    if a.verb == "aside":
+        print(masked(aside_command(a.args, a.back)))
         return 0
     if a.verb == "fold":
         me = os.environ.get("CLAUDE_CODE_SESSION_ID")  # run inside a session, it folds that very session
@@ -3672,6 +3826,9 @@ def fill_nodes(turns, label=""):
     """Every turn and tool call as (node, its text), the text cut to what an excerpt can come from"""
     out = []
     for t in turns:
+        if t.aside:  # the correction in its place, still found by the words the turn began with; none of what it ran
+            out.append((label + t.node, "%s It began: %s" % (aside_words(t), (t.words or "").strip()[:300])))
+            continue
         out.append((label + t.node, ((t.words or "") + "\n" + "\n".join(x for k, x in t.items if k == "text"))[:8000]))
         for c in t.calls():
             out.append((label + c.node, (json.dumps(c.args, ensure_ascii=False)[:2000] + "\n" + (c.result or "")[:6000])))
@@ -3783,7 +3940,7 @@ def fill_sources(path, cwd, me, now, earlier=4, days=30):
                             break
                         line += chunk.count(b"\n")
                 return fill_nodes([t for t in Session(path).turns if t.line < line])
-            got = cached_nodes(path, "compaction:%d" % at, before)
+            got = cached_nodes(path, "compaction:%d%s" % (at, aside_key(sid_of(path))), before)
             if got:
                 nodes += got
                 where.append("this session, before its compaction")
@@ -3810,7 +3967,8 @@ def session_nodes(paths):
     nodes = []
     for p in paths:
         sid = sid_of(p)
-        nodes += cached_nodes(p, "size:%d" % os.path.getsize(p), lambda p=p, sid=sid: fill_nodes(Session(p).turns, sid[:8] + " "))
+        nodes += cached_nodes(p, "size:%d%s" % (os.path.getsize(p), aside_key(sid)),
+                              lambda p=p, sid=sid: fill_nodes(Session(p).turns, sid[:8] + " "))
     return nodes
 
 

@@ -5,6 +5,18 @@ heading, and posts that section as the GitHub release.
 
 ## 0.2.17 (unreleased)
 
+- **A wrong turn is set aside, not pruned: `ctxtree aside t12 "what is right instead"`.** A turn can go the wrong
+  way: the agent takes a word to mean something else and answers a question nobody asked. The folded view carried
+  that work forward like any other, and the fill offered it again to the next question that used the word. Now you
+  (or Claude, on your word) set the turn aside, a run of turns (`t12-t14`) or a stretch of work (`e3`), with what is
+  right in its place. The map says so; the folded view and what is put back after a compaction give your words
+  where the turn was; the fill and `recall` give them to a question that points there, and none of what the turn
+  ran; `search` marks each hit inside it. Nothing is removed: `open` has every word, `check` still proves it, and
+  `aside --back` undoes it. It is kept by where the turn is in the log, not by its number. `export` gains
+  `turns[].aside` (the format stays `ctxtree/2`: a field added). A session already running keeps what its window
+  holds until it folds or is cleared. On the author's machine one misread word had five sessions research it on one
+  morning, 135 thousand characters in all; of 588 messages typed that week, those five corrections were the only
+  ones a search for such words found, so nothing sets a turn aside by itself.
 - **The sweep reads what a handoff waits on.** A handoff's header can say what it is held on (`waits: owner <link>`,
   `waits: release <tool> <version>`, or a session; runwatch's convention). Several handoffs to one session that wait
   on one thing are now one loose end ("to sawbuck-public: 4 handoffs, waiting for the release of sawbuck 0.2.18"),

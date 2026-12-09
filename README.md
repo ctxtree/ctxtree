@@ -160,6 +160,7 @@ ctxtree open t21.3           # e3 a stretch of work, t21 a turn, t21.3 one tool 
 ctxtree open t21.3.7         # a tool call made by the subagent that t21.3 started: its work opens the same way
 ctxtree search --here 'queue'  # every session in this folder from the last 30 days
 ctxtree pin t21               # keep a node in view: put back after every compaction, carried in every opening
+ctxtree aside t21 "..."       # set a wrong turn aside, with what is right instead (see below)
 ctxtree standing             # what a compaction leaves in view: your latest words, the pins, the files edited
 ctxtree status --json        # warm or cold, and what each way back costs, read fast from the end of each log
 ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
@@ -240,6 +241,29 @@ In two small blind tests on five real sessions, an agent was asked 50 questions 
 
 It's a small sample, so treat it as a sign, not a proof.
 
+### A wrong turn is set aside, not pruned
+
+Sometimes a turn goes the wrong way: the agent takes a word of yours to mean something else, researches that, and
+answers a question you did not ask. Nothing in a log says so, and a folded view would carry that work forward like
+any other. Deleting it would break the promise that nothing is lost, and Claude Code's log is not ctxtree's to
+change. So you set it aside, with what is right in its place:
+
+```sh
+ctxtree aside t21 "lockdown meant our own pause on releases until 3pm, not a GitHub change"
+ctxtree aside t21-t23 "..."   # a run of turns; e3 for a whole stretch of work
+ctxtree aside                 # what is set aside in this session
+ctxtree aside --back t21      # carry it as it was again
+```
+
+From then on the map says the turn is set aside, the folded view and the block put back after a compaction give
+your words where the turn was, the fill and `recall` give them to a question that points there (and none of what
+the turn ran), and `search` marks every hit inside it. `ctxtree open t21` still has every word. It is kept by where
+the turn is in the log, so it holds when turns are counted differently later.
+
+Only you know a turn was wrong, so only your word sets one aside: say so and Claude runs the command (the plugin's
+skills tell it how). A session already running keeps what its window holds until it folds or is cleared; what
+changes is everything carried or found after that.
+
 ## What it touches
 
 - **It reads** Claude Code's session logs in `~/.claude/projects` (and Codex's in `~/.codex/sessions`, when you name
@@ -247,7 +271,8 @@ It's a small sample, so treat it as a sign, not a proof.
   work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command.
 - **It writes** a few small things:
   - the level and the switches you save (the fill, folding compactions), in `~/.config/ctxtree/config`
-  - the opening message for `resume` and `/clear`, in `~/.local/state/ctxtree/`, readable by you only
+  - the opening message for `resume` and `/clear`, and the turns you set aside with your words about them, in
+    `~/.local/state/ctxtree/`, readable by you only
   - the sessions you keep (`ctxtree keep`), in `~/.local/share/ctxtree/kept/`, readable by you only. An archive holds
     the log itself, so nothing in it is masked. One you open is taken out into `~/.cache/ctxtree/kept/`
   - the sizes of fresh starts, titles if you ask for them, and with the fill on, an index of the history it searches, in

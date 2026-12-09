@@ -27,3 +27,8 @@ you said just before them, the pinned nodes and the files this session edited; `
 
 With the fill on (`ctxtree fill on`), a message that asks about earlier work arrives with excerpts of the history it
 points at, each naming its node. Open the node before relying on an excerpt: it is cut around a match.
+
+A turn marked **set aside** went the wrong way, on the user's word: the map, the fill, `search` and `recall` give
+their correction in its place. Go by the correction. The turn still opens word for word if you need what was said,
+but don't take its findings as findings. When the user tells you a turn was the wrong idea, set it aside with what
+they meant, in their words: `ctxtree aside <node> "..."` (`ctxtree aside` lists them, `--back <node>` undoes one).

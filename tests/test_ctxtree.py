@@ -1,5 +1,5 @@
 """Tests on a small made-up transcript in Claude Code's shape. Run: python3 -m unittest discover -s tests"""
-import json, os, re, sys, tempfile, time, unittest
+import contextlib, io, json, os, re, sys, tempfile, time, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ctxtree  # noqa: E402
@@ -2952,6 +2952,143 @@ class Bench(unittest.TestCase):
         self.assertIn("bench --yes", plan)
         self.assertIn("about $", plan)
         self.assertEqual(self.calls, [])
+
+
+class Aside(unittest.TestCase):
+    """A wrong turn is set aside, not pruned: the fold, the fill, search and recall give the person's correction in its
+    place, and every word of it still opens"""
+
+    WHY = 'lockdown was the wrong idea: "we just did not want to release until 3pm"'
+
+    def setUp(self):
+        Fill.setUp(self)
+        self.rows = [
+            human("set up the release for the widget library", 1), says("m1", "The release path is set up.", 1),
+            human("read on lockdown how does that impact us", 60),
+            use("m2", "u1", "Bash", {"command": "grep -ri lockdown ."}, 60),
+            result("u1", "GitHub blocks pull_request_target in public repositories", 60),
+            says("m2b", "I took lockdown to mean GitHub's block on pull_request_target. It does not affect us.", 61),
+            human("no, we just did not want to release until 3pm", 62), says("m3", "Understood: a pause until 15:00.", 62),
+            human("what is left to do before the release?", 63), says("m4", "Two commits wait for a pull request.", 63)]
+        self.path = os.path.join(self.where, "dddd4444.jsonl")
+        write_session(self.path, self.rows)
+
+    def session(self):
+        return ctxtree.Session(self.path)
+
+    def test_the_fold_gives_the_correction_in_its_place_and_every_word_still_opens(self):
+        s = self.session()
+        before = ctxtree.fold(s, None)[0]
+        self.assertIn("I took lockdown to mean", before)
+        first, last = ctxtree.set_aside(s, "t2", self.WHY, now=1796800000)
+        self.assertEqual((first.node, last.node), ("t2", "t2"))
+        s = self.session()
+        self.assertEqual([bool(t.aside) for t in s.turns], [False, True, False, False])
+        text = ctxtree.fold(s, None)[0]
+        self.assertNotIn("I took lockdown to mean", text)   # the wrong answer is not carried
+        self.assertNotIn("grep -ri lockdown", text)         # nor what it ran for it
+        self.assertRegex(text, r"### t2 · you · Nov \d+ \d\d:\d\d · set aside")   # the hour is this machine's own
+        self.assertIn("set aside Dec 0", text)              # when (the day in this machine's own time)
+        self.assertIn(self.WHY, text)
+        self.assertIn('It began: "read on lockdown how does that impact us"', text)
+        self.assertIn("open t2", text)
+        self.assertIn("Understood: a pause until 15:00.", text)   # the turns around it are as they were
+        self.assertRegex(text, r"e2 · .*3 turns \(t2-t4\) · t2 set aside")   # and the map says so
+        capped = ctxtree.fold(s, 2000)[0]
+        self.assertIn(self.WHY, capped)
+        self.assertNotIn("I took lockdown to mean", capped)
+        # nothing is lost: the turn and its tool call open to every word, with the correction on top
+        whole = ctxtree.open_node(s, "t2")
+        self.assertIn("I took lockdown to mean GitHub's block on pull_request_target.", whole)
+        self.assertIn(self.WHY, whole.splitlines()[1])
+        self.assertIn("GitHub blocks pull_request_target", ctxtree.open_node(s, "t2.1"))
+        self.assertIn("I took lockdown to mean", ctxtree.open_node(s, "e2"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ctxtree.main(["check", self.path]), 0)
+
+    def test_it_is_kept_by_where_it_is_in_the_log_and_can_be_taken_back(self):
+        s = self.session()
+        ctxtree.set_aside(s, "t2", self.WHY, now=1796800000)
+        with open(ctxtree.aside_file(s.id), encoding="utf-8") as f:
+            kept = json.load(f)
+        self.assertEqual(kept, [{"lines": [s.turns[1].line, s.turns[2].line], "why": self.WHY, "at": 1796800000, "node": "t2"}])
+        # a stretch of work, to its end: the last turn's end is where the log ended then
+        ctxtree.set_aside(s, "e2", "all of it", now=1796800001)
+        s = self.session()
+        self.assertEqual([bool(t.aside) for t in s.turns], [False, True, True, True])
+        self.assertEqual(s.turns[2].aside["why"], "all of it")
+        self.assertEqual(s.turns[1].aside["why"], "all of it")   # the newest word on a turn is the one that holds
+        self.assertRegex(ctxtree.fold(s, None)[0], r"e2 · .*3 turns \(t2-t4\) · set aside: all of it")
+        with open(self.path, "a", encoding="utf-8") as f:  # the session goes on: what comes after is not set aside
+            f.write(json.dumps(human("and now the next thing entirely", 64)) + "\n")
+            f.write(json.dumps(says("m5", "On it.", 64)) + "\n")
+        s = self.session()
+        self.assertEqual([bool(t.aside) for t in s.turns], [False, True, True, True, False])
+        self.assertEqual(ctxtree.take_back(s, "e2"), 2)
+        self.assertFalse(any(t.aside for t in self.session().turns))
+        self.assertIn("I took lockdown to mean", ctxtree.fold(self.session(), None)[0])
+        self.assertEqual(ctxtree.take_back(self.session(), "t2"), 0)
+        with self.assertRaises(ValueError):
+            ctxtree.set_aside(self.session(), "t2.1", "a tool call alone")   # a turn or a stretch, not a call
+        with self.assertRaises(ValueError):
+            ctxtree.set_aside(self.session(), "t9", self.WHY)
+        with self.assertRaises(ValueError):
+            ctxtree.set_aside(self.session(), "t2", "  ")                    # it needs what is right instead
+
+    def test_the_fill_search_and_recall_give_the_correction_not_the_wrong_turn(self):
+        ask = "what did we find out about lockdown and pull_request_target?"
+        stale = ctxtree.session_nodes([self.path])                     # kept between messages, before it is set aside
+        self.assertIn("I took lockdown to mean", "\n".join(ctxtree.fill_from(stale, ask)[0]))
+        ctxtree.set_aside(self.session(), "t2", self.WHY, now=1796800000)
+        nodes = ctxtree.session_nodes([self.path])
+        self.assertEqual([n for n, _ in nodes], ["dddd4444 t1", "dddd4444 t2", "dddd4444 t3", "dddd4444 t4"])  # no t2.1
+        blocks = ctxtree.fill_from(nodes, ask)[0]
+        mine = [b for b in blocks if b.startswith("[dddd4444 t2] ...set aside")]   # the correction, where the turn was
+        self.assertEqual(len(mine), 1)
+        self.assertIn(self.WHY, mine[0])
+        self.assertIn("It began: read on lockdown how does that impact us", mine[0])
+        self.assertNotIn("I took lockdown to mean", "\n".join(blocks))
+        self.assertNotIn("GitHub blocks", "\n".join(blocks))
+        told = ctxtree.recall(APP, ask)
+        self.assertIn(self.WHY, told)
+        self.assertNotIn("I took lockdown to mean", told)
+        hits = ctxtree.search(self.session(), "lockdown")
+        self.assertTrue(hits and all(" (set aside)" in h.split(":", 1)[0] for h in hits if h.startswith("t2")))
+        self.assertIn("t2 you (set aside): read on lockdown", hits[0])
+        self.assertNotIn("set aside", "\n".join(ctxtree.search(self.session(), "widget")))
+
+    def test_what_is_put_back_after_a_compaction_marks_it_and_the_export_says_it(self):
+        write_session(self.path, self.rows[:6])   # the session ends on the wrong turn
+        ctxtree.set_aside(self.session(), "t2", self.WHY, now=1796800000)
+        s = self.session()
+        block = ctxtree.standing(s, chars=10 ** 6)
+        self.assertRegex(block, r"t2 \(Nov \d+ \d\d:\d\d, set aside: lockdown was the wrong idea[^)]*\): read on lockdown")
+        self.assertNotIn("I took lockdown to mean", block)          # Claude's wrong answer is not quoted back
+        self.assertIn("The release path is set up.", block)         # its last words that still stand are
+        tree = ctxtree.export(s)
+        self.assertEqual([t["aside"] for t in tree["turns"]], [None, {"why": self.WHY, "at": 1796800000}])
+        self.assertEqual(tree["format"], "ctxtree/2")
+
+    def test_the_command_sets_aside_lists_and_takes_back(self):
+        def run(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = ctxtree.main(["aside", *args])
+            return code, out.getvalue()
+        self.assertIn("Nothing is set aside in dddd4444", run("dddd4444")[1])
+        code, out = run("dddd4444", "t2", "lockdown", "was", "the wrong idea")
+        self.assertEqual(code, 0)
+        self.assertIn("Set aside t2 in dddd4444", out)
+        self.assertIn("lockdown was the wrong idea", out)
+        self.assertIn("aside dddd4444 --back t2", out)
+        self.assertRegex(run("dddd4444")[1], r"t2 \(Nov \d+ \d\d:\d\d\), set aside")
+        with self.assertRaises(SystemExit) as stop:
+            run("dddd4444", "t2")
+        self.assertIn("say what is right instead", str(stop.exception))
+        with self.assertRaises(SystemExit):
+            run("dddd4444", "t77", "no such turn")
+        self.assertIn("Taken back", run("dddd4444", "--back", "t2")[1])
+        self.assertFalse(any(t.aside for t in self.session().turns))
 
 
 class Sources(unittest.TestCase):
