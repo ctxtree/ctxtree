@@ -140,6 +140,9 @@ no release path, and handoffs to or from this project (when runwatch is installe
 each is. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it proposes what to clear, you answer in one
 line (`all`, `1 3`, `skip`), it does its part and tells you yours. `ctxtree sweep clear 2 3` marks items done; they stay
 away until they change. `ctxtree sweep mute cooled` stops showing a kind of loose end in this project.
+A cooled session is a loose end while something hangs in it: its last turn was cut off, a prompt got no reply, or the
+agent's last words asked you something. One that ended on the agent's answer is listed for a day, while picking it up
+folded is worth saying, and is then let go by itself; one a fold is waiting in is let go at once.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
 With the plugin, a new session hears once a day (not on a day you swept) how many of the project's loose ends
 are someone's move, and Claude gets the list, so "what next?" has an answer. `nudge = off` turns it off with the

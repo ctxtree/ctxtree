@@ -49,6 +49,16 @@ heading, and posts that section as the GitHub release.
   "this session was just compacted" beside it was wrong twice over.
 - **Skipped ahead of time:** when compactions fold, Claude Code is told not to compute a summary in advance, which
   would be a model call for a summary nobody reads.
+- **The sweep lets go of a cooled session in which nothing hangs.** Every big session whose cache had cooled was
+  listed as yours to decide ("pick it up folded, or let it go"), for two weeks, and again each time it cooled. Most
+  had simply ended. Now one whose last turn ended on the agent's answer, with no question in it, is listed for a
+  day and then let go by itself, and one a fold is waiting in is let go at once (the fold says so in that session).
+  One whose last turn was cut off, whose last prompt got no reply, or whose last words asked you something is listed
+  as before. The sweep's last line counts what it let go, and `sweep --json` has `let_go`.
+- **A note carried over a `/clear` says when the session went on after it.** The note Claude writes as it folds is
+  as old as the fold, and the session may work on for hours before its `/clear`. The turns after the fold always
+  came over word for word; now the note's heading gives its time and counts them ("3 turns came after it: where
+  they differ from the note, they are newer"), so the fresh session doesn't take an old "next" for the current one.
 - **`ctxtree keep`: a session past the day Claude Code deletes its log.** Claude Code deletes a session's log 30
   days after it was last written, and its subagents' logs with it; "nothing lost" ended there. `ctxtree keep` puts a
   session's log, its subagents' logs and its big tool outputs into one compressed file of ctxtree's own (7.7 MB in
