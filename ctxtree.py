@@ -122,8 +122,10 @@ def when(e):
 
 
 def starter(e):
-    """Who a user entry comes from when it starts a turn ('you', 'task', 'command', 'sdk'), else None"""
-    if e.get("isMeta") or e.get("isCompactSummary"):
+    """Who a user entry comes from when it starts a turn ('you', 'peer', 'task', 'command', 'sdk'), else None"""
+    origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
+    peer = origin.get("kind") == "peer"  # another session's message: the log marks it meta, and it starts work all the same
+    if (e.get("isMeta") and not peer) or e.get("isCompactSummary"):
         return None
     content = (e.get("message") or {}).get("content")
     if isinstance(content, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in content):
@@ -131,9 +133,8 @@ def starter(e):
     words = text_of(content)
     if not words.strip() or words.startswith("[Request interrupted"):
         return None
-    origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
-    if origin.get("kind") == "peer":
-        return None
+    if peer:
+        return "peer"
     if origin.get("kind") == "task-notification":
         return "task"
     if words.startswith(("<command-", "<local-command")):
@@ -155,6 +156,28 @@ def notice_of(e):
     return text if isinstance(text, str) and "<task-notification>" in text else ""
 
 
+def queued(e):
+    """A message delivered while the agent was working: (who, its words), 'you' for one the person typed and 'peer' for
+    one another session sent, else None. The log keeps these as attachments, never as user entries, so without this
+    the person's own words go missing from the tree."""
+    a = e.get("attachment") if e.get("type") == "attachment" and isinstance(e.get("attachment"), dict) else {}
+    if a.get("type") != "queued_command":
+        return None
+    origin = a.get("origin") if isinstance(a.get("origin"), dict) else {}
+    who = {"human": "you", "peer": "peer"}.get(origin.get("kind"))
+    words = a.get("prompt") if isinstance(a.get("prompt"), str) else text_of(a.get("prompt"))
+    return (who, words) if who and words.strip() else None
+
+
+def hook_context(e):
+    """The text a hook added to the turn for the agent to read (a plugin's, a tool's), else """""
+    a = e.get("attachment") if e.get("type") == "attachment" and isinstance(e.get("attachment"), dict) else {}
+    if a.get("type") != "hook_additional_context":
+        return ""
+    c = a.get("content")
+    return "\n".join(x for x in c if isinstance(x, str)) if isinstance(c, list) else c if isinstance(c, str) else ""
+
+
 class Call:
     def __init__(self, cid, name, args, line, turn):
         self.id, self.name, self.args, self.line, self.turn = cid, name, args, line, turn
@@ -166,8 +189,8 @@ class Turn:
     def __init__(self, n, who, words, line, t):
         self.n, self.who, self.words, self.line, self.t0, self.t1 = n, who, words, line, t, t
         self.items = []  # in order: ("text", words the agent wrote) or ("call", Call)
-        self.notes = []  # text injected into the turn (skills, hook feedback, messages): (line, text)
-        self.commits, self.after_compact = 0, False
+        self.notes = []  # text injected into the turn (skills, hook feedback, what hooks add): (line, text)
+        self.commits, self.after_compact, self.queued = 0, False, False  # queued: delivered while the agent worked
 
     @property
     def node(self):
@@ -256,6 +279,16 @@ class Session:
         self.notices = {}  # a background command's notice that it ended: its call's id, or task:<its id> -> when
         calls, seen, compacted, cur = {}, set(), False, None
         own = {}  # what another agent's log says of itself
+        early = []  # what hooks added before the first turn (a session's start): the first turn's notes
+
+        def begin(who, words, line_no, t):
+            nonlocal cur, compacted
+            cur = Turn(len(self.turns) + 1, who, words, line_no, t)
+            cur.after_compact, compacted = compacted, False
+            cur.notes, early[:] = list(early), []
+            self.turns.append(cur)
+            self.chars += len(words)
+
         for line_no, e in entries(path, own):
             if e.get("isSidechain"):
                 continue
@@ -268,6 +301,16 @@ class Session:
             if kind == "system" and e.get("subtype") == "compact_boundary":
                 compacted = True
                 continue
+            if kind == "attachment":
+                q, added = queued(e), hook_context(e)
+                # the same message kept twice (as an attachment, then as an entry) is one turn
+                if q and not (cur and cur.who == q[0] and not cur.items and cur.words.strip() == q[1].strip()):
+                    begin(q[0], q[1], line_no, t)
+                    cur.queued = True
+                elif added.strip():
+                    (cur.notes if cur else early).append((line_no, added))
+                    self.chars += len(added)
+                continue
             if kind not in ("user", "assistant"):
                 continue
             message = e.get("message") if isinstance(e.get("message"), dict) else {}
@@ -275,10 +318,9 @@ class Session:
             if kind == "user":
                 who = starter(e)
                 if who:
-                    cur = Turn(len(self.turns) + 1, who, text_of(content), line_no, t)
-                    cur.after_compact, compacted = compacted, False
-                    self.turns.append(cur)
-                    self.chars += len(cur.words)
+                    words = text_of(content)
+                    if not (cur and cur.queued and cur.who == who and not cur.items and cur.words.strip() == words.strip()):
+                        begin(who, words, line_no, t)
                     continue
                 if cur and t:
                     cur.t1 = max(cur.t1 or t, t)
@@ -301,8 +343,7 @@ class Session:
                         self.chars += len(words)
                 continue
             if cur is None:  # a session that starts with the agent, as a resumed one can
-                cur = Turn(1, "start", "", line_no, t)
-                self.turns.append(cur)
+                begin("start", "", line_no, t)
             if t:
                 cur.t1 = max(cur.t1 or t, t)
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
@@ -413,6 +454,13 @@ def heading_words(turn):
     if turn.who == "task":
         m = re.search(r"<summary>(.*?)</summary>", turn.words, re.S)
         return "task notification: " + one_line(m.group(1) if m else re.sub(r"<[^>]+>", " ", turn.words), 100)
+    if turn.who == "peer":  # another session's message, or a subagent's report: who sent it, then what it says
+        m = re.search(r"<(cross-session-message|agent-message)\b([^>]*)>\s*(.*?)\s*</\1>", turn.words, re.S)
+        if not m:
+            return turn.words.strip()
+        name = re.search(r'from-name="([^"]*)"', m.group(2)) or re.search(r'from="([^"]*)"', m.group(2))
+        sender = "a subagent" if m.group(1) == "agent-message" else name.group(1) if name else "another session"
+        return "from %s: %s" % (sender, m.group(3))
     return turn.words.strip()
 
 
@@ -628,7 +676,7 @@ def open_node(s, node):
                       x.result if x.result is not None else "(no result recorded)"])
 
 
-FORMAT = "ctxtree/1"  # the export's format: FORMAT.md in the repository says what each field holds
+FORMAT = "ctxtree/2"  # the export's format: FORMAT.md in the repository says what each field holds
 
 
 def export(s, full=False, upto=None):
@@ -980,6 +1028,8 @@ def tail(path, size=262144):
             info["model"] = message["model"]
         if e.get("type") == "user" and not info["said"] and starter(e) == "you":
             info["said"] = text_of(message.get("content"))
+        if not info["said"] and (queued(e) or ("",))[0] == "you":  # typed while the agent worked
+            info["said"] = queued(e)[1]
         if info["last"] and info["model"] and info["said"] and info["cwd"]:
             break
     info["last"] = info["last"] or os.path.getmtime(path)
@@ -3104,7 +3154,7 @@ def last_ask(path, size=262144):
             texts = [c.get("text") or "" for c in m.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
             if texts and texts[-1].strip():
                 said, at = texts[-1].strip(), when(e)
-        elif e.get("type") == "user" and starter(e) in ("you", "command"):
+        elif (e.get("type") == "user" and starter(e) in ("you", "command")) or (queued(e) or ("",))[0] == "you":
             said = None  # someone answered
     if not said or not ASKS.search(said[-600:]):
         return None

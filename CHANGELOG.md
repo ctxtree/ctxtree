@@ -5,6 +5,15 @@ heading, and posts that section as the GitHub release.
 
 ## 0.2.15 (2026-12-09)
 
+- **Messages typed while Claude works are in the tree, and so are other sessions' messages.** Claude Code keeps a
+  message delivered mid-turn outside the conversation's own entries, so ctxtree never saw it: your own words typed
+  while Claude was working were missing from the map, from search, and from "your latest words" after a
+  compaction or a fold. On the author's machine that was 24 of his messages and 105 from other sessions in two
+  weeks. Each now starts a turn. A message from another session starts one too (`who` is `peer`; the map reads
+  "from framework: ..."), where it used to be a note on the turn before. What a hook adds for Claude to read is
+  kept as a note on its turn, and found by search.
+- **The export's format is `ctxtree/2`,** because that changes how turns are counted: in a session with such
+  messages, the turns after the first of them have new numbers. `ctxtree/1` was 0.2.14 alone. FORMAT.md has the rule.
 - **A new session hears what's waiting in its project, once a day.** When a project has loose ends that are someone's
   move (a question an agent left you, a cooled session, commits not released, a handoff to read), the first session
   of the day there says how many in one line ("7 loose ends in sawbuck-public are someone's move (1 yours, 6 the
