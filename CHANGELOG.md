@@ -3,19 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.2.16 (unreleased)
-
-- **Plainer words, the same ones everywhere.** What ctxtree prints now says one thing one way. Only words changed:
-  every command, flag, config key and json key is as it was (`sweep clear`, `sweep mute cooled`, `sweep --yard`,
-  `"episodes"`, `"lapses"`).
-  - A session whose prompt cache has expired is **cold** (was "cooled", and a "lapse"); one whose cache is live is
-    still **warm**. Going back to a cold one is **reopening** it, and its price reads "$4.90 to reopen" (was
-    "re-caches"). The status line says "cache cold: $4.90 to reopen".
-  - A run of turns on the map is a **stretch of work** (was "episode"); `e3` still opens one. A view's heading reads
-    "17 turns in 7 stretches of work".
-  - In the sweep, a loose end is **yours** or **the agent's** (was "MINE"), and you **let go** of one (was "cleared",
-    and "muted" for a whole kind). `sweep --yard` is headed "every project".
-  - Bare `ctxtree` prints a session's **summary** (was its "card").
+## 0.2.16 (2026-12-09)
 
 - **A compaction can leave the fold, with the newest messages whole after it.** `ctxtree compact fold` turns it on
   (it's off unless you ask; `ctxtree compact summary` turns it off). Then, when Claude Code compacts a session, by
@@ -88,6 +76,17 @@ heading, and posts that section as the GitHub release.
   "this session and its subagents". A subagent that no tool call started (a skill run as a fork) is read too, and
   an edit that failed is left out. On the author's machine, in 9 of the 18 recent sessions that used subagents,
   subagents had changed files the session never touched itself: 300 of them.
+- **Plainer words, the same ones everywhere.** What ctxtree prints now says one thing one way. Only words changed:
+  every command, flag, config key and json key is as it was (`sweep clear`, `sweep mute cooled`, `sweep --yard`,
+  `"episodes"`, `"lapses"`).
+  - A session whose prompt cache has expired is **cold** (was "cooled", and a "lapse"); one whose cache is live is
+    still **warm**. Going back to a cold one is **reopening** it, and its price reads "$4.90 to reopen" (was
+    "re-caches"). The status line says "cache cold: $4.90 to reopen".
+  - A run of turns on the map is a **stretch of work** (was "episode"); `e3` still opens one. A view's heading reads
+    "17 turns in 7 stretches of work".
+  - In the sweep, a loose end is **yours** or **the agent's** (was "MINE"), and you **let go** of one (was "cleared",
+    and "muted" for a whole kind). `sweep --yard` is headed "every project".
+  - Bare `ctxtree` prints a session's **summary** (was its "card").
 
 ## 0.2.15 (2026-12-09)
 
