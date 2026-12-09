@@ -1401,9 +1401,11 @@ def ends_on_answer(e):
 
 def tail(path, size=262144):
     """The end of a session's log, read fast: when it last worked, its window and model, its folder, the last thing
-    a person said, and whether its last turn ended on the agent's answer ("answered"). Enough to tell warm from
-    cooled without reading the whole file."""
-    info = {"last": None, "window": 0, "model": None, "cwd": None, "said": "", "entrypoint": None, "answered": None}
+    a person said, whether its last turn ended on the agent's answer ("answered"), and the session it was continued
+    in, if Claude Code says so at its end ("continued": a fork took the conversation on, such as one sent to the
+    background, and nothing was said here since). Enough to tell warm from cooled without reading the whole file."""
+    info = {"last": None, "window": 0, "model": None, "cwd": None, "said": "", "entrypoint": None, "answered": None,
+            "continued": None}
     replied = None  # when the reply the window is read from was written
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -1420,6 +1422,8 @@ def tail(path, size=262144):
         info["cwd"] = info["cwd"] or e.get("cwd")
         info["entrypoint"] = info["entrypoint"] or e.get("entrypoint")  # sdk-cli: a run made by a program (claude -p)
         message = e.get("message") if isinstance(e.get("message"), dict) else {}
+        if e.get("type") == "continued-in" and info["last"] is None:  # the log's last word: nothing was said after it
+            info["continued"] = str(e.get("continuedInSessionId") or "") or None
         if e.get("type") in ("user", "assistant") and info["last"] is None:
             info["last"] = when(e)
         if info["answered"] is None:  # the newest row that says: the rows are read newest first
@@ -3980,16 +3984,17 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         # source: where it comes from, for a tool to act on (a session and its node, a handoff and its file)
         leaves.append(dict({"id": "%s:%s" % (kind, hashlib.sha256(key.encode()).hexdigest()[:10]), "kind": kind,
                             "who": who, "what": what, "at": at, "play": play, "name": name}, **source))
-    # a session another here carries on (picked up with resume, or folded and cleared) is not a loose end: its thread,
-    # and its last question, went on in the one that carries it
+    # a session another carries on (picked up with resume, folded and cleared, or continued in one that Claude Code
+    # names at its log's end) is not a loose end: its thread, and its last question, went on in the one that carries it
     carried = {came_from(p) for p in paths} - {None}
     folded = {x["session"] for x in folds_waiting(now)}  # a fold waits for its /clear there, and says so there
     let_go = 0
     for p in sorted(paths, key=os.path.getmtime, reverse=True):
         sid = os.path.basename(p)[:-len(".jsonl")]
-        if sid == me or machine_run(tail(p)["entrypoint"] or ""):  # a program's run: no one to answer or pick it up
+        i = tail(p)
+        if sid == me or machine_run(i["entrypoint"] or ""):  # a program's run: no one to answer or pick it up
             continue
-        if sid[:8] in carried:
+        if sid[:8] in carried or i["continued"]:
             continue
         ask = last_ask(p)
         if ask and ask[1] and now - ask[1] > TTL:  # left hanging: more than the cache's life ago
@@ -3997,7 +4002,6 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             leaf("ask", sid + ask[0], "you", "%s asked you something, unanswered%s: \"%s\"" % (sid[:8], open_in,
                  one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]),
                  "answer %s" % sid[:8], session=sid, **({} if quick else {"node": asked_in(p, ask[0])}))
-        i = tail(p)
         cooled = i["window"] >= 100000 and i["last"] + TTL <= now
         # Nothing hangs in one whose last turn ended on the agent's answer with no question in it. It is let go
         # without a word once it is folded or has sat a day: until then, picking it up folded is worth saying.
