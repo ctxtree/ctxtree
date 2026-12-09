@@ -27,9 +27,11 @@ const FOLDED = 'ctxtree folded this conversation in place of a compaction summar
 
 // The fold as the one line a terminal draws for it: what it folds, read from its own heading, and how big it is.
 function line(text: string): string {
-  const some = (n: string | undefined, one: string) => `${n} ${one}${n === '1' ? '' : 's'}`
-  const counted = /^# Session .* · (\d+) turns? in (\d+) episodes?$/m.exec(text)
-  const turns = counted ? `${some(counted[1], 'turn')} in ${some(counted[2], 'episode')}, ` : ''
+  // (a fold made before 0.2.16 calls its stretches of work episodes)
+  const counted = /^# Session .* · (\d+) turns? in (\d+) (?:stretch(?:es)? of work|episodes?)$/m.exec(text)
+  const turns = counted
+    ? `${counted[1]} turn${counted[1] === '1' ? '' : 's'} in ${counted[2]} stretch${counted[2] === '1' ? '' : 'es'} of work, `
+    : ''
   const size = text.length < 2000 ? 'under 1k' : `about ${Math.round(text.length / 4000)}k`
   return `${FOLDED.slice(0, -1)}: ${turns}${size} tokens. Nothing is lost (ctrl+o shows the fold).`
 }

@@ -4,7 +4,7 @@ Pick up a Claude Code session from a folded, lossless view of its history, inste
 in again.
 
 ```sh
-npx ctxtree report     # nothing to install: what your cooled sessions and your big windows cost you last week
+npx ctxtree report     # nothing to install: what your cold sessions and your big windows cost you last week
 ```
 
 It reads Claude Code's logs on your own machine and sends nothing anywhere. In two small blind tests, an agent working
@@ -49,7 +49,7 @@ The task: "move the billing webhooks to the new queue"
 
 Cheaper now: start fresh from the folded view: about 52k tokens, about $0.42 at list price, with every word still reachable.
   ctxtree resume
-Going back instead re-caches its whole window: 612k tokens, about $4.90 at list price.
+Going back instead reopens its whole window cold: 612k tokens, about $4.90 at list price.
 
   ctxtree show   read the folded view yourself
   ctxtree level   see or change how much it holds (now auto)
@@ -57,7 +57,7 @@ Going back instead re-caches its whole window: 612k tokens, about $4.90 at list 
 
 `ctxtree resume` starts Claude Code there, told to read the folded view first (`--upto t21` starts again from before
 turn 21). Every command works on the newest session in the folder you're in, unless you give a session id (or its
-first 6 characters); `ctxtree <id>` shows that session's card. To see what cooled caches cost you lately, what the
+first 6 characters); `ctxtree <id>` shows that session's summary. To see what reopening cold sessions cost you lately, what the
 size of your windows costs at every reply, whether your agents look back at earlier work at all, and how often the
 fill (below) spoke:
 
@@ -135,18 +135,20 @@ To gather what's lying around in this project and clear it in one pass:
 ctxtree sweep
 ```
 
-It finds questions an agent left unanswered, big sessions whose cache has cooled, commits not released, a package with
-no release path, and handoffs to or from this project (when runwatch is installed), numbered and grouped by whose move
-each is. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it proposes what to clear, you answer in one
-line (`all`, `1 3`, `skip`), it does its part and tells you yours. `ctxtree sweep clear 2 3` marks items done; they stay
-away until they change. `ctxtree sweep mute cooled` stops showing a kind of loose end in this project.
-A cooled session is a loose end while something hangs in it: its last turn was cut off, a prompt got no reply, or the
+It finds questions an agent left unanswered, big sessions gone cold, commits not released, a package with no release
+path, and handoffs to or from this project (when runwatch is installed), numbered and grouped by whose each is: yours,
+the agent's on your yes, or waiting on others. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it
+proposes what to do, you answer in one line (`all`, `1 3`, `skip`), it does its part and tells you yours.
+`ctxtree sweep clear 2 3` lets loose ends 2 and 3 go; they stay away until they change. `ctxtree sweep mute cooled`
+lets a whole kind go in this project (cold sessions, there).
+A cold session is a loose end while something hangs in it: its last turn was cut off, a prompt got no reply, or the
 agent's last words asked you something. One that ended on the agent's answer is listed for a day, while picking it up
 folded is worth saying, and is then let go by itself; one a fold is waiting in is let go at once.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
 With the plugin, a new session hears once a day (not on a day you swept) how many of the project's loose ends
-are someone's move, and Claude gets the list, so "what next?" has an answer. `nudge = off` turns it off with the
-fold's nudge. A stalled handoff is nudged by a message to its session when that session is running.
+can be done now (yours, or the agent's on your yes), and Claude gets the list, so "what next?" has an answer.
+`nudge = off` turns it off, along with the word about folding a big window. A stalled handoff gets a message to its
+session when that session is running.
 
 The rest, mostly for the agent in the new session:
 
@@ -157,7 +159,7 @@ ctxtree open t21.3.7         # a tool call made by the subagent that t21.3 start
 ctxtree search --here 'queue'  # every session in this folder from the last 30 days
 ctxtree pin t21               # keep a node in view: put back after every compaction, carried in every opening
 ctxtree standing             # what a compaction leaves in view: your latest words, the pins, the files edited
-ctxtree status --json        # warm or cooled, and what each way back costs, read fast from the end of each log
+ctxtree status --json        # warm or cold, and what each way back costs, read fast from the end of each log
 ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
 ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds, subagents' too
 ctxtree keep --all           # keep this folder's sessions past the day Claude Code deletes their logs: they still open by id
@@ -200,7 +202,7 @@ at a turn's end, so one very long turn can still pass the size. If a fold can't 
 stops there and doesn't fold at every turn.
 
 What you see in a terminal at a fold, of either kind: "Conversation compacted", then one line saying what was folded
-("17 turns in 7 episodes, about 8k tokens"), then the last messages. The fold itself, hundreds of lines for a long
+("17 turns in 7 stretches of work, about 8k tokens"), then the last messages. The fold itself, hundreds of lines for a long
 session, is what Claude reads, and ctrl+o shows it whole. The desktop app and the editor extensions draw it as they
 draw any message.
 

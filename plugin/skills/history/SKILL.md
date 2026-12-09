@@ -4,15 +4,15 @@ description: Search and open the full history of this folder's Claude Code sessi
 allowed-tools: Bash(ctxtree *)
 ---
 
-Everything said and done in this folder's Claude Code sessions is kept, folded into a tree: episodes (stretches of
-work), turns (a prompt and what was done about it), and tool calls. Every node opens back to its exact text.
+Everything said and done in this folder's Claude Code sessions is kept, folded into a tree: stretches of work,
+turns (a prompt and what was done about it), and tool calls. Every node opens back to its exact text.
 
 1. Search first, across every session in this folder from the last 30 days, newest first:
    `ctxtree search --here '<regex>'`
    Each hit starts with its session's id and the node: `3f9a1c02 t21.43 output: ...`.
 2. Open just the node a hit points at:
-   `ctxtree open <session> <node>` (t12.3 is one tool call with its full input and output; t12 a turn; e3 an episode,
-   which can be long).
+   `ctxtree open <session> <node>` (t12.3 is one tool call with its full input and output; t12 a turn; e3 a stretch
+   of work, which can be long).
 3. For a session's shape, its map and last turns: `ctxtree show <session>`.
 
 Then:

@@ -216,7 +216,7 @@ test('with no size told, or where a hook cannot compact, a turn ends as it alway
 const FOLD = [
   'ctxtree folded this conversation in place of a compaction summary. Nothing of it is lost and nothing was summarized.',
   '',
-  '# Session c38b8b73 · ~/repo · Dec 08 17:22 to Dec 08 23:46 · 17 turns in 7 episodes',
+  '# Session c38b8b73 · ~/repo · Dec 08 17:22 to Dec 08 23:46 · 17 turns in 7 stretches of work',
   '## Map',
   ...Array.from({ length: 300 }, (_, i) => `e${i} · a stretch of work, a hundred characters of it or so, as a map's line usually is, give or take`),
 ].join('\n')
@@ -237,15 +237,15 @@ test('on a terminal the fold is drawn as one line; in full where the view is, an
   }
 
   expect(await drawn({ ...row(FOLD), surface: 'terminal' })).toBe(
-    'ctxtree folded this conversation in place of a compaction summary: 17 turns in 7 episodes, about 8k tokens. ' +
+    'ctxtree folded this conversation in place of a compaction summary: 17 turns in 7 stretches of work, about 8k tokens. ' +
       'Nothing is lost (ctrl+o shows the fold).',
   )
   expect(await drawn({ ...row(FOLD, true), surface: 'terminal' })).toBe(FOLD) // ctrl+o: all of it
   expect(await drawn({ ...row(FOLD), surface: 'desktop' })).toBe(FOLD) // no ctrl+o there to show it
-  // a small fold, of one turn, and one with no heading to count from
-  const small = FOLD.split('\n').slice(0, 3).join('\n').replace('17 turns in 7 episodes', '1 turns in 1 episodes')
+  // a small fold, of one turn, as a ctxtree before 0.2.16 headed it; and one with no heading to count from
+  const small = FOLD.split('\n').slice(0, 3).join('\n').replace('17 turns in 7 stretches of work', '1 turns in 1 episodes')
   expect(await drawn({ ...row(small), surface: 'terminal' })).toBe(
-    'ctxtree folded this conversation in place of a compaction summary: 1 turn in 1 episode, under 1k tokens. ' +
+    'ctxtree folded this conversation in place of a compaction summary: 1 turn in 1 stretch of work, under 1k tokens. ' +
       'Nothing is lost (ctrl+o shows the fold).',
   )
   expect(await drawn({ ...row(FOLD.split('\n')[0] ?? ''), surface: 'terminal' })).toBe(

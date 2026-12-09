@@ -5,6 +5,18 @@ heading, and posts that section as the GitHub release.
 
 ## 0.2.16 (unreleased)
 
+- **Plainer words, the same ones everywhere.** What ctxtree prints now says one thing one way. Only words changed:
+  every command, flag, config key and json key is as it was (`sweep clear`, `sweep mute cooled`, `sweep --yard`,
+  `"episodes"`, `"lapses"`).
+  - A session whose prompt cache has expired is **cold** (was "cooled", and a "lapse"); one whose cache is live is
+    still **warm**. Going back to a cold one is **reopening** it, and its price reads "$4.90 to reopen" (was
+    "re-caches"). The status line says "cache cold: $4.90 to reopen".
+  - A run of turns on the map is a **stretch of work** (was "episode"); `e3` still opens one. A view's heading reads
+    "17 turns in 7 stretches of work".
+  - In the sweep, a loose end is **yours** or **the agent's** (was "MINE"), and you **let go** of one (was "cleared",
+    and "muted" for a whole kind). `sweep --yard` is headed "every project".
+  - Bare `ctxtree` prints a session's **summary** (was its "card").
+
 - **A compaction can leave the fold, with the newest messages whole after it.** `ctxtree compact fold` turns it on
   (it's off unless you ask; `ctxtree compact summary` turns it off). Then, when Claude Code compacts a session, by
   itself at its limit or on `/compact`, the plugin answers with that session's own folded view in place of a
@@ -26,7 +38,7 @@ heading, and posts that section as the GitHub release.
   and `report` names the command beside what folding would have cost.
 - **On a terminal a fold is one line.** A fold in place is a message of hundreds of lines for a long session, and
   Claude Code printed all of it at each fold. The plugin now draws that row as one line saying what was folded
-  ("17 turns in 7 episodes, about 8k tokens"); ctrl+o shows the fold whole, and what Claude reads is unchanged. Tried
+  ("17 turns in 7 stretches of work, about 8k tokens"); ctrl+o shows the fold whole, and what Claude reads is unchanged. Tried
   at the prompt on 2.1.327 and 2.1.340. The desktop app and the editor extensions draw the row as before.
 - **It was tried mid-task.** One task that automatic compactions interrupted twice, three runs each way on Claude
   Haiku: with the fold all three finished with every answer right in 25 to 27 seconds, getting back what they no
@@ -49,8 +61,8 @@ heading, and posts that section as the GitHub release.
   "this session was just compacted" beside it was wrong twice over.
 - **Skipped ahead of time:** when compactions fold, Claude Code is told not to compute a summary in advance, which
   would be a model call for a summary nobody reads.
-- **The sweep lets go of a cooled session in which nothing hangs.** Every big session whose cache had cooled was
-  listed as yours to decide ("pick it up folded, or let it go"), for two weeks, and again each time it cooled. Most
+- **The sweep lets go of a cold session in which nothing hangs.** Every big session whose cache had gone cold was
+  listed as yours to decide ("pick it up folded, or let it go"), for two weeks, and again each time it went cold. Most
   had simply ended. Now one whose last turn ended on the agent's answer, with no question in it, is listed for a
   day and then let go by itself, and one a fold is waiting in is let go at once (the fold says so in that session).
   One whose last turn was cut off, whose last prompt got no reply, or whose last words asked you something is listed
