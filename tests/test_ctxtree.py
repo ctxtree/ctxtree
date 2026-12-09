@@ -322,6 +322,122 @@ class Messages(unittest.TestCase):
         self.assertIsNone(ctxtree.last_ask(p))
 
 
+def side(e):
+    return dict(e, isSidechain=True)
+
+
+class Subagents(unittest.TestCase):
+    """A subagent's work is in its own log beside the session's: its calls open under the call that started it"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "cafe0000-0000.jsonl")
+        self.subs = os.path.join(self.dir.name, "cafe0000-0000", "subagents")
+        os.makedirs(self.subs)
+        main = [human("find why the tray icon is blank", 0),
+                use("m1", "ua", "Agent", {"description": "look at the tray", "prompt": "find it"}, 1),
+                result("ua", "Report: the icon path is wrong.", 9),
+                use("m2", "uf", "Agent", {"description": "try the fix", "subagent_type": "fork"}, 10),
+                result("uf", "Forked.", 11),
+                use("m3", "ub", "Bash", {"command": "make test", "description": "Run the tests"}, 12),
+                result("ub", "ok", 13)]
+        self.agent("x1", "ua", [side(human("find it", 1)), side(says("s0", "Looking in src.", 2)),
+                                side(use("s1", "g1", "Grep", {"pattern": "tray"}, 2)), side(result("g1", "tray.rs:12", 3)),
+                                side(use("s2", "g2", "Agent", {"description": "read the loader"}, 4)),
+                                side(result("g2", "The loader is fine.", 6)),
+                                side(use("s3", "g3", "Read", {"file_path": "/repo/src/tray.rs"}, 7)),
+                                side(result("g3", "icon = load('tray.pngg')\n", 8))])
+        self.agent("x2", "g2", [side(human("read the loader", 4)), side(use("n1", "h1", "Bash", {"command": "cat loader.rs"}, 5)),
+                                side(result("h1", "fn load() { DEEP_WORD }", 5))], spawnDepth=2, parentAgentId="x1")
+        # a fork's log opens with a copy of its parent's history, up to the call that forked it
+        self.agent("x3", "uf", [side(e) for e in main[:4]] + [side(result("uf", "You are the fork.", 10)),
+                                                              side(use("f1", "k1", "Bash", {"command": "sed -i s/pngg/png/ a"}, 11)),
+                                                              side(result("k1", "", 11))], agentType="fork", isFork=True)
+        # a skill run as a fork from a slash command: no tool call started it
+        self.agent("x4", None, [side(human("/code-review", 20)), side(use("c1", "r1", "Bash", {"command": "git diff"}, 21)),
+                                side(result("r1", "diff", 21))])
+        self.s = write_session(self.path, main)
+
+    def agent(self, name, starter, rows, **meta):
+        with open(os.path.join(self.subs, "agent-%s.jsonl" % name), "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in rows))
+        meta = dict({"agentType": "general-purpose", "description": "d", "spawnDepth": 1}, **meta)
+        if starter:
+            meta["toolUseId"] = starter
+        with open(os.path.join(self.subs, "agent-%s.meta.json" % name), "w") as f:
+            json.dump(meta, f)
+
+    def test_its_calls_have_ids_under_the_call_that_started_it(self):
+        self.assertEqual([c.node for c in self.s.every_call()],
+                         ["t1.1", "t1.1.1", "t1.1.2", "t1.1.2.1", "t1.1.3", "t1.2", "t1.2.1", "t1.3"])
+        self.assertEqual(self.s.find("t1.1.1").name, "Grep")
+        self.assertEqual(self.s.find("t1.1.2.1").args, {"command": "cat loader.rs"})  # a subagent's own subagent
+        self.assertEqual(self.s.find("t1.3").name, "Bash")  # the session's own calls keep their numbers
+        for missing in ("t1.1.4", "t1.1.1.1", "t1.3.1", "t1.1.2.2"):
+            self.assertIsNone(self.s.find(missing), missing)
+
+    def test_a_forks_own_work_is_what_comes_after_the_call_that_forked_it(self):
+        fork = self.s.sub(self.s.find("t1.2"))
+        self.assertEqual([(c.node, c.args["command"]) for c in fork.calls()], [("t1.2.1", "sed -i s/pngg/png/ a")])
+        self.assertFalse(self.s.find("t1.2.1").has_sub)
+
+    def test_they_open_to_exactly_what_their_own_log_holds(self):
+        out = ctxtree.open_node(self.s, "t1.1.3")
+        self.assertIn("agent-x1.jsonl, line 7, result at line 8", out)
+        self.assertTrue(out.endswith("icon = load('tray.pngg')\n"))
+        whole = ctxtree.open_node(self.s, "t1.1")
+        self.assertIn("Report: the icon path is wrong.", whole)
+        self.assertIn("its subagent (general-purpose, 3 tool calls,", whole)
+        self.assertIn("agent: Looking in src.", whole)
+        self.assertIn("  t1.1.2 Agent: read the loader → 1 line · its subagent's steps: open t1.1.2", whole)
+        self.assertTrue(ctxtree.gist(self.s.find("t1.1")).endswith(" · its subagent's steps: open t1.1"))
+        self.assertEqual(ctxtree.gist(self.s.find("t1.3")), "t1.3 Bash: Run the tests → 1 line")
+
+    def test_search_reaches_what_a_subagent_wrote_and_did(self):
+        self.assertTrue(ctxtree.search(self.s, "deep_word")[0].startswith("t1.1.2.1 output:"))
+        self.assertTrue(ctxtree.search(self.s, "Looking in src")[0].startswith("t1.1 subagent:"))
+        self.assertEqual(len(ctxtree.search(self.s, "find why the tray")), 1)  # the fork's copy of the history is not its work
+
+    def test_check_counts_them_and_catches_what_does_not_open(self):
+        r = ctxtree.check(self.s)
+        self.assertEqual((r["calls"], r["missing_calls"], r["unopened_results"], r["wrong_results"]), (3, 0, 0, 0))
+        self.assertEqual((r["agents"], r["agent_calls"], r["agent_lost"], r["agents_unlinked"]), (4, 6, 0, 1))
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ctxtree.main(["check", self.path]), 0)
+        self.assertIn("; 4 subagents with 6 calls: 0 that don't open or open wrong, 1 not started by a call here",
+                      out.getvalue())
+        with open(os.path.join(self.subs, "agent-x1.jsonl"), "a") as f:
+            f.write(json.dumps(side(result("nobody", "stray", 30))) + "\n")
+        self.assertEqual(ctxtree.check(ctxtree.Session(self.path))["agent_lost"], 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ctxtree.main(["check", self.path]), 1)
+
+    def test_export_holds_them_under_their_call(self):
+        calls = [i for i in ctxtree.export(self.s, full=True)["turns"][0]["items"] if i["type"] == "call"]
+        agent = calls[0]["agent"]
+        self.assertEqual((agent["id"], agent["kind"], agent["log"]), ("x1", "general-purpose",
+                                                                       os.path.join(self.subs, "agent-x1.jsonl")))
+        self.assertEqual([i.get("node", i.get("text")) for i in agent["items"]],
+                         ["Looking in src.", "t1.1.1", "t1.1.2", "t1.1.3"])
+        self.assertEqual(agent["items"][2]["agent"]["items"][0]["output"], "fn load() { DEEP_WORD }")
+        self.assertNotIn("agent", calls[2])
+
+    def test_its_ids_hold_as_its_log_grows_and_a_session_without_any_is_as_before(self):
+        before = {c.node: ctxtree.gist(c) for c in self.s.every_call()}
+        with open(os.path.join(self.subs, "agent-x1.jsonl"), "a") as f:
+            f.write(json.dumps(side(use("s4", "g4", "Bash", {"command": "ls"}, 30))) + "\n")
+        after = {c.node: ctxtree.gist(c) for c in ctxtree.Session(self.path).every_call()}
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertIn("t1.1.4", after)
+        plain = write_session(os.path.join(self.dir.name, "beef0000-0000.jsonl"),
+                              [human("x", 0), use("m1", "ua", "Agent", {"description": "d"}, 1), result("ua", "r", 2)])
+        self.assertFalse(plain.find("t1.1").has_sub)
+        self.assertIsNone(plain.find("t1.1.1"))
+        self.assertEqual(ctxtree.check(plain)["agents"], 0)
+
+
 class Slider(unittest.TestCase):
     """A longer session, so the levels have something to choose between"""
 

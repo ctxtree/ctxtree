@@ -12,6 +12,11 @@ heading, and posts that section as the GitHub release.
   weeks. Each now starts a turn. A message from another session starts one too (`who` is `peer`; the map reads
   "from framework: ..."), where it used to be a note on the turn before. What a hook adds for Claude to read is
   kept as a note on its turn, and found by search.
+- **Subagents' work is in the tree.** Claude Code keeps each subagent's steps in a log of its own, and the session's
+  log holds only the call and the report, so everything a subagent read, ran and found was out of reach. Its calls
+  now open under the call that started it (`ctxtree open t21.3.7`, and `t21.3.7.2` for a subagent's own), `search`
+  reaches what it wrote and did, `export` holds it, and `check` proves each of its calls opens to exactly what its
+  log holds. On the author's machine that is 10,791 tool calls from 180 subagents in two weeks.
 - **The export's format is `ctxtree/2`,** because that changes how turns are counted: in a session with such
   messages, the turns after the first of them have new numbers. `ctxtree/1` was 0.2.14 alone. FORMAT.md has the rule.
 - **A new session hears what's waiting in its project, once a day.** When a project has loose ends that are someone's
