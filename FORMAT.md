@@ -28,9 +28,14 @@ message delivered while the agent works as an attachment (`queued_command`), not
 at the line where it was delivered, and what the agent does next belongs to that turn. A message the log holds
 both ways is one turn.
 
+A message is one turn however often the log holds it. When a compaction keeps messages whole, Claude Code can write
+them to the log again after it, under new ids and with the times they first had. Such a copy is the turn, the words
+or the tool call it copies, and work that follows it belongs to that turn. (Until 0.2.16 a kept message that had
+started a turn was counted as a second turn: 1 session in 679 on the author's machine.)
+
 These don't start a turn: tool results, text injected into a turn (skills, hook feedback, and the context a hook
-adds; these are the turn's `notes`), compaction summaries, "[Request interrupted" markers, and a background job's
-notice that arrives mid-turn. A subagent's own entries (`isSidechain`) are left out. Turns are numbered from 1 in
+adds; these are the turn's `notes`), compaction summaries, the fold ctxtree's plugin leaves in a compaction's place,
+"[Request interrupted" markers, and a background job's notice that arrives mid-turn. A subagent's own entries (`isSidechain`) are left out. Turns are numbered from 1 in
 the order of the log.
 
 **Tool calls.** They are numbered from 1 within their turn, in the order the log holds them. A call is counted once,

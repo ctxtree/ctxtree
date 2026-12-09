@@ -4,8 +4,13 @@ description: Fold this session before the user clears it, so the fresh session a
 allowed-tools: Bash(ctxtree *)
 ---
 
-Claude Code has no way to shrink a running session's window: a fresh one starts with /clear. A fold makes that clear
-lossless.
+A fresh session starts with /clear, and a fold makes that clear lossless.
+
+**First see whether this session can fold in place.** Run `ctxtree status --json`. If it says `"compact": "fold"`,
+there is a shorter way, and you tell the user so: they type `/compact`, and this session goes on from its own fold,
+with its newest messages whole after it. No `/clear`, no new session, no note to write, and every turn still opens.
+Stop there unless they want a fresh session anyway. If it says `"compact": null`, a compaction would summarize: go on
+with the steps below. (`ctxtree compact fold` turns folding in place on for sessions that start after it.)
 
 1. If the session holds a decision or a lead that must outlive the note below, pin its node (`ctxtree pin <node>`), or
    write it where the project keeps its notes.

@@ -9,6 +9,8 @@ For you:
   ctxtree fill on|off           add the history a message points at to it (opt-in); `fill "<message>"` to see
   ctxtree fold                  fold this session for the /clear that follows: it comes over whole, nothing lost
   ctxtree fold --note -         and carry the session's own note over (now, decisions, rules, open), from stdin
+  ctxtree compact fold|summary  what a compaction leaves: this session's fold with its newest messages whole, or
+                                Claude Code's summary (the default); the plugin answers the compaction
   ctxtree report [--days N]     how often you went back to a cooled session lately, what that cost, how often the fill spoke
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -133,7 +135,8 @@ def starter(e):
     if isinstance(content, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in content):
         return None
     words = text_of(content)
-    if not words.strip() or words.startswith("[Request interrupted"):
+    # ctxtree's own fold, left in a compaction's place: Claude Code before 2.1.333 doesn't mark the row as a hook's
+    if not words.strip() or words.startswith(("[Request interrupted", FOLDED)):
         return None
     if peer:
         return "peer"
@@ -290,12 +293,16 @@ def from_codex(e, state):
 
 
 class Session:
-    def __init__(self, path):
+    def __init__(self, path, until=None):
+        """`until`: read the log only up to that line (not the line itself), for the part of a session before it"""
         self.path, self.id = path, os.path.basename(path)[:-len(".jsonl")]
         self.turns, self.orphans, self.cwd, self.chars, self.window, self.model = [], 0, None, 0, 0, None
         self.notices = {}  # a background command's notice that it ended: its call's id, or task:<its id> -> when
         self._subs = None  # its subagents' logs, by the tool call that started each: found when first asked for
         calls, seen, compacted, cur = {}, set(), False, None
+        # A message a compaction keeps whole can be written to the log again after it, under a new id and its old
+        # time (a plugin's hook handing rows back does this). `began` and `cut` tell such a copy from a new row.
+        began, cut = {}, None  # a turn by its first row's time and words; when the last compaction was
         own = {}  # what another agent's log says of itself
         early = []  # what hooks added before the first turn (a session's start): the first turn's notes
 
@@ -308,6 +315,8 @@ class Session:
             self.chars += len(words)
 
         for line_no, e in entries(path, own):
+            if until is not None and line_no >= until:
+                break
             if e.get("isSidechain"):
                 continue
             self.cwd = self.cwd or e.get("cwd")
@@ -317,7 +326,7 @@ class Session:
                     ["task:" + x for x in re.findall(r"<task-id>([^<\s]+)</task-id>", told)]:
                 self.notices.setdefault(key, t)
             if kind == "system" and e.get("subtype") == "compact_boundary":
-                compacted = True
+                compacted, cut = True, t
                 continue
             if kind == "attachment":
                 q, added = queued(e), hook_context(e)
@@ -337,8 +346,12 @@ class Session:
                 who = starter(e)
                 if who:
                     words = text_of(content)
-                    if not (cur and cur.queued and cur.who == who and not cur.items and cur.words.strip() == words.strip()):
+                    if cut and (t, words) in began:  # a kept row's copy: the turn it began goes on
+                        cur = began[t, words]
+                    elif not (cur and cur.queued and cur.who == who and not cur.items and
+                              cur.words.strip() == words.strip()):
                         begin(who, words, line_no, t)
+                        began[t, words] = cur
                     continue
                 if cur and t:
                     cur.t1 = max(cur.t1 or t, t)
@@ -350,6 +363,10 @@ class Session:
                     c = calls.get(x.get("tool_use_id"))
                     if c is None:
                         self.orphans += 1
+                        continue
+                    if cut and c.result == body and c.result_line:  # a kept row's copy: the result it already has,
+                        self.chars -= len(body)                     # counted once, found at its newest line
+                        c.result_line = line_no
                         continue
                     c.result, c.result_line, c.error = body, line_no, bool(x.get("is_error"))
                     if c.name == "Bash" and not c.error and COMMIT.search(str(c.args.get("command", ""))):
@@ -366,6 +383,9 @@ class Session:
             if t:
                 cur.t1 = max(cur.t1 or t, t)
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+            copy = bool(cut and t and t < cut)  # a kept reply, written again: its words and calls are in the tree
+            if copy:  # and its usage says what the window held before the compaction
+                usage = {}
             if usage and message.get("model") != "<synthetic>":  # tokens the window held at the last reply
                 self.window = sum(usage.get(k) or 0 for k in
                                   ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
@@ -385,7 +405,7 @@ class Session:
                     calls[c.id] = c
                     cur.items.append(("call", c))
                     self.chars += len(json.dumps(args, ensure_ascii=False))
-                elif x.get("type") == "thinking":
+                elif x.get("type") == "thinking" and not copy:
                     self.chars += len(x.get("thinking") or "")
 
         if own.get("id"):  # another agent's log (Codex CLI's): its id, window and model come from its own fields
@@ -881,20 +901,191 @@ def prime(s, tokens=8000):
 FOLDED = "ctxtree folded this conversation in place of a compaction summary."  # how the in-place fold opens
 
 
-def fold_in_place(s, tokens):
+def fold_in_place(s, tokens, kept=False, said=()):
     """What stands in for a compaction's summary when the plugin answers the compaction itself: this same session's
     folded view, so the conversation goes on from its own map and last turns, word for word, with nothing summarized
-    away. The session and its log stay the ones they were, so every node still opens."""
+    away. The session and its log stay the ones they were, so every node still opens.
+
+    `kept`: the conversation's newest messages stay after the fold exactly as they were, and `s` is the session up to
+    where they begin. `said` is what was said while they were written that is not among them, as (who, when, words):
+    a message delivered mid-turn is kept apart from the conversation's own rows, so the fold carries its words."""
     intro = (FOLDED + " Nothing of it is lost and nothing was "
-             "summarized: what follows is a map of its stretches of work, then its last turns word for word, each tool "
-             "call folded to one line. The session and its log are the same as before. When something from earlier "
+             "summarized: what follows is a map of its stretches of work, then %s word for word, each tool "
+             "call folded to one line. %sThe session and its log are the same as before. When something from earlier "
              "matters, open the node it came from rather than guess:\n  %s open %s <node>\n"
              "and search the whole of it with:\n  %s search %s '<words or regex>'\n"
-             "Files may have changed since they were read, so read them fresh. Then carry on from where the last turn "
-             "leaves the work.\n\n" % (ME, s.id[:8], ME, s.id[:8]))
+             "Files may have changed since they were read, so read them fresh. Then carry on from where %s the work.\n\n"
+             % ("the turns up to its newest messages" if kept else "its last turns",
+                "Its newest messages come after this one exactly as they were, tool results and all: the fold stops "
+                "where they begin. " if kept else "", ME, s.id[:8], ME, s.id[:8],
+                "those messages leave" if kept else "the last turn leaves"))
     stands = standing(s, words=False)  # the last turns below hold the user's latest words
     intro += stands + "\n\n" if stands else ""
+    if said:  # capped as a whole: the log has every word, and search finds them
+        each = max(300, 4000 // len(said))
+        intro += ("Said while those newest messages were written, and not among them:\n%s\n\n" % "\n".join(
+            "- %s, %s: %s" % ({"you": "the user", "peer": "another session"}.get(who, who), stamp(t),
+                              words.strip() if len(words.strip()) <= each else
+                              words.strip()[:each] + " [... `%s search %s` finds the rest]" % (ME, s.id[:8]))
+            for who, t, words in said))
     return masked(intro + fold(s, None if tokens is None else max(500, tokens - len(intro) // CHARS))[0])
+
+
+KEPT = 20000  # tokens of its newest messages a fold in place leaves whole, tool results and all
+KEPT_SHARE = 4  # and never more than this fraction (a quarter) of what is being compacted: a compaction must shrink it
+
+
+def kept_tokens(rows=()):
+    """How much of the conversation's end a fold in place leaves whole: `kept = 30k` in the config, or CTXTREE_KEPT;
+    0 leaves the fold alone. At most a quarter of the conversation being compacted (`rows`), so a small one still
+    comes out smaller. As many of the newest whole turns as fit; of a turn too big, its newest part."""
+    given = os.environ.get("CTXTREE_KEPT") or config_get("kept")
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([kK]?)", str(given or "").strip())
+    most = int(float(m.group(1)) * (1000 if m.group(2) else 1)) if m else KEPT
+    return min(most, sum(r["size"] for r in rows) // CHARS // KEPT_SHARE) if rows else most
+
+
+def block_chars(x):
+    """About how much of the window one block of a message takes, in characters (a picture counts as 6,000)"""
+    if not isinstance(x, dict):
+        return len(x) if isinstance(x, str) else 0
+    kind = x.get("type")
+    if kind == "text":
+        return len(x.get("text") or "")
+    if kind == "thinking":
+        return len(x.get("thinking") or "")
+    if kind == "tool_use":
+        return len(json.dumps(x.get("input"), ensure_ascii=False)) + len(x.get("name") or "")
+    if kind == "tool_result":
+        c = x.get("content")
+        return len(c) if isinstance(c, str) else sum(block_chars(y) for y in c) if isinstance(c, list) else 0
+    return 6000 if kind in ("image", "document") else len(json.dumps(x, ensure_ascii=False))
+
+
+def message_rows(path):
+    """The conversation's own rows since the log's last compaction, oldest first: the transcript a compaction hook is
+    handed. Each is a dict: its line and uuid, the reply it is a block of (`mid`: Claude Code writes a reply as one row
+    for each block, tool results between them), its size in characters, the tool calls it makes (`uses`) and answers
+    (`results`), whether it starts a turn (`begins`), and whether it is a `copy`: a row the last compaction kept,
+    written again after it. Beside them, what was delivered mid-turn since (line, who, when, words): the log keeps
+    those apart from the conversation's rows."""
+    rows, said, cut = [], [], None
+    for line_no, e in entries(path):
+        if e.get("isSidechain"):
+            continue
+        kind, t = e.get("type"), when(e)
+        if kind == "system" and e.get("subtype") == "compact_boundary":
+            rows, said, cut = [], [], t
+            continue
+        q = queued(e)
+        if q:
+            said.append((line_no, q[0], t, q[1]))
+        if kind not in ("user", "assistant"):
+            continue
+        message = e.get("message") if isinstance(e.get("message"), dict) else {}
+        content = message.get("content")
+        blocks = [x for x in content if isinstance(x, dict)] if isinstance(content, list) else []
+        rows.append({
+            "line": line_no, "uuid": e.get("uuid"), "kind": kind, "mid": message.get("id") if kind == "assistant" else None,
+            "size": len(content) if isinstance(content, str) else sum(block_chars(x) for x in blocks),
+            "uses": {x.get("id") for x in blocks if x.get("type") == "tool_use"},
+            "results": {x.get("tool_use_id") for x in blocks if x.get("type") == "tool_result"},
+            "begins": kind == "user" and bool(starter(e)), "copy": bool(cut and t and t < cut)})
+    return rows, said
+
+
+def kept_from(rows, handles, tokens):
+    """Where the part of the conversation that a fold in place leaves whole begins: an index into `rows`
+    (message_rows), or None to leave the fold alone. It takes as many of the newest whole turns as fit in `tokens`,
+    and when the newest turn alone is too big, the newest part of it that fits. It begins on a row the hook can hand
+    back (`handles`: the ids the engine gave it), at a turn's start or a reply's first block, and never parts a reply's
+    blocks or a tool call from its result (the API refuses both), nor takes in a copy of an older row."""
+    handles, room = set(handles or ()), tokens * CHARS
+    if room <= 0:
+        return None
+    first = {}  # a reply's first row
+    for i, r in enumerate(rows):
+        if r["mid"]:
+            first.setdefault(r["mid"], i)
+    floor = max((i + 1 for i, r in enumerate(rows) if r["copy"]), default=0)
+    size, uses, owed, low = 0, set(), set(), len(rows)  # owed: results in the part whose calls are before it
+    turn = part = None
+    for i in range(len(rows) - 1, floor - 1, -1):
+        r = rows[i]
+        size += r["size"]
+        if size > room:
+            break
+        uses |= r["uses"]
+        owed = (owed | r["results"]) - uses
+        low = min(low, first.get(r["mid"], i))
+        if owed or low < i or r["uuid"] not in handles:
+            continue
+        if r["begins"]:
+            turn = i
+        elif r["kind"] == "assistant":
+            part = i
+    return turn if turn is not None else part
+
+
+def inplace_file(sid):
+    return os.path.join(state_dir(), "inplace-%s.json" % str(sid)[:8])
+
+
+def inplace(sid):
+    """What is known of the fold in place in one session: {"ready": when the plugin's hooks module said it is loaded
+    there, "folded": when it last folded, "tokens": about what that left}, or {}"""
+    try:
+        with open(inplace_file(sid), encoding="utf-8") as f:
+            m = json.load(f)
+        return m if isinstance(m, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def inplace_note(sid, **what):
+    """Add to what is known of the fold in place in a session. A note that can't be written is let go: it must never
+    cost a compaction its fold, or a hook its answer."""
+    m = dict(inplace(sid), **what)
+    try:
+        with os.fdopen(os.open(inplace_file(sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
+                       encoding="utf-8") as f:
+            json.dump(m, f)
+    except OSError:
+        pass
+    return m
+
+
+def module_hook(event, now=None):
+    """What the plugin's hooks module is told (hooks/register.ts: Claude Code runs it where it runs plugins' modules;
+    the classic hooks, which every version runs, are `hook`). At a session's start: whether compactions are folded,
+    and ctxtree learns that the module is loaded in that session (`status --json` then says so). At a compaction:
+    the fold that stands in its place and the row from which the newest messages stay whole, or, of a summary
+    computed ahead of time, that none is needed. Nothing when `compact = fold` is not set: the engine then compacts
+    as it always did."""
+    now, path = now or time.time(), str(event.get("transcript_path") or "")
+    sid = str(event.get("session_id") or os.path.basename(path)[:-len(".jsonl")])
+    if not fold_compactions() or not sid:
+        return None
+    if event.get("hook_event_name") == "session.start":
+        inplace_note(sid, ready=int(now))
+        return {"compact": "fold"}
+    if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
+        return {"skip": "ctxtree folds this conversation in place of a summary, so none is computed ahead of time"}
+    if not os.path.exists(path):
+        return None
+    handles = [h for h in event.get("handles") or () if isinstance(h, str)]
+    rows, said = message_rows(path) if handles else ([], [])
+    at = kept_from(rows, handles, kept_tokens(rows)) if handles else None
+    s = Session(path, until=rows[at]["line"]) if at is not None else None
+    if s is None or not s.turns:  # nothing comes before what would be kept: fold it all, as with nothing kept
+        at, s = None, Session(path)
+    if not s.turns:
+        return None
+    kept = rows[at:] if at is not None else []
+    text = fold_in_place(s, budget(level_in_force(), s), kept=bool(kept), said=[
+        (who, t, words) for line, who, t, words in said if kept and line >= kept[0]["line"]])
+    inplace_note(sid, folded=int(now), tokens=(len(text) + sum(r["size"] for r in kept)) // CHARS)
+    return {"text": text, "keep": kept[0]["uuid"] if kept else None, "kept": len(kept)}
 
 
 def fold_compactions():
@@ -903,6 +1094,7 @@ def fold_compactions():
     return (os.environ.get("CTXTREE_COMPACT") or config_get("compact") or "").lower() == "fold"
 
 
+FOLDED_JUST = 120  # seconds: a compaction's own start hook this soon after a fold in place is that fold's
 STANDING = 6000  # characters, about 1.5k tokens: what is put back after a compaction
 EDITS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 
@@ -1149,6 +1341,7 @@ def tail(path, size=262144):
     """The end of a session's log, read fast: when it last worked, its window and model, its folder and the last thing
     a person said. Enough to tell warm from cooled without reading the whole file."""
     info = {"last": None, "window": 0, "model": None, "cwd": None, "said": "", "entrypoint": None}
+    replied = None  # when the reply the window is read from was written
     with open(path, "rb") as f:
         f.seek(0, 2)
         end = f.tell()
@@ -1171,7 +1364,7 @@ def tail(path, size=262144):
                 message.get("model") not in (None, "<synthetic>"):
             info["window"] = sum(usage.get(k) or 0 for k in
                                  ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-            info["model"] = message["model"]
+            info["model"], replied = message["model"], when(e)
         if e.get("type") == "user" and not info["said"] and starter(e) == "you":
             info["said"] = text_of(message.get("content"))
         if not info["said"] and (queued(e) or ("",))[0] == "you":  # typed while the agent worked
@@ -1179,6 +1372,11 @@ def tail(path, size=262144):
         if info["last"] and info["model"] and info["said"] and info["cwd"]:
             break
     info["last"] = info["last"] or os.path.getmtime(path)
+    # After a fold in place the newest replies in the log are the ones it kept, written again with what the window
+    # held before it. Until a reply comes after the fold, the window is what the fold left.
+    folded = inplace(os.path.basename(path))
+    if folded.get("folded") and (replied or 0) < folded["folded"] and isinstance(folded.get("tokens"), int):
+        info["window"] = folded["tokens"]
     return info
 
 
@@ -1300,7 +1498,10 @@ def status_of(path, level, now=None):
            "window": i["window"], "model": i["model"], "said": one_line(i["said"], 200),
            "warm_usd": money(i["window"], read), "cold_usd": money(i["window"], write),
            "fresh_tokens": None, "fresh_usd": None,
-           "fold": next((x for x in folds_waiting(now) if x["session"] == os.path.basename(path)[:-len(".jsonl")]), None)}
+           "fold": next((x for x in folds_waiting(now) if x["session"] == os.path.basename(path)[:-len(".jsonl")]), None),
+           # "fold": a compaction of this session (/compact) leaves its fold, not a summary: `compact = fold` is set
+           # and the plugin's hooks module said it is loaded there. None: a compaction summarizes, as Claude Code's do.
+           "compact": "fold" if fold_compactions() and inplace(os.path.basename(path)).get("ready") else None}
     if i["last"] + TTL <= now and i["window"] >= 20000:
         try:
             out["fresh_tokens"] = opening_tokens(path, level)
@@ -1316,6 +1517,8 @@ def hook(event, now=None):
     earlier work is kept and how to search it. After a compaction: that every compacted turn still opens. After /clear
     on a big session: its folded map, for Claude to read if the work carries on. Otherwise nothing."""
     now = now or time.time()
+    if event.get("hook_event_name") in ("session.start", "session.compact"):  # from the plugin's hooks module
+        return module_hook(event, now)
     if event.get("hook_event_name") == "UserPromptSubmit":
         out = fill_hook(event, now) or {}
         try:  # a word to you, beside what the fill adds for Claude; it never gets in the message's way
@@ -1337,6 +1540,8 @@ def hook(event, now=None):
         sid = (event.get("session_id") or os.path.basename(event.get("transcript_path") or "")[:-len(".jsonl")])[:8]
         if not sid:
             return None
+        if now - (inplace(sid).get("folded") or 0) < FOLDED_JUST:  # the fold stands there, and says all of this itself
+            return None
         note = ("This session was just compacted, but nothing before it is lost: every turn and tool call is kept word "
                 "for word. When a detail matters (a decision and its reason, an error, a number), find it with "
                 "`%s search %s '<regex>'` and open the node a hit names with `%s open %s <node>` rather than trusting "
@@ -1350,6 +1555,11 @@ def hook(event, now=None):
             note += "\n\nWhat this session stands on, put back by ctxtree:\n\n" + stands
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
     if event.get("source") == "clear":
+        # the hooks module hears no start after a /clear: the session it starts runs in the same Claude Code, so
+        # the module is loaded in it if it was in the one cleared
+        cleared, sid = cleared_from(event.get("transcript_path") or ""), str(event.get("session_id") or "")
+        if cleared and sid and inplace(cleared).get("ready") and fold_compactions():
+            inplace_note(sid, ready=int(now))
         return after_clear(event, now)
     if event.get("source") != "startup":
         return None
@@ -2017,6 +2227,7 @@ def main(argv):
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
     sub.add_parser("fill").add_argument("args", nargs="*", metavar="on | off | MESSAGE")
+    sub.add_parser("compact").add_argument("what", nargs="?", choices=("fold", "summary"))
     p = sub.add_parser("fold")
     p.add_argument("session", nargs="?")
     p.add_argument("--note", metavar="FILE", help="the session's own note to carry over (now, decisions, rules, open), "
@@ -2155,6 +2366,22 @@ def main(argv):
         print(block)
         print("\nNow type /clear in that session. The fold waits for it, overnight too (up to %d days); until then, "
               "this folder's sessions say a fold is waiting." % FOLD_DAYS)
+        return 0
+    if a.verb == "compact":
+        if a.what:
+            config_set("compact", a.what, "ctxtree: compact = fold answers a compaction with the session's own fold, its "
+                                          "newest messages whole after it, in place of a summary (the plugin's hooks module).")
+        on = fold_compactions()
+        print("A compaction leaves %s%s." % (
+            "the session's fold, its newest messages whole after it: no summary, no model call, every turn still opens"
+            if on else "Claude Code's summary, as it always did, and Claude is told the dropped turns still open",
+            " (CTXTREE_COMPACT)" if os.environ.get("CTXTREE_COMPACT") else ""))
+        if a.what == "fold" or (on and not a.what):
+            print("It works in sessions that start after this, where Claude Code runs the plugin's hooks module (it did "
+                  "on 2.1.327 and later; older ones compact as before). `%s status --json` says \"compact\": \"fold\" "
+                  "for a session it holds in. %s compact summary turns it off." % (YOU, YOU))
+        elif not a.what:
+            print("%s compact fold changes that." % YOU)
         return 0
     if a.verb == "fill":
         if a.args in (["on"], ["off"]):
@@ -2915,6 +3142,7 @@ def report(days=7, root=None, now=None, only=None):
             continue
         replies, order, folder, after_compact = {}, [], None, False
         active, opened, compacted, looked, looked_after = False, False, False, 0, 0
+        cut = None  # when the last compaction was: a reply it kept is written again after it, with its old time
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 if '"assistant"' not in line and '"compact_boundary"' not in line and OPENING not in line:
@@ -2929,6 +3157,7 @@ def report(days=7, root=None, now=None, only=None):
                     folder = os.path.basename(e["cwd"].rstrip("/"))
                 if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
                     after_compact = compacted = True
+                    cut = when(e)
                     continue
                 m = e.get("message") if isinstance(e.get("message"), dict) else {}
                 if e.get("type") == "user":  # a message typed to Claude, not a tool's output that quotes the words
@@ -2939,7 +3168,7 @@ def report(days=7, root=None, now=None, only=None):
                 t = when(e)
                 if t is not None and t >= since:
                     active = True
-                    for c in m.get("content") if isinstance(m.get("content"), list) else []:
+                    for c in m.get("content") if isinstance(m.get("content"), list) and not (cut and t < cut) else []:
                         if isinstance(c, dict) and c.get("type") == "tool_use":
                             for verb in lookups_of(str(c.get("name") or ""), c.get("input")):
                                 look["by"][verb] += 1

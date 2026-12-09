@@ -490,12 +490,304 @@ class FoldInPlace(unittest.TestCase):
         self.assertEqual(s.turns[0].notes, [])  # and it is no note: it holds nothing the log does not
         self.assertEqual(len(ctxtree.search(s, "fix the tray icon")), 1)
         self.assertEqual(ctxtree.tail(self.path)["said"], "now the dock badge")
+        # Claude Code before 2.1.333 writes that row with no mark that a hook built it: the fold is known by its words
+        del folded["rowSource"]
+        s = write_session(self.path, self.rows + [
+            {"type": "system", "subtype": "compact_boundary", "timestamp": ts(5)}, folded,
+            human("now the dock badge", 6), says("m2", "On it.", 7)])
+        self.assertEqual([(t.node, t.who, t.words) for t in s.turns],
+                         [("t1", "you", "fix the tray icon"), ("t2", "you", "now the dock badge")])
+        self.assertEqual(s.turns[0].notes, [])
+        folded["rowSource"] = "hook"
         # what another plugin leaves in a compaction's place is no turn either, and is kept as a note
         other = dict(folded, message={"role": "user", "content": "Summary by another plugin: the tray was fixed."})
         s = write_session(self.path, self.rows + [{"type": "system", "subtype": "compact_boundary", "timestamp": ts(5)},
                                                   other])
         self.assertEqual(len(s.turns), 1)
         self.assertEqual(s.turns[0].notes[0][1], "Summary by another plugin: the tray was fixed.")
+
+
+def row(e, uuid):
+    return dict(e, uuid=uuid)
+
+
+def thinks(mid, m):
+    return {"type": "assistant", "timestamp": ts(m),
+            "message": {"id": mid, "role": "assistant", "content": [{"type": "thinking", "thinking": "hm"}]}}
+
+
+class FoldInPlaceKeepsTheNewest(unittest.TestCase):
+    """A fold in place leaves the conversation's newest messages whole after it: ctxtree picks where they begin (it
+    reads which rows are one reply), and the plugin's hooks module hands those rows back to the engine as they were"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.dir.name, "XDG_STATE_HOME": self.dir.name,
+                                           "CTXTREE_COMPACT": "fold"})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("CTXTREE_KEPT", "CTXTREE_LEVEL"):
+            os.environ.pop(name, None)
+        share = mock.patch.object(ctxtree, "KEPT_SHARE", 1)  # these sessions are tiny: the share is tested by itself
+        share.start()
+        self.addCleanup(share.stop)
+        self.path = os.path.join(self.dir.name, "f01d0000-0000.jsonl")
+        # two turns. The second is one reply in four rows (thinking, a call, its result, a second call, its result:
+        # Claude Code writes a reply block by block, results between), then a reply of words.
+        self.rows = [
+            row(human("fix the tray icon", 0), "a1"), row(says("m1", "The path was wrong; fixed.", 1), "a2"),
+            row(use("m1", "u1", "Bash", {"command": "git commit -m tray", "description": "Commit it"}, 2), "a3"),
+            row(result("u1", "[main 1a2b3c] tray", 2), "a4"),
+            row(human("now the dock badge", 10), "b1"), row(thinks("m2", 11), "b2"),
+            row(use("m2", "u2", "Read", {"file_path": "/repo/dock.rs"}, 11), "b3"), row(result("u2", "BADGE = 3", 11), "b4"),
+            row(use("m2", "u3", "Bash", {"command": "make test", "description": "Run the tests"}, 12), "b5"),
+            row(result("u3", "ok", 12), "b6"), row(says("m3", "The badge counts agents now.", 13), "b7")]
+        self.all = [r["uuid"] for r in self.rows]
+        self.s = write_session(self.path, self.rows)
+
+    def kept(self, handles=None, tokens=20000, rows=None):
+        rows = rows if rows is not None else ctxtree.message_rows(self.path)[0]
+        at = ctxtree.kept_from(rows, self.all if handles is None else handles, tokens)
+        return None if at is None else rows[at]["uuid"]
+
+    def ask(self, **event):
+        return ctxtree.hook(dict({"hook_event_name": "session.compact", "transcript_path": self.path,
+                                  "trigger": "manual", "handles": self.all}, **event), now=1000.0)
+
+    def test_the_rows_are_the_conversations_own_since_the_last_compaction(self):
+        rows, said = ctxtree.message_rows(self.path)
+        self.assertEqual([r["uuid"] for r in rows], self.all)
+        self.assertEqual([r["uuid"] for r in rows if r["begins"]], ["a1", "b1"])
+        self.assertEqual({r["uuid"]: r["mid"] for r in rows if r["mid"]},
+                         {"a2": "m1", "a3": "m1", "b2": "m2", "b3": "m2", "b5": "m2", "b7": "m3"})
+        self.assertEqual((rows[6]["uses"], rows[7]["results"]), ({"u2"}, {"u2"}))
+        self.assertEqual(said, [])
+        write_session(self.path, self.rows + [
+            {"type": "system", "subtype": "compact_boundary", "timestamp": ts(20)},
+            row(human("and the menu", 21), "c1"),
+            attached("queued_command", 22, prompt="wait, the tray first", commandMode="prompt", origin={"kind": "human"}),
+            row(says("m4", "Yes.", 23), "c2")])
+        rows, said = ctxtree.message_rows(self.path)
+        self.assertEqual([r["uuid"] for r in rows], ["c1", "c2"])
+        self.assertEqual([(who, words) for _, who, _, words in said], [("you", "wait, the tray first")])
+
+    def test_it_keeps_as_many_of_the_newest_whole_turns_as_fit(self):
+        self.assertEqual(self.kept(), "a1")  # all of it fits
+        last = sum(r["size"] for r in ctxtree.message_rows(self.path)[0][4:])
+        self.assertEqual(self.kept(tokens=last // 4 + 1), "b1")  # the last turn fits, and no more
+        self.assertIsNone(self.kept(tokens=0))
+        empty = [dict(r, size=0) for r in ctxtree.message_rows(self.path)[0]]
+        self.assertIsNone(self.kept(tokens=0, rows=empty))  # asked to keep nothing, it keeps nothing, however small
+
+    def test_of_a_turn_too_big_it_keeps_the_newest_part_and_never_parts_a_reply_or_a_call_from_its_result(self):
+        rows = ctxtree.message_rows(self.path)[0]
+
+        def size(uuids):
+            return sum(r["size"] for r in rows if r["uuid"] in uuids)
+        # room for the second call, its result and the last words: but that call is a block of the reply that begins
+        # at b2, so the part kept begins at the next reply
+        self.assertEqual(self.kept(tokens=size({"b5", "b6", "b7"}) // 4 + 1), "b7")
+        # room for the whole reply (b2 on) but not the turn's first row
+        self.assertEqual(self.kept(tokens=size({"b2", "b3", "b4", "b5", "b6", "b7"}) // 4 + 1), "b2")
+        # a result is never kept without its call: with only results and words to hand back, the words alone
+        self.assertEqual(self.kept(handles=["b4", "b6", "b7"]), "b7")
+        self.assertIsNone(self.kept(handles=["b4", "b6"]))
+
+    def test_it_keeps_at_most_a_quarter_of_what_is_compacted(self):
+        from unittest import mock
+        rows = ctxtree.message_rows(self.path)[0]
+        whole = sum(r["size"] for r in rows) // 4
+        self.assertEqual(ctxtree.kept_tokens(), 20000)
+        with mock.patch.object(ctxtree, "KEPT_SHARE", 4):
+            self.assertEqual(ctxtree.kept_tokens(rows), whole // 4)  # a small conversation still comes out smaller
+            os.environ["CTXTREE_KEPT"] = "3"
+            self.assertEqual(ctxtree.kept_tokens(rows), 3)
+            os.environ["CTXTREE_KEPT"] = "30k"
+            self.assertEqual(ctxtree.kept_tokens(), 30000)
+            self.assertEqual(ctxtree.kept_tokens(rows), whole // 4)
+            out = self.ask()  # so the hook keeps the last reply here, not both turns
+        self.assertEqual((out["keep"], out["kept"]), ("b7", 1))
+
+    def test_it_begins_only_on_a_row_the_hook_can_hand_back(self):
+        self.assertEqual(self.kept(handles=[u for u in self.all if u != "a1"]), "b1")
+        self.assertIsNone(self.kept(handles=[]))
+        self.assertIsNone(self.kept(handles=["not-in-the-log"]))
+
+    def test_the_hook_gets_the_fold_of_what_comes_before_and_the_row_the_kept_part_begins_at(self):
+        last = sum(r["size"] for r in ctxtree.message_rows(self.path)[0][4:])
+        os.environ["CTXTREE_KEPT"] = str(last // 4 + 1)
+        out = self.ask()
+        self.assertEqual((out["keep"], out["kept"]), ("b1", 7))
+        self.assertTrue(out["text"].startswith(ctxtree.FOLDED))
+        self.assertIn("Its newest messages come after this one exactly as they were", out["text"])
+        self.assertIn("carry on from where those messages leave the work", out["text"])
+        self.assertIn("fix the tray icon", out["text"])
+        self.assertIn("t1.1 Bash: Commit it", out["text"])
+        self.assertNotIn("dock badge", out["text"])  # the kept turn is not folded too
+        self.assertIn("1 turns in 1 episodes", out["text"])
+
+    def test_with_nothing_before_the_kept_part_or_no_handles_it_folds_it_all(self):
+        from unittest import mock
+        with mock.patch.object(ctxtree, "kept_tokens", lambda rows=(): 20000):
+            out = self.ask()  # everything fits in what is kept: a fold of nothing says nothing, so all of it is folded
+        self.assertEqual((out["keep"], out["kept"]), (None, 0))
+        self.assertIn("now the dock badge", out["text"])
+        self.assertIn("its last turns word for word", out["text"])
+        self.assertNotIn("newest messages", out["text"])
+        out = self.ask(handles=None)
+        self.assertEqual(out["keep"], None)
+        self.assertIn("now the dock badge", out["text"])
+
+    def test_a_cut_inside_a_turn_folds_the_turn_up_to_it(self):
+        rows = ctxtree.message_rows(self.path)[0]
+        os.environ["CTXTREE_KEPT"] = str(sum(r["size"] for r in rows[5:]) // 4 + 1)
+        out = self.ask()
+        self.assertEqual((out["keep"], out["kept"]), ("b2", 6))
+        self.assertIn("now the dock badge", out["text"])  # the turn's ask is folded: its row is before the cut
+        self.assertNotIn("Run the tests", out["text"])   # its calls are in the kept part
+        self.assertNotIn("The badge counts agents now.", out["text"])
+
+    def test_what_was_typed_mid_turn_in_the_kept_part_is_carried_in_the_fold(self):
+        typed = attached("queued_command", 12, prompt="also count the paused ones", commandMode="prompt",
+                         origin={"kind": "human"})
+        write_session(self.path, self.rows[:8] + [typed] + self.rows[8:])
+        rows = ctxtree.message_rows(self.path)[0]
+        os.environ["CTXTREE_KEPT"] = str(sum(r["size"] for r in rows[4:]) // 4 + 1)
+        out = self.ask()
+        self.assertEqual(out["keep"], "b1")
+        self.assertIn("Said while those newest messages were written, and not among them:", out["text"])
+        self.assertIn("- the user, %s: also count the paused ones" % ctxtree.stamp(ctxtree.when({"timestamp": ts(12)})),
+                      out["text"])
+        # one typed before the kept part is a turn of the fold, and is not said twice
+        write_session(self.path, self.rows[:2] + [typed] + self.rows[2:])
+        out = self.ask()
+        self.assertNotIn("not among them", out["text"])
+        self.assertIn("also count the paused ones", out["text"])
+
+    def test_it_is_silent_unless_asked_for_and_skips_a_summary_made_ahead_of_time(self):
+        self.assertEqual(self.ask(trigger="precompute"), {
+            "skip": "ctxtree folds this conversation in place of a summary, so none is computed ahead of time"})
+        os.environ.pop("CTXTREE_COMPACT")
+        self.assertIsNone(self.ask())
+        self.assertIsNone(self.ask(trigger="precompute"))
+        self.assertIsNone(ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path}))
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["compact"])
+
+    def test_status_says_a_compaction_folds_once_the_module_is_loaded_in_the_session(self):
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["compact"])  # asked for, but no module said it is there
+        self.assertEqual(ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path}),
+                         {"compact": "fold"})
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")
+        os.environ.pop("CTXTREE_COMPACT")
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["compact"])
+
+    def test_the_switch_is_a_command_and_says_where_it_holds(self):
+        import contextlib, io
+        os.environ.pop("CTXTREE_COMPACT")
+
+        def run(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ctxtree.main(["compact", *argv]), 0)
+            return out.getvalue()
+        self.assertIn("A compaction leaves Claude Code's summary", run())
+        self.assertFalse(ctxtree.fold_compactions())
+        said = run("fold")
+        self.assertIn("A compaction leaves the session's fold, its newest messages whole after it", said)
+        self.assertIn("sessions that start after this", said)
+        self.assertTrue(ctxtree.fold_compactions())
+        self.assertEqual(ctxtree.config_get("compact"), "fold")
+        self.assertIn("the session's fold", run())
+        self.assertIn("Claude Code's summary", run("summary"))
+        self.assertFalse(ctxtree.fold_compactions())
+
+    def test_a_session_started_by_a_clear_folds_too_when_the_one_cleared_did(self):
+        # the module hears no start after a /clear; the classic start hook knows which session was cleared
+        new = os.path.join(self.dir.name, "c1ea0000-0000.jsonl")
+        write_session(new, [{"type": "derived-from", "sessions": [{"via": "clear", "id": "f01d0000-0000"}]}])
+        clear = {"hook_event_name": "SessionStart", "source": "clear", "session_id": "c1ea0000-0000",
+                 "transcript_path": new, "cwd": self.dir.name}
+        ctxtree.hook(clear, now=1000.0)
+        self.assertIsNone(ctxtree.status_of(new, "auto")["compact"])  # the cleared one had no module loaded
+        ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path})
+        ctxtree.hook(clear, now=1000.0)
+        self.assertEqual(ctxtree.status_of(new, "auto")["compact"], "fold")
+
+    def folded_log(self):
+        """The log as Claude Code leaves it after such a fold: the boundary, the fold as a hook's row, then the kept
+        rows written again under new ids, with the times they first had"""
+        last = sum(r["size"] for r in ctxtree.message_rows(self.path)[0][4:])
+        os.environ["CTXTREE_KEPT"] = str(last // 4 + 1)
+        out = self.ask()
+        at = self.all.index(out["keep"])
+        fold = {"type": "user", "timestamp": ts(20), "rowSource": "hook", "uuid": "f1",
+                "message": {"role": "user", "content": out["text"]}}
+        return self.rows + [{"type": "system", "subtype": "compact_boundary", "timestamp": ts(20),
+                             "compactMetadata": {"trigger": "manual", "preTokens": 400000, "postTokens": 900}}, fold] + \
+            [dict(r, uuid="k%d" % i) for i, r in enumerate(self.rows[at:])]
+
+    def test_rows_written_again_after_the_fold_are_the_turns_and_calls_they_copy(self):
+        self.rows[8]["message"]["content"][0]["input"] = {"command": "git commit -m dock", "description": "Commit"}
+        self.rows[9]["message"]["content"][0]["content"] = "[main 4d5e6f] dock"
+        write_session(self.path, self.rows)
+        before = ctxtree.Session(self.path)
+        log = self.folded_log()
+        s = write_session(self.path, log)
+        self.assertEqual([(t.node, t.words) for t in s.turns], [("t1", "fix the tray icon"), ("t2", "now the dock badge")])
+        self.assertEqual([c.node for c in s.every_call()], ["t1.1", "t2.1", "t2.2"])
+        self.assertEqual([t.commits for t in s.turns], [1, 1])
+        self.assertEqual(ctxtree.render_turn(s.turns[1]), ctxtree.render_turn(before.turns[1]))
+        self.assertEqual(s.chars, before.chars)
+        checked = ctxtree.check(s)
+        self.assertEqual((checked["calls"], checked["missing_calls"], checked["unopened_results"], checked["wrong_results"]),
+                         (3, 0, 0, 0))
+        # work that goes on after the fold is the kept turn's own, and a new message starts the next
+        s = write_session(self.path, log + [
+            row(use("m5", "u9", "Bash", {"command": "ls", "description": "List"}, 21), "n1"), row(result("u9", "a", 21), "n2"),
+            row(human("ship it", 30), "n3")])
+        self.assertEqual([c.node for c in s.every_call()], ["t1.1", "t2.1", "t2.2", "t2.3"])
+        self.assertEqual([(t.node, t.words, t.after_compact) for t in s.turns][2:], [("t3", "ship it", True)])
+        # and the next fold takes in none of the copies: it begins after them
+        rows = ctxtree.message_rows(self.path)[0]
+        self.assertEqual([r["uuid"] for r in rows if r["copy"]], ["k%d" % i for i in range(7)])
+        self.assertEqual(self.kept(handles=[r["uuid"] for r in rows], rows=rows), "n3")  # the newest whole turn
+        self.assertEqual(self.kept(handles=[r["uuid"] for r in rows[:-1]], rows=rows[:-1]), "n1")  # or the part after them
+
+    def test_the_window_after_the_fold_is_what_it_left_until_a_reply_says(self):
+        for r in self.rows:
+            if r["type"] == "assistant":
+                r["message"].update(model="claude-opus-5-5", usage={"input_tokens": 400000})
+        log = self.folded_log()
+        s = write_session(self.path, log)
+        self.assertEqual(s.window, 400000)  # the tree reads the replies as they first were
+        left = ctxtree.inplace("f01d0000")["tokens"]
+        self.assertGreater(left, 100)
+        self.assertEqual(ctxtree.inplace("f01d0000")["folded"], 1000)
+        from unittest import mock
+        with mock.patch.object(ctxtree, "when", lambda e: 500.0):  # the kept replies were written before the fold
+            self.assertEqual(ctxtree.tail(self.path)["window"], left)
+        with mock.patch.object(ctxtree, "when", lambda e: 2000.0):  # a reply after it says what the window holds
+            self.assertEqual(ctxtree.tail(self.path)["window"], 400000)
+
+    def test_the_compactions_own_start_hook_says_nothing_after_a_fold_in_place(self):
+        event = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "f01d0000-0000",
+                 "transcript_path": self.path}
+        self.assertIn("just compacted", ctxtree.hook(event, now=1000.0)["hookSpecificOutput"]["additionalContext"])
+        self.ask()
+        self.assertIsNone(ctxtree.hook(event, now=1030.0))
+        self.assertIn("just compacted", ctxtree.hook(event, now=5000.0)["hookSpecificOutput"]["additionalContext"])
+
+    def test_the_command_answers_the_module_in_json(self):
+        import contextlib, io
+        from unittest import mock
+        event = {"hook_event_name": "session.compact", "transcript_path": self.path, "trigger": "auto", "handles": []}
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(event))), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ctxtree.main(["hook"]), 0)
+        said = json.loads(out.getvalue())
+        self.assertEqual((said["keep"], said["kept"]), (None, 0))
+        self.assertTrue(said["text"].startswith(ctxtree.FOLDED))
 
 
 class Slider(unittest.TestCase):
@@ -556,6 +848,27 @@ class Slider(unittest.TestCase):
                 self.assertEqual(ctxtree.level_in_force(), "low")
                 self.assertEqual(ctxtree.level_in_force("max"), "max")
         self.assertIn("[high]", ctxtree.slider("high"))
+
+
+class ThePluginsHooksModule(unittest.TestCase):
+    """plugin/hooks/register.ts, as far as Python can check it. Its behaviour is tested with Claude Code's own kit
+    (`claude plugin test plugin`), which runs where Claude Code is installed."""
+
+    def test_it_is_listed_and_hooks_only_the_events_older_versions_know(self):
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin")
+        with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
+            listed = json.load(f)
+        self.assertEqual(listed["modules"], ["./register.ts"])
+        self.assertEqual(sorted(listed["hooks"]), ["SessionStart", "UserPromptSubmit"])  # the classic hooks stay
+        with open(os.path.join(root, "hooks", "register.ts"), encoding="utf-8") as f:
+            src = f.read()
+        # an event a Claude Code doesn't know keeps the whole module from loading there (session.load did, on 2.1.275)
+        self.assertEqual(re.findall(r"\bon\('([a-z.]+)'", src), ["session.start", "session.compact"])
+        # and it asks ctxtree.py beside the manifest, by the names module_hook answers to
+        self.assertIn("`${$.plugin.root}/ctxtree.py`, 'hook'", src)
+        self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))), ["session.compact", "session.start"])
+        for name in ("session.start", "session.compact"):
+            self.assertIn('"%s"' % name, open(ctxtree.__file__, encoding="utf-8").read())
 
 
 def write_session(path, entries):
@@ -974,6 +1287,23 @@ class Report(unittest.TestCase):
         self.assertIn("Looking back: agents ran ctxtree search, open or show 4 times, in 2 of 3 sessions.", said)
         self.assertIn("Of 1 session that began from a ctxtree opening, 1 looked back. Of 2 compacted, 1 looked back "
                       "after the compaction.", said)
+
+    def test_a_look_back_that_a_compaction_kept_and_wrote_again_is_counted_once(self):
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as root:
+            folder = os.path.join(root, "-home-me-app")
+            os.makedirs(folder)
+            looked = use("h", "u6", "Bash", {"command": "ctxtree show"}, 1)
+            # the reply is kept through the compaction: the log holds it again after the boundary, with its old time
+            rows = [dict(human("go on", 0), cwd=APP), looked,
+                    {"type": "system", "subtype": "compact_boundary", "timestamp": ts(2)}, dict(looked, uuid="copy"),
+                    self.reply("i", 3, 0, 9000)]
+            with open(os.path.join(folder, "s1.jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(e) for e in rows) + "\n")
+            now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc).timestamp() + 60 * 60
+            look = ctxtree.report(7, root=root, now=now)["looking"]
+        self.assertEqual((look["lookups"], look["by"], look["compacted"], look["compacted_looked"]),
+                         (1, {"search": 0, "open": 0, "show": 1}, 1, 0))
 
     def test_it_prices_the_size_carried_and_what_folding_would_have_cost(self):
         from datetime import datetime, timezone

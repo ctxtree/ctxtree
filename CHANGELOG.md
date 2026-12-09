@@ -3,6 +3,40 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.2.16 (unreleased)
+
+- **A compaction can leave the fold, with the newest messages whole after it.** `ctxtree compact fold` turns it on
+  (it's off unless you ask; `ctxtree compact summary` turns it off). Then, when Claude Code compacts a session, by
+  itself at its limit or on `/compact`, the plugin answers with that session's own folded view in place of a
+  summary: the map, then its turns word for word, then the newest messages exactly as they were, tool results and
+  all. No model is called (about 55 ms where a summary took 7 to 9 seconds), the session and its log stay the ones
+  they were, and every folded turn still opens. ctxtree picks where the kept part begins, since it can read which
+  rows of the log are one reply: as many of the newest whole turns as fit in 20k tokens (`kept` in the config), of a
+  turn too big its newest part, never a reply cut in two or a tool call without its result, and never more than a
+  quarter of what is being compacted. What you typed while those newest messages were being written is carried in
+  the fold's own words, because Claude Code keeps such a message apart from the rows it hands back.
+- **It was tried mid-task.** One task that automatic compactions interrupted twice, three runs each way on Claude
+  Haiku: with the fold all three finished with every answer right in 25 to 27 seconds, getting back what they no
+  longer held with one `ctxtree search`; with Claude Code's own summary all three were right in 32 to 38 seconds. One
+  small task: it shows work carries on across a fold, and little more.
+- **Which Claude Code:** the fold in place is the plugin's hooks module (`plugin/hooks/register.ts`). It worked on
+  2.1.327, 2.1.333 and 2.1.340. 2.1.310 and older don't load it, say nothing about it, and compact as before, with
+  the plugin's note after the compaction as it always was.
+- **`ctxtree status --json` has `compact`:** `"fold"` for a session where a compaction will fold (the switch is on
+  and the module said it is loaded there), else `null`. For other tools: a "fold it" button can then offer `/compact`
+  where it holds, and `/clear` where it doesn't. The fold skill does the same.
+- **The tree knows a kept message from a new one.** Claude Code writes the messages a compaction keeps to the log
+  again, under new ids. They are the turns and calls they copy: nothing is counted twice, `check` still proves every
+  call opens, and the session's window after a fold in place is read as what the fold left until a reply says. One
+  thing this changes in old logs: a kept message that had started a turn was counted as a second, empty turn (1
+  session in 679 on the author's machine), and is one turn now. FORMAT.md has the rule.
+- **Fixed: on Claude Code before 2.1.333 the fold left in a compaction's place was taken for something you said.**
+  Those versions don't mark the row as a hook's. The tree now knows its own fold by its words.
+- **After a fold in place the plugin's note about the compaction stays quiet:** the fold says it all, and saying
+  "this session was just compacted" beside it was wrong twice over.
+- **Skipped ahead of time:** when compactions fold, Claude Code is told not to compute a summary in advance, which
+  would be a model call for a summary nobody reads.
+
 ## 0.2.15 (2026-12-09)
 
 - **Messages typed while Claude works are in the tree, and so are other sessions' messages.** Claude Code keeps a
