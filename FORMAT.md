@@ -2,7 +2,7 @@
 
 ctxtree reads an agent's session log (Claude Code's, or Codex CLI's) as a tree: stretches of work, the turns in them,
 and the tool calls in each turn. Each node has a short id: `e3`, `t12`, `t12.3`. This page says how those ids are
-counted, and what `ctxtree export` gives a tool that wants to build on them. The format is `ctxtree/1`.
+counted, and what `ctxtree export` gives a tool that wants to build on them. The format is `ctxtree/2`.
 
 Everything here is read from the log on your own machine. ctxtree has no service, and an export goes only where you
 send it.
@@ -15,13 +15,22 @@ send it.
 | `t12.3` | The 3rd tool call in turn 12. |
 | `e3` | The 3rd episode, a stretch of work: one or more turns in a row. |
 
-**Turns.** A turn starts at each message that sets the agent working: one you type (`who` is `you`), the notice
-that a background job has finished (`task`), a slash command (`command`), or a message from a program, such as
-`claude -p` or the SDK (`sdk`). A session that opens with the agent speaking starts with turn `t1`, whose `who`
-is `start`. These don't start a turn: tool results, text injected into a turn (skills, hook feedback; these are
-the turn's `notes`), compaction summaries, "[Request interrupted" markers, and messages from other agents
-(`origin.kind` of `peer`). A subagent's own entries (`isSidechain`) are left out. Turns are numbered from 1 in the
-order of the log.
+**Turns.** A turn starts at each message that sets the agent working:
+- one you type (`who` is `you`), whether the agent was idle or working when you sent it,
+- a message from another session, or a subagent's report (`peer`), likewise at either time,
+- the notice that a background job has finished, when it arrives between turns (`task`),
+- a slash command (`command`),
+- a message from a program, such as `claude -p` or the SDK (`sdk`).
+
+A session that opens with the agent speaking starts with turn `t1`, whose `who` is `start`. Claude Code keeps a
+message delivered while the agent works as an attachment (`queued_command`), not as a user entry. It starts a turn
+at the line where it was delivered, and what the agent does next belongs to that turn. A message the log holds
+both ways is one turn.
+
+These don't start a turn: tool results, text injected into a turn (skills, hook feedback, and the context a hook
+adds; these are the turn's `notes`), compaction summaries, "[Request interrupted" markers, and a background job's
+notice that arrives mid-turn. A subagent's own entries (`isSidechain`) are left out. Turns are numbered from 1 in
+the order of the log.
 
 **Tool calls.** They are numbered from 1 within their turn, in the order the log holds them. A call is counted once,
 however often the log repeats it.
@@ -33,7 +42,11 @@ however often the log repeats it.
 
 **Stability.** A log only grows, and a node keeps its id as it does: new turns and calls get new numbers, and the
 last episode can take in more turns. `--upto t29` shows the session as it stood before turn 29, under the same
-ids. Within `ctxtree/1` these counting rules don't change. A change to them would make a new format version.
+ids. Within `ctxtree/2` these counting rules don't change. A change to them would make a new format version.
+
+`ctxtree/1` was ctxtree 0.2.14 alone. It left out the messages delivered while the agent works, your own among them,
+and counted another session's message as a note on the turn before. In a session with such messages, `ctxtree/2`
+numbers the turns after the first of them differently.
 
 **Across sessions,** a node is named by its session and its id together: `ctxtree open a5456b2d t12.3`. A session
 can be named by its full id, its first 6 or more characters, or its log's path.
@@ -53,8 +66,8 @@ Times are Unix seconds (UTC), and any of them can be `null`. Line numbers count 
 
 ```json
 {
-  "format": "ctxtree/1",
-  "ctxtree": "0.2.14",
+  "format": "ctxtree/2",
+  "ctxtree": "0.2.15",
   "session": {
     "id": "a5456b2d-9e81-4186-86b9-0859e32c02fc", "agent": "claude",
     "log": "/home/me/.claude/projects/-home-me-app/a5456b2d-….jsonl", "cwd": "/home/me/app",
@@ -82,7 +95,7 @@ Times are Unix seconds (UTC), and any of them can be `null`. Line numbers count 
 
 | field | what it holds |
 |---|---|
-| `format` | `ctxtree/1`. Fields can be added within a version. A field removed or changed in meaning makes a new version. |
+| `format` | `ctxtree/2`. Fields can be added within a version. A field removed or changed in meaning makes a new version. |
 | `ctxtree` | The version of ctxtree that wrote the export. |
 | `session.id` | The session's id, as its agent gives it. |
 | `session.agent` | Which agent wrote the log: `claude` or `codex`. |
@@ -94,8 +107,8 @@ Times are Unix seconds (UTC), and any of them can be `null`. Line numbers count 
 | `episodes[].first`, `.last` | Its first and last turns. |
 | `episodes[].title` | A name from `ctxtree titles`, if one was made. |
 | `episodes[].edited` | Files changed by Edit, Write, MultiEdit or NotebookEdit calls, in order. |
-| `turns[].who` | `you`, `task`, `command`, `sdk` or `start` (see Turns, above). |
-| `turns[].words` | The message that started the turn, exactly. |
+| `turns[].who` | `you`, `peer`, `task`, `command`, `sdk` or `start` (see Turns, above). |
+| `turns[].words` | The message that started the turn, exactly. For `peer`, that includes the tag naming the sender. |
 | `turns[].line` | Its line in the log. |
 | `turns[].items` | In order, what the agent wrote (`text`) and the tool calls it made (`call`). |
 | `items[].input` | The call's input, as the log holds it. |
@@ -103,7 +116,7 @@ Times are Unix seconds (UTC), and any of them can be `null`. Line numbers count 
 | `items[].error` | Whether the tool reported an error. |
 | `items[].output_chars` | The output's length, or `null` when no result was recorded. |
 | `items[].output` | The output, exactly (only with `--full`). |
-| `turns[].notes` | Text injected into the turn, such as skills, hook feedback and messages, with its line. |
+| `turns[].notes` | Text injected into the turn, such as skills, hook feedback and the context a hook added, with its line. Context a hook adds before the first turn is on `t1`. |
 
 ## From Python
 

@@ -165,7 +165,7 @@ class Fixture(unittest.TestCase):
 
     def test_export_holds_the_tree_under_the_node_ids_open_takes(self):
         x = ctxtree.export(self.s)
-        self.assertEqual(x["format"], "ctxtree/1")
+        self.assertEqual(x["format"], "ctxtree/2")
         self.assertEqual(x["session"]["id"], "abcdef12-0000-0000-0000-000000000000")
         self.assertEqual(x["session"]["agent"], "claude")
         self.assertEqual([(e["node"], e["first"], e["last"]) for e in x["episodes"]],
@@ -218,6 +218,108 @@ class Fixture(unittest.TestCase):
         self.assertIn("open abcdef12 <node>", p)
         self.assertIn("search abcdef12", p)
         self.assertIn("## Map", p)
+
+
+def attached(kind, m, **fields):
+    return {"type": "attachment", "timestamp": ts(m), "attachment": dict(fields, type=kind)}
+
+
+def from_peer(name, body, m, queued=False):
+    """Another session's message, as Claude Code keeps it: an entry of its own between turns (marked meta), or an
+    attachment when it is delivered while the agent works"""
+    tag = '<cross-session-message from="uds:/run/x.sock" from-name="%s" from-mode="prompting">\n%s\n</cross-session-message>' \
+        % (name, body)
+    origin = {"kind": "peer", "from": "uds:/run/x.sock", "name": name, "body": body}
+    if queued:
+        return attached("queued_command", m, prompt=tag, commandMode="prompt", origin=origin, isMeta=True)
+    return {"type": "user", "timestamp": ts(m), "isMeta": True, "promptSource": "system", "origin": origin,
+            "message": {"role": "user", "content": "Another Claude session sent a message:\n%s\n\nThis came from another "
+                        "Claude session, not typed by your user." % tag}}
+
+
+class Messages(unittest.TestCase):
+    """Every message that sets the agent working is a turn: the person's, another session's, and the ones delivered
+    while the agent works, which the log keeps as attachments"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "feedbeef-0000.jsonl")
+        self.s = write_session(self.path, [
+            attached("hook_additional_context", 0, content=["This session continues session abc, folded."],
+                     hookEvent="SessionStart"),
+            human("ship the export", 1),
+            attached("hook_additional_context", 1, content=["runwatch: a handoff is waiting"], hookEvent="UserPromptSubmit"),
+            use("m1", "u1", "Bash", {"command": "make test"}, 2),
+            result("u1", "ok", 3),
+            attached("queued_command", 4, prompt="wait, name it export not dump", commandMode="prompt",
+                     origin={"kind": "human"}, humanTurn=True),
+            use("m2", "u2", "Edit", {"file_path": "/repo/a.py", "old_string": "dump", "new_string": "export"}, 5),
+            result("u2", "The file was updated", 5),
+            from_peer("sawbuck-public", "Not the one-line fix: it would open a hole in the wall.", 6, queued=True),
+            says("m3", "Agreed, I'll correct the brief.", 7),
+            attached("queued_command", 8, prompt="<task-notification><summary>CI passed</summary></task-notification>",
+                     commandMode="task-notification", origin={"kind": "task-notification"}),
+            from_peer("framework", "Your brief is built and live.", 20),
+            says("m4", "Thanks.", 21),
+            {"type": "user", "isMeta": True, "timestamp": ts(22),
+             "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback: all good"}]}},
+            attached("queued_command", 23, prompt='<agent-message from="a1b2c3">\nThe report: 3 findings.\n</agent-message>',
+                     commandMode="prompt", origin={"kind": "peer", "handback": True}),
+        ])
+
+    def test_each_starts_a_turn_under_who_sent_it(self):
+        self.assertEqual([(t.node, t.who) for t in self.s.turns],
+                         [("t1", "you"), ("t2", "you"), ("t3", "peer"), ("t4", "peer"), ("t5", "peer")])
+        self.assertEqual(self.s.turns[1].words, "wait, name it export not dump")  # typed while the agent worked
+        self.assertEqual([c.node for c in self.s.turns[1].calls()], ["t2.1"])    # and what followed is its work
+        self.assertEqual([c.node for c in self.s.turns[0].calls()], ["t1.1"])
+        self.assertEqual([k for k, _ in self.s.turns[2].items], ["text"])
+        self.assertEqual([t.queued for t in self.s.turns], [False, True, True, False, True])
+
+    def test_a_notice_mid_turn_and_feedback_from_a_hook_start_none(self):
+        self.assertEqual(len(self.s.turns), 5)
+        self.assertEqual(self.s.turns[3].notes[0][1], "Stop hook feedback: all good")
+
+    def test_the_map_says_who_sent_it_and_what(self):
+        self.assertEqual(ctxtree.heading_words(self.s.turns[2]),
+                         "from sawbuck-public: Not the one-line fix: it would open a hole in the wall.")
+        self.assertEqual(ctxtree.heading_words(self.s.turns[3]), "from framework: Your brief is built and live.")
+        self.assertEqual(ctxtree.heading_words(self.s.turns[4]), "from a subagent: The report: 3 findings.")
+        self.assertIn("### t3 · peer", ctxtree.open_node(self.s, "t3"))
+        self.assertEqual([t["who"] for t in ctxtree.export(self.s)["turns"]], ["you", "you", "peer", "peer", "peer"])
+
+    def test_they_can_be_found(self):
+        self.assertTrue(ctxtree.search(self.s, "hole in the wall")[0].startswith("t3 peer:"))
+        self.assertTrue(ctxtree.search(self.s, "name it export")[0].startswith("t2 you:"))
+
+    def test_what_hooks_add_is_kept_with_its_turn(self):
+        notes = [w for _, w in self.s.turns[0].notes]
+        self.assertEqual(notes, ["This session continues session abc, folded.", "runwatch: a handoff is waiting"])
+        self.assertTrue(ctxtree.search(self.s, "handoff is waiting")[0].startswith("t1 note:"))
+        self.assertIn("runwatch: a handoff is waiting", ctxtree.open_node(self.s, "t1"))
+
+    def test_a_message_kept_twice_is_one_turn(self):
+        q = attached("queued_command", 1, prompt="also the docs", commandMode="prompt", origin={"kind": "human"})
+        for rows in ([human("first", 0), says("m1", "ok", 0), q, human("also the docs", 1), says("m2", "done", 2)],
+                     [human("first", 0), says("m1", "ok", 0), human("also the docs", 1), q, says("m2", "done", 2)]):
+            s = write_session(os.path.join(self.dir.name, "twice-0000.jsonl"), rows)
+            self.assertEqual([t.words for t in s.turns], ["first", "also the docs"])
+        again = write_session(os.path.join(self.dir.name, "again-0000.jsonl"),
+                              [human("go", 0), says("m1", "ok", 0), human("go", 1), says("m2", "ok", 2)])
+        self.assertEqual(len(again.turns), 2)  # the same words said twice are two turns
+
+    def test_words_typed_mid_turn_are_the_persons_last_words_and_an_answer(self):
+        self.assertEqual(ctxtree.tail(self.path)["said"], "wait, name it export not dump")
+        asked = [human("fix it", 0), says("m1", "Want me to release it?", 1)]
+        p = os.path.join(self.dir.name, "asked-0000.jsonl")
+        write_session(p, asked)
+        self.assertEqual(ctxtree.last_ask(p)[0], "Want me to release it?")
+        write_session(p, asked + [from_peer("framework", "fyi", 2)])
+        self.assertEqual(ctxtree.last_ask(p)[0], "Want me to release it?")  # another session's message is no answer
+        write_session(p, asked + [attached("queued_command", 2, prompt="yes", commandMode="prompt",
+                                           origin={"kind": "human"})])
+        self.assertIsNone(ctxtree.last_ask(p))
 
 
 class Slider(unittest.TestCase):
