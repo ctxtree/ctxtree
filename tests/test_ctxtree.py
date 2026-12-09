@@ -424,6 +424,28 @@ class Subagents(unittest.TestCase):
         self.assertEqual(agent["items"][2]["agent"]["items"][0]["output"], "fn load() { DEEP_WORD }")
         self.assertNotIn("agent", calls[2])
 
+    def test_the_files_its_subagents_changed_are_among_the_files_the_session_edited(self):
+        with open(os.path.join(self.subs, "agent-x1.jsonl"), "a") as f:  # one a call started
+            f.write(json.dumps(side(use("s4", "g4", "Edit", {"file_path": "/repo/src/tray.rs", "old_string": "pngg",
+                                                             "new_string": "png"}, 8))) + "\n")
+            f.write(json.dumps(side(result("g4", "ok", 8))) + "\n")
+        # and one no call started (a skill run as a fork): a write, and an edit that failed
+        self.agent("x5", None, [side(human("/write-notes", 20)),
+                                side(use("w1", "e1", "Write", {"file_path": "/repo/notes.md", "content": "x"}, 21)),
+                                side(result("e1", "ok", 21)),
+                                side(use("w2", "e2", "Edit", {"file_path": "/repo/bad.rs", "old_string": "a",
+                                                             "new_string": "b"}, 22)),
+                                side(result("e2", "String to replace not found", 22, error=True))])
+        s = ctxtree.Session(self.path)
+        self.assertEqual(sorted(ctxtree.subagent_edits(s)), ["/repo/notes.md", "/repo/src/tray.rs"])
+        self.assertEqual(ctxtree.subagent_edits(s)["/repo/notes.md"], ctxtree.when({"timestamp": ts(21)}))
+        files = ctxtree.standing(s).split("Files this session and its subagents edited")[1]
+        self.assertIn("/repo/src/tray.rs", files)
+        self.assertIn("/repo/notes.md", files)
+        self.assertNotIn("bad.rs", files)
+        self.assertEqual(ctxtree.subagent_edits(write_session(os.path.join(self.dir.name, "beef0000-0000.jsonl"),
+                                                              [human("x", 0)])), {})
+
     def test_its_ids_hold_as_its_log_grows_and_a_session_without_any_is_as_before(self):
         before = {c.node: ctxtree.gist(c) for c in self.s.every_call()}
         with open(os.path.join(self.subs, "agent-x1.jsonl"), "a") as f:

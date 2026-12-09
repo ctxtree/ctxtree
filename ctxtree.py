@@ -1099,6 +1099,32 @@ STANDING = 6000  # characters, about 1.5k tokens: what is put back after a compa
 EDITS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 
 
+def subagent_edits(s):
+    """The files a session's subagents changed, and when each last did: {path: time}. Read from the subagents' own
+    logs, since the session's log holds only each one's report, and whichever way one was started (a skill run as a
+    fork from a slash command has no call in the tree). An edit that failed is left out."""
+    out = {}
+    for log, _ in s.subagents().values():
+        uses = {}
+        try:
+            for _, e in entries(log):
+                content = e["message"].get("content") if isinstance(e.get("message"), dict) else None
+                for x in content if isinstance(content, list) else []:
+                    if not isinstance(x, dict):
+                        continue
+                    if x.get("type") == "tool_use" and x.get("name") in EDITS:
+                        path = (x.get("input") if isinstance(x.get("input"), dict) else {}).get(EDITS[x["name"]])
+                        if isinstance(path, str) and path:
+                            uses[x.get("id")] = (path, when(e))
+                    elif x.get("type") == "tool_result" and x.get("is_error"):
+                        uses.pop(x.get("tool_use_id"), None)
+        except OSError:
+            continue
+        for path, t in uses.values():
+            out[path] = max(out.get(path) or 0, t or 0) or None
+    return out
+
+
 def pins_file(sid):
     return os.path.join(state_dir(), "pins-%s.json" % sid[:8])
 
@@ -1154,9 +1180,9 @@ def background(s):
 
 def standing(s, words=True, chars=STANDING, running=True):
     """What a session stands on, in one capped block: the user's latest words word for word, the commands still running
-    in the background, the nodes pinned in it, and the files it changed (and whether they changed after). Put back
-    after a compaction, where a summary is all that is left of the rest, and carried in every opening. Empty when
-    there is nothing to say."""
+    in the background, the nodes pinned in it, and the files it and its subagents changed (and whether they changed
+    after). Put back after a compaction, where a summary is all that is left of the rest, and carried in every
+    opening. Empty when there is nothing to say."""
     parts, left = [], chars
     if words:
         yours = [t for t in s.turns if t.who == "you" and t.words.strip()
@@ -1206,6 +1232,9 @@ def standing(s, words=True, chars=STANDING, running=True):
             path = (c.args or {}).get(EDITS.get(c.name, ""), "") if isinstance(c.args, dict) else ""
             if path and not c.error:
                 changed[path] = t.t1 or t.t0
+    theirs = subagent_edits(s)  # a subagent's edits are the session's too
+    for path, at in theirs.items():
+        changed[path] = max(changed.get(path) or 0, at or 0) or None
     files = []
     def inside(p):  # in the session's folder: by the platform's own paths (\ on Windows, and another drive is not)
         if not s.cwd:
@@ -1236,8 +1265,8 @@ def standing(s, words=True, chars=STANDING, running=True):
         else:
             files.append("  " + shown)
     if files:
-        parts.append("Files this session edited, this folder's first, newest first (read them fresh, not from memory):\n"
-                     + "\n".join(files))
+        parts.append("Files this session%s edited, this folder's first, newest first (read them fresh, not from memory):\n"
+                     % (" and its subagents" if theirs else "") + "\n".join(files))
     out = []
     for p in parts:
         sep = 2 if out else 0  # the blank line between parts counts too

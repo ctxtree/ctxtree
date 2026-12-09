@@ -36,6 +36,12 @@ heading, and posts that section as the GitHub release.
   "this session was just compacted" beside it was wrong twice over.
 - **Skipped ahead of time:** when compactions fold, Claude Code is told not to compute a summary in advance, which
   would be a model call for a summary nobody reads.
+- **The files a session's subagents changed are among the files it edited.** The list that a fold, an opening and a
+  compaction carry ("Files this session edited ... read them fresh") held only the session's own edits: a
+  subagent's are in its own log. They are read from there now, with the time of each edit, and the heading says
+  "this session and its subagents". A subagent that no tool call started (a skill run as a fork) is read too, and
+  an edit that failed is left out. On the author's machine, in 9 of the 18 recent sessions that used subagents,
+  subagents had changed files the session never touched itself: 300 of them.
 
 ## 0.2.15 (2026-12-09)
 
