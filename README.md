@@ -160,6 +160,26 @@ With the Claude Code plugin, it also works without a command: after a compaction
 open word for word, and after `/clear` on a big session the fresh one is pointed at the folded map of the one you
 cleared. Codex CLI sessions work too: give ctxtree a Codex session's id.
 
+**A compaction can leave the fold, not a summary.** It's off unless you ask:
+
+```sh
+ctxtree compact fold         # ctxtree compact summary turns it off; ctxtree compact says which it is
+```
+
+Then, when Claude Code compacts a session (by itself at its limit, or when you type `/compact`), the plugin answers
+with that same session's folded view: the map, then its turns word for word, and after it the newest messages exactly
+as they were, tool results and all (up to 20k tokens of them, and never more than a quarter of what is being
+compacted; `kept = 30k` in `~/.config/ctxtree/config` changes that). No model is called. The session and its log stay
+the ones they were, so there is no `/clear` and no new session, and every folded turn still opens.
+
+It was tried on one task that automatic compactions interrupted twice (Claude Haiku reading six files in turn, then
+asked for a fact from each), three runs each way. With the fold, all three finished with every fact right, in 25 to 27
+seconds: each compaction took about 55 ms, and Claude got the facts it no longer held with one `ctxtree search`. With
+Claude Code's own summary, all three were right too, in 32 to 38 seconds: each compaction took 7 to 9 seconds. That
+is one small task, so it shows that work carries on across a fold, and little more. It needs a Claude Code that runs
+plugins' hooks modules: it worked on 2.1.327, 2.1.333 and 2.1.340, and 2.1.310 and older skip it and compact as they
+always did. `ctxtree status --json` says `"compact": "fold"` for a session it holds in.
+
 **How much the opening holds** works like Claude Code's effort setting. `auto`, the default, holds the current task
 word for word and a map of the rest, about 8k to 24k tokens. `low`, `medium`, `high`, `xhigh` and `max` hold about 2k,
 8k, 24k, 64k tokens, or every turn; a size such as `30k` works too. `ctxtree level` shows what each would hold for
@@ -182,7 +202,7 @@ It's a small sample, so treat it as a sign, not a proof.
   one) and prints. It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
   work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command.
 - **It writes** a few small things:
-  - the level you save, in `~/.config/ctxtree/config`
+  - the level and the switches you save (the fill, folding compactions), in `~/.config/ctxtree/config`
   - the opening message for `resume` and `/clear`, in `~/.local/state/ctxtree/`, readable by you only
   - the sizes of fresh starts, titles if you ask for them, and with the fill on, an index of the history it searches, in
     `~/.cache/ctxtree/`, readable by you only
@@ -190,8 +210,7 @@ It's a small sample, so treat it as a sign, not a proof.
 - **It doesn't read what you type,** unless you turn the fill on (`ctxtree fill on`). Then the plugin's prompt hook reads
   each message on your machine, to find the history it points at; nothing is sent anywhere but to Claude, with the
   message. `ctxtree fill off` stops it.
-- **Limits:** it knows Claude Code's and Codex CLI's log formats. It leaves out sub-agents' own steps; each one's result
-  shows as the tool call that started it. Prices are list prices for current Claude models.
+- **Limits:** it knows Claude Code's and Codex CLI's log formats. Prices are list prices for current Claude models.
 
 ## License
 
