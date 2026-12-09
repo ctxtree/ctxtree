@@ -2160,6 +2160,27 @@ class Sweep(unittest.TestCase):
         self.assertEqual(cooled(r), ["gggg7777", "hhhh8888", "iiii9999"])
         self.assertEqual(r["let_go"], 2)
 
+    def test_a_session_continued_in_another_is_not_a_loose_end(self):
+        usage = {"input_tokens": 0, "cache_read_input_tokens": 250000, "cache_creation_input_tokens": 0, "output_tokens": 10}
+
+        def rows(*more):  # a big session that asked something two hours ago, and what its log holds after that
+            asked = says("m1", "Fixed. Want me to release it?", 0)
+            asked["message"].update(model="claude-opus-5-5", usage=usage)
+            out = [dict(human("fix it", 0), cwd=self.app), asked] + list(more)
+            return [dict(e, timestamp=iso(self.now - 7200 + 60 * k)) for k, e in enumerate(out)]
+        on = {"type": "continued-in", "sessionId": "jjjj0000", "continuedInSessionId": "kkkk1111"}
+        path = os.path.join(self.where, "jjjj0000.jsonl")
+        write_session(path, rows())
+        self.assertIn("jjjj0000", [x.get("session") for x in self.run_sweep()["leaves"]])  # its question, and cooled
+        # Claude Code's own last row: the conversation went on in another session (a fork, as when one is sent to
+        # the background), and so did its question
+        write_session(path, rows(on))
+        self.assertEqual(ctxtree.tail(path)["continued"], "kkkk1111")
+        self.assertNotIn("jjjj0000", [x.get("session") for x in self.run_sweep()["leaves"]])
+        write_session(path, rows(on, dict(human("no, wait", 0), cwd=self.app)))  # said here since: this one went on too
+        self.assertIsNone(ctxtree.tail(path)["continued"])
+        self.assertIn("jjjj0000", [x.get("session") for x in self.run_sweep()["leaves"]])
+
     def test_the_end_of_a_log_says_whether_its_last_turn_ended_on_an_answer(self):
         def ends(*rows):
             path = os.path.join(self.where, "tail0000.jsonl")

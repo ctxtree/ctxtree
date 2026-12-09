@@ -54,7 +54,9 @@ heading, and posts that section as the GitHub release.
   had simply ended. Now one whose last turn ended on the agent's answer, with no question in it, is listed for a
   day and then let go by itself, and one a fold is waiting in is let go at once (the fold says so in that session).
   One whose last turn was cut off, whose last prompt got no reply, or whose last words asked you something is listed
-  as before. The sweep's last line counts what it let go, and `sweep --json` has `let_go`.
+  as before. The sweep's last line counts what it let go, and `sweep --json` has `let_go`. And a session that Claude
+  Code continued in another (a fork, as when one is sent to the background) is no loose end at all: its thread, and
+  its last question, went on there.
 - **A note carried over a `/clear` says when the session went on after it.** The note Claude writes as it folds is
   as old as the fold, and the session may work on for hours before its `/clear`. The turns after the fold always
   came over word for word; now the note's heading gives its time and counts them ("3 turns came after it: where
