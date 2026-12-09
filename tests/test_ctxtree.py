@@ -3111,6 +3111,240 @@ class Aside(unittest.TestCase):
         self.assertFalse(any(t.aside for t in self.session().turns))
 
 
+class Erase(unittest.TestCase):
+    """On the person's word a turn's words are taken out of the log itself, for good: each row keeps its skeleton
+    and its place, so the session reads as it did around it, and every copy ctxtree can reach goes with it"""
+
+    KEY = "sk-live-QUOKKA-7731-do-not-keep-this-token"            # what must be gone afterwards
+    LONG = "The staging database password is " + KEY + ", and it was pasted here by mistake."
+
+    def setUp(self):
+        Fill.setUp(self)
+        sid = "eeee5555-0000-4000-8000-000000000000"
+        self.sid, self.path = sid, os.path.join(self.where, sid + ".jsonl")
+
+        def r(e, uuid, parent=None, **more):
+            return dict(e, uuid=uuid, parentUuid=parent, sessionId=sid, cwd=APP, version="2.1.340", **more)
+        think = {"type": "assistant", "timestamp": ts(61), "message": {"id": "m2", "role": "assistant", "content": [
+            {"type": "thinking", "thinking": "They pasted " + self.KEY + " into the chat.", "signature": "c2lnbmVk" * 12}],
+            "usage": {"input_tokens": 11, "output_tokens": 7, "cache_read_input_tokens": 900}}}
+        self.rows = [
+            r(human("set up the release for the widget library", 1), "a1"),
+            r(says("m1", "The release path is set up.", 1), "a2", "a1"),
+            r(human("use this for staging: " + self.LONG, 60), "b1", "a2", promptId="p2"),
+            {"type": "last-prompt", "lastPrompt": "use this for staging: " + self.LONG, "leafUuid": "b1", "sessionId": sid},
+            {"type": "custom-title", "customTitle": "staging password " + self.KEY, "sessionId": sid},
+            r(think, "b2", "b1"),
+            r(use("m2", "u1", "Bash", {"command": "echo %s | psql && git commit -m staging" % self.KEY, "timeout": 5000}, 61),
+              "b3", "b2"),
+            r(result("u1", "connected with " + self.KEY + "\n[main 1a2b3c] staging", 61), "b4", "b3",
+              toolUseResult={"stdout": "connected with " + self.KEY, "stderr": "", "interrupted": False},
+              sourceToolAssistantUUID="b3"),
+            r(use("m2", "u2", "Agent", {"description": "check the token", "prompt": "is " + self.KEY + " valid?"}, 62), "b5", "b4"),
+            r(result("u2", "The subagent says the token " + self.KEY + " works.", 62), "b6", "b5"),
+            {"type": "attachment", "uuid": "b7", "parentUuid": "b6", "timestamp": ts(62), "sessionId": sid,
+             "attachment": {"type": "hook_success", "hookName": "PostToolUse:Bash", "stdout": "saw " + self.KEY, "exitCode": 0}},
+            {"type": "system", "subtype": "turn_duration", "durationMs": 4200, "uuid": "b8", "parentUuid": "b7",
+             "timestamp": ts(63), "sessionId": sid},
+            r(says("m3", "Done: staging answers with that password. " + self.LONG, 63), "b9", "b8"),
+            # Claude Code's record of itself, written inside the turn: its tools, a request's own tool list. Not the
+            # turn's words, and a session can't be resumed without them. And one of its rows that quotes the prompt.
+            {"type": "attachment", "uuid": "b10", "parentUuid": "b9", "timestamp": ts(63), "sessionId": sid, "attachment": {
+                "type": "deferred_tools_delta", "added": [{"name": "Bash", "description": "Run a shell command, with care",
+                                                           "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}}}]}},
+            {"type": "api-request-blob", "hash": "h0", "sessionId": sid, "message": {"role": "user", "content": [
+                {"type": "tool_addition", "tool": {"name": "Agent", "description": "Start a subagent for a task of its own",
+                                                   "input_schema": {"type": "object"}}}]}},
+            {"type": "data-flow-records", "v": 1, "sessionId": sid, "records": [
+                {"from": "prompt", "to": "request", "note": "kept as typed"}, {"sample": "use this for staging: " + self.LONG}]},
+            r(human("what is left to do before the release?", 64), "c1", "b9"),
+            # the request that opens the next turn carries the last reply of the one before: written here, a turn later
+            {"type": "api-request-blob", "hash": "h1", "sessionId": sid, "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Done: staging answers with that password. " + self.LONG}]}},
+            {"type": "api-request-blob", "hash": "h2", "sessionId": sid, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "u1", "content": "connected with " + self.KEY + "\n[main 1a2b3c] staging"}]}},
+            r(says("m4", "Two commits wait for a pull request.", 64), "c2", "c1"),
+            r(human("say the staging line again", 65), "d1", "c2"),
+            r(says("m5", "It was: " + self.LONG, 65), "d2", "d1")]
+        write_session(self.path, self.rows)
+        subs = os.path.join(self.path[:-len(".jsonl")], "subagents")
+        os.makedirs(subs)
+        self.sub = os.path.join(subs, "agent-ab12.jsonl")
+        write_session(self.sub, [
+            dict(human("is " + self.KEY + " valid?", 62), isSidechain=True, uuid="s1", sessionId=sid),
+            dict(use("sm1", "su1", "Bash", {"command": "curl -H 'x: %s' staging" % self.KEY}, 62), isSidechain=True, uuid="s2"),
+            dict(result("su1", "200 OK for " + self.KEY, 62), isSidechain=True, uuid="s3"),
+            dict(says("sm2", "The token " + self.KEY + " works.", 62), isSidechain=True, uuid="s4")])
+        self.meta = self.sub[:-len(".jsonl")] + ".meta.json"
+        with open(self.meta, "w", encoding="utf-8") as f:
+            json.dump({"toolUseId": "u2", "agentType": "general-purpose", "description": "check " + self.KEY}, f)
+        self.history = os.path.join(self.dir.name, "history.jsonl")
+        t2 = int(ctxtree.when(self.rows[2]) * 1000)
+        with open(self.history, "w", encoding="utf-8") as f:
+            for row_ in ({"display": "set up the release for the widget library", "pastedContents": {}, "project": APP,
+                          "sessionId": sid, "timestamp": t2 - 3540000},
+                         {"display": "use this for staging: [Pasted text #1 +1 lines]", "project": APP, "sessionId": sid,
+                          "timestamp": t2 + 400, "pastedContents": {"1": {"id": 1, "type": "text", "contentHash": "feedc0de"},
+                                                                    "2": {"id": 2, "type": "text", "content": self.LONG}}},
+                         {"display": "use this for staging: something else", "pastedContents": {}, "project": APP,
+                          "sessionId": "another-session", "timestamp": t2 + 400}):
+                f.write(json.dumps(row_) + "\n")
+        big = os.path.join(self.path[:-len(".jsonl")], "tool-results")   # output too big for a row: a file named for its call
+        os.makedirs(big)
+        self.output, self.other_output = os.path.join(big, "u1.txt"), os.path.join(big, "u9.txt")
+        for name, body in ((self.output, "connected with " + self.KEY), (self.other_output, "another turn's output")):
+            with open(name, "w", encoding="utf-8") as f:
+                f.write(body)
+        os.makedirs(os.path.join(self.dir.name, "paste-cache"))
+        self.paste = os.path.join(self.dir.name, "paste-cache", "feedc0de.txt")
+        with open(self.paste, "w", encoding="utf-8") as f:
+            f.write(self.LONG)
+
+    def everything(self):
+        """Every byte under the folders an erase reaches: the logs, the prompt history, the paste cache, ctxtree's own"""
+        out = b""
+        for top, _, names in os.walk(self.dir.name):
+            for name in sorted(names):
+                with open(os.path.join(top, name), "rb") as f:
+                    out += f.read()
+        return out
+
+    def shape(self):
+        s = ctxtree.Session(self.path)
+        return ([(t.n, t.who, t.line, t.commits, [(c.name, c.id, c.line) for c in t.calls()]) for t in s.turns],
+                [[t.n for t in ep] for ep in s.episodes()])
+
+    def test_it_says_what_it_would_do_and_does_nothing_without_the_yes(self):
+        before = self.everything()
+        plan = ctxtree.erase(ctxtree.Session(self.path), "t2", "a password pasted by mistake")
+        self.assertFalse(plan["done"])
+        self.assertEqual((plan["rows"], plan["copies"], plan["subagents"], plan["history"]), (10, 3, 1, 1))
+        self.assertEqual(plan["also"], ["t4"])               # another turn quotes it: that one is its own to erase
+        self.assertEqual(self.everything(), before)
+        self.assertFalse(any(t.aside for t in ctxtree.Session(self.path).turns))
+        said = ctxtree.say_erase(plan)
+        self.assertIn("cannot be undone", said)
+        self.assertIn("--yes", said)
+        self.assertIn("t4", said)
+        self.assertNotIn(self.KEY, said)
+
+    def test_the_words_are_gone_from_every_place_and_the_session_reads_as_it_did_around_them(self):
+        ctxtree.session_nodes([self.path])                                    # the fill's index holds the words too
+        s = ctxtree.Session(self.path)
+        ctxtree.bench_save(s, [{"q": "which token?", "a": self.KEY, "turns": [2, 2], "lines": [s.turns[1].line, s.turns[2].line]},
+                               {"q": "what was set up?", "a": "the release", "turns": [1, 1], "lines": [1, s.turns[1].line]}], [])
+        self.assertGreater(self.everything().count(self.KEY.encode()), 15)
+        shape, size = self.shape(), os.path.getsize(self.path)
+        with open(self.path, "rb") as f:
+            lines = f.readlines()
+        done = ctxtree.erase(ctxtree.Session(self.path), "t2", "a password pasted by mistake", yes=True, now=1796800000)
+        self.assertTrue(done["done"])
+        self.assertEqual((done["rows"], done["copies"], done["subagents"], done["history"]), (10, 3, 1, 1))
+        # the token is left only where turn 4 quotes it, which the result names
+        left = self.everything()
+        self.assertEqual(left.count(self.KEY.encode()), 1)
+        self.assertEqual(done["also"], ["t4"])
+        with open(self.path, "rb") as f:
+            now_ = f.readlines()
+        self.assertEqual((os.path.getsize(self.path), len(now_)), (size, len(lines)))      # in place, line for line
+        self.assertEqual([len(x) for x in now_], [len(x) for x in lines])
+        for k in (0, 1, 16, 19, 20, 21):                                                    # the turns around it: byte for byte
+            self.assertEqual(now_[k], lines[k])
+        for k in (11, 13, 14):                              # and inside it, what Claude Code wrote about itself: its tools
+            self.assertEqual(now_[k], lines[k])
+        self.assertEqual(json.loads(now_[15])["records"], [{"from": "prompt", "to": "request", "note": "kept as typed"},
+                                                           {"sample": "[erased]"}])   # of such a row, only its quote of the turn
+        rows = [json.loads(x) for x in now_]
+        self.assertEqual(rows[2]["uuid"], "b1")
+        self.assertEqual((rows[2]["parentUuid"], rows[2]["promptId"], rows[2]["origin"]), ("a2", "p2", {"kind": "human"}))
+        self.assertEqual(rows[2]["message"], {"role": "user", "content": "[erased]"})
+        self.assertEqual(rows[3], {"type": "last-prompt", "lastPrompt": "[erased]", "leafUuid": "b1", "sessionId": self.sid})
+        self.assertEqual(rows[5]["message"]["usage"], {"input_tokens": 11, "output_tokens": 7, "cache_read_input_tokens": 900})
+        # a thinking block can't stay one with another's words under its signature: a block of text in its place
+        self.assertEqual(rows[5]["message"]["content"], [{"type": "text", "text": "[erased]"}])
+        self.assertEqual(rows[6]["message"]["content"][0], {"type": "tool_use", "id": "u1", "name": "Bash",
+                                                            "input": {"command": "git commit"}})   # that it committed is kept
+        self.assertEqual(rows[7]["toolUseResult"], {})
+        self.assertEqual(rows[8]["message"]["content"][0]["input"], {})
+        self.assertEqual(rows[11]["durationMs"], 4200)
+        self.assertEqual(rows[17]["message"]["content"][0]["text"], "[erased]")              # the copy a turn later
+        self.assertEqual(rows[17]["hash"], "h1")
+        self.assertEqual(self.shape(), shape)                # the same turns, calls, commits and stretches of work
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ctxtree.main(["check", self.path]), 0)
+        # its subagent's log and what named it
+        with open(self.sub, encoding="utf-8") as f:
+            sub = [json.loads(x) for x in f]
+        self.assertEqual([x["uuid"] for x in sub], ["s1", "s2", "s3", "s4"])
+        self.assertEqual(sub[3]["message"]["content"][0]["text"], "[erased]")
+        with open(self.meta, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"toolUseId": "u2", "agentType": "general-purpose", "description": "[erased]"})
+        # the prompt history: this session's prompt at that minute, not the others; and what was pasted with it
+        with open(self.history, encoding="utf-8") as f:
+            hist = [json.loads(x) for x in f]
+        self.assertEqual(hist[0]["display"], "set up the release for the widget library")
+        self.assertEqual((hist[1]["display"], hist[1]["pastedContents"], hist[1]["sessionId"]), ("[erased]", {}, self.sid))
+        self.assertEqual(hist[2]["display"], "use this for staging: something else")
+        self.assertFalse(os.path.exists(self.paste))
+        self.assertEqual((os.path.exists(self.output), os.path.exists(self.other_output), done["outputs"]), (False, True, 1))
+        # ctxtree's own: the question written from it is gone, the other stays; the views say erased
+        with open(ctxtree.bench_file(ctxtree.Session(self.path)), encoding="utf-8") as f:
+            self.assertEqual([q["q"] for q in json.load(f)["questions"]], ["what was set up?"])
+        s = ctxtree.Session(self.path)
+        self.assertEqual(s.turns[1].aside, {"why": "a password pasted by mistake", "at": 1796800000, "erased": 1796800000})
+        text = ctxtree.fold(s, None)[0]
+        self.assertRegex(text, r"### t2 · you · Nov \d+ \d\d:\d\d · erased")
+        self.assertIn("a password pasted by mistake", text)
+        self.assertIn("Its words are gone from the log", text)
+        self.assertNotIn("open t2", text)
+        self.assertRegex(text, r"e2 · .*1 turn \(t2\) · 1 commit · erased: a password pasted by mistake")   # its commit still ends it
+        self.assertIn("[erased]", ctxtree.open_node(s, "t2"))
+        nodes = ctxtree.session_nodes([self.path])
+        self.assertEqual([x for n, x in nodes if n.endswith(" t2")][0][:6], "erased")
+        self.assertNotIn("t2 (", ctxtree.standing(s, chars=10 ** 6))                         # not among your latest words
+
+    def test_it_is_refused_where_it_cannot_be_done_whole(self):
+        s = ctxtree.Session(self.path)
+        with self.assertRaises(ValueError):
+            ctxtree.erase(s, "t2.1", "one call alone", yes=True)
+        with self.assertRaises(ValueError):
+            ctxtree.erase(s, "t2", "", yes=True)                      # no word on why, and not set aside before
+        ctxtree.set_aside(s, "t2", "set aside earlier, with these words", now=1796800000)
+        done = ctxtree.erase(ctxtree.Session(self.path), "t2", "", yes=True, now=1796800005)   # its own words stand
+        self.assertEqual(ctxtree.Session(self.path).turns[1].aside["why"], "set aside earlier, with these words")
+        again = ctxtree.erase(ctxtree.Session(self.path), "t2", "", yes=True)
+        self.assertEqual((done["rows"], again["rows"], again["chars"]), (10, 0, 0))            # done once is done
+        # the newest turn of a session still being written: not yet
+        with self.assertRaises(ValueError) as stop:
+            ctxtree.erase(ctxtree.Session(self.path), "t4", "the quote too", yes=True)
+        self.assertIn("still being written", str(stop.exception))
+        os.utime(self.path, (time.time() - 3600, time.time() - 3600))
+        opening = ctxtree.write_opening(ctxtree.Session(self.path), None)       # a fold waiting for its /clear holds it
+        self.assertIn(self.KEY.encode(), self.everything())
+        ctxtree.erase(ctxtree.Session(self.path), "t4", "the quote too", yes=True)
+        self.assertEqual(self.everything().count(self.KEY.encode()), 0)
+        with open(opening, encoding="utf-8") as f:
+            self.assertIn("the quote too", f.read())                            # written again, from what is left
+
+    def test_the_command_asks_for_the_yes(self):
+        def run(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = ctxtree.main(["erase", *args])
+            return code, out.getvalue()
+        code, out = run(self.sid[:8], "t2", "a", "password", "pasted", "by", "mistake")
+        self.assertEqual(code, 0)
+        self.assertIn("cannot be undone", out)
+        self.assertIn(self.KEY.encode(), self.everything())
+        code, out = run(self.sid[:8], "t2", "a password pasted by mistake", "--yes")
+        self.assertEqual(code, 0)
+        self.assertIn("Erased t2 in eeee5555", out)
+        self.assertIn("t4", out)
+        self.assertEqual(self.everything().count(self.KEY.encode()), 1)
+        with self.assertRaises(SystemExit):
+            run(self.sid[:8], "t9", "no such turn", "--yes")
+
+
 class Sources(unittest.TestCase):
     """Another agent is one Source, listed in SOURCES, as CONTRIBUTING.md says: a toy agent with a log format of its
     own is read, found by folder, labelled and told apart from a program's run"""

@@ -5,6 +5,19 @@ heading, and posts that section as the GitHub release.
 
 ## 0.2.17 (unreleased)
 
+- **`ctxtree erase t12 "why" --yes` takes a turn's words out of the log itself, for good.** For what must not stay
+  on disk: a pasted secret, private data. Until now nothing in ctxtree changed a log. Each row that holds the turn's
+  words is rewritten in place at its own length with its skeleton kept (ids, times, sizes, the tool a call used, that
+  a commit was made), so line numbers and nodes hold, the turns around it are untouched, and a session appending to
+  the log is not disturbed; the tree is read back first, and if it would come out another shape nothing is written.
+  What Claude Code records about itself inside a turn (its tools, its instructions) stays, or the session could not
+  be resumed; of such a row only a quote of the turn goes. With the rows go their copies in the log's other rows
+  (the last prompt, queued messages, the record of each request's messages), the turn's subagents' logs, the files
+  of tool output too big for a row, Claude Code's prompt history and paste for that prompt, and ctxtree's own index,
+  titles, benchmark questions, archive and opening. Tried on Claude Code 2.1.340 with a planted marker: afterwards
+  no file on the machine held it, the log was the same size to the byte, and `claude --resume` went on. Without `--yes` it only says what it would do. It names other
+  turns that repeat a piece of it, and what it cannot reach: a running session's window, summaries and titles made
+  from the words, other sessions' logs, files the turn wrote. `export` marks such a turn with `aside.erased`.
 - **A wrong turn is set aside, not pruned: `ctxtree aside t12 "what is right instead"`.** A turn can go the wrong
   way: the agent takes a word to mean something else and answers a question nobody asked. The folded view carried
   that work forward like any other, and the fill offered it again to the next question that used the word. Now you

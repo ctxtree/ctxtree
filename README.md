@@ -161,6 +161,7 @@ ctxtree open t21.3.7         # a tool call made by the subagent that t21.3 start
 ctxtree search --here 'queue'  # every session in this folder from the last 30 days
 ctxtree pin t21               # keep a node in view: put back after every compaction, carried in every opening
 ctxtree aside t21 "..."       # set a wrong turn aside, with what is right instead (see below)
+ctxtree erase t21 "..." --yes # take its words out of the log for good: a pasted secret, private data (see below)
 ctxtree standing             # what a compaction leaves in view: your latest words, the pins, the files edited
 ctxtree status --json        # warm or cold, and what each way back costs, read fast from the end of each log
 ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
@@ -260,6 +261,35 @@ your words where the turn was, the fill and `recall` give them to a question tha
 the turn ran), and `search` marks every hit inside it. `ctxtree open t21` still has every word. It is kept by where
 the turn is in the log, so it holds when turns are counted differently later.
 
+### And when the words themselves must go: erase
+
+Setting a turn aside keeps every word on disk. For a pasted secret or private data that is the wrong outcome, so
+there is a second act, which cannot be undone:
+
+```sh
+ctxtree erase t21 "a password pasted by mistake"         # says what it would do, and changes nothing
+ctxtree erase t21 "a password pasted by mistake" --yes   # does it
+```
+
+It takes the turn's words out of the log itself. Each row that holds them is rewritten where it is, as long as it
+was, with its skeleton kept: its ids, its times and sizes, the tool a call used, that a commit was made. So every
+line number and node holds, the turns around it are untouched byte for byte, and a session still appending to the
+log is not disturbed. What Claude Code writes into a turn about itself (its tools, its instructions) is left as it
+is, unless it quotes the turn, and then only the quote goes. If the tree would come out another shape without the
+words, nothing is written. With the rows go the copies ctxtree can reach: the log's other rows about the
+conversation (the last prompt, queued messages, the record of each request's messages), the turn's subagents' logs,
+the files that hold tool output too big for a row, Claude Code's prompt history for that prompt and what was pasted
+with it, and ctxtree's own index, titles, benchmark questions, archive and opening.
+
+The session can still be resumed afterwards. Tried on Claude Code 2.1.340 with a marker planted in a prompt and in
+a command's output: after the erase no file on the machine held it, the log was the same size to the byte, and
+`claude --resume` went on from the turns that were left.
+
+What it does not reach, and says so each time: what a running session still holds in its window (set the turn aside
+too, so a fold drops it), summaries and titles written from the words, other sessions' logs, and files the turn
+wrote. Other turns of the same session that repeat a line or a key-like token of it are named, each its own to
+erase. A turn's newest rows are not erased while the session is still writing them.
+
 Only you know a turn was wrong, so only your word sets one aside: say so and Claude runs the command (the plugin's
 skills tell it how). A session already running still holds the turn in its window, since that is Claude Code's to
 change. It leaves there at the next fold: a fold in place (`ctxtree compact fold`) never leaves a turn set aside
@@ -268,7 +298,8 @@ whole, and a fold and `/clear` starts from the correction.
 ## What it touches
 
 - **It reads** Claude Code's session logs in `~/.claude/projects` (and Codex's in `~/.codex/sessions`, when you name
-  one) and prints. It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
+  one) and prints. One command changes a log, and only when you run it with `--yes`: `ctxtree erase`, which takes a
+  turn's words out of the log, its subagents' logs and Claude Code's prompt history (above). It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
   work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command.
 - **It writes** a few small things:
   - the level and the switches you save (the fill, folding compactions), in `~/.config/ctxtree/config`

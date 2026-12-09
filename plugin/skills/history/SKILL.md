@@ -32,3 +32,8 @@ A turn marked **set aside** went the wrong way, on the user's word: the map, the
 their correction in its place. Go by the correction. The turn still opens word for word if you need what was said,
 but don't take its findings as findings. When the user tells you a turn was the wrong idea, set it aside with what
 they meant, in their words: `ctxtree aside <node> "..."` (`ctxtree aside` lists them, `--back <node>` undoes one).
+
+A turn marked **erased** has no words left: the user had them taken out of the log (`ctxtree erase`), and only the
+reason stands there. Don't try to reconstruct what it said. Erasing is the user's act alone, for a pasted secret or
+private data: run `ctxtree erase <node> "why"` to show them what it would do, and add `--yes` only when they have
+said, about that turn, to erase it. It cannot be undone.
