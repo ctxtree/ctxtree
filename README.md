@@ -3,13 +3,22 @@
 Pick up a Claude Code session from a folded, lossless view of its history, instead of paying to take its whole window
 in again.
 
-Claude Code's prompt cache lasts an hour on a Claude subscription (five minutes on an API key). Come back to a long
-session after that, and its whole window is processed again: often hundreds of thousands of tokens. Most of that window
-is tool output from long ago; the conversation itself is a small part of it.
+```sh
+npx ctxtree report     # nothing to install: what your cooled sessions and your big windows cost you last week
+```
 
-ctxtree reads the session's log and folds it into a tree: stretches of work, the turns in them, and one line for each
-tool call. A new session starts from a short opening message (a map of the work, and the current task word for word)
-and opens the rest when it needs to. Nothing is summarized away: every part opens back to the exact text in the log.
+It reads Claude Code's logs on your own machine and sends nothing anywhere. In two small blind tests, an agent working
+from the folded view answered 49 of 50 questions about earlier work, at about a fifth of what resuming the old
+sessions cost; resuming answered 32. [Does it work?](#does-it-work) has the numbers.
+
+**Why going back costs so much.** Claude Code's prompt cache lasts an hour on a Claude subscription (five minutes on an
+API key). Come back to a long session after that, and its whole window is processed again: often hundreds of thousands
+of tokens. Most of that window is tool output from long ago; the conversation itself is a small part of it.
+
+**What ctxtree does about it.** It reads the session's log and folds it into a tree: stretches of work, the turns in
+them, and one line for each tool call. A new session starts from a short opening message (a map of the work, and the
+current task word for word) and opens the rest when it needs to. Nothing is summarized away: every part opens back to
+the exact text in the log.
 
 ## Install
 
