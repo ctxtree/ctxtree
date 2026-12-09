@@ -438,6 +438,66 @@ class Subagents(unittest.TestCase):
         self.assertEqual(ctxtree.check(plain)["agents"], 0)
 
 
+class FoldInPlace(unittest.TestCase):
+    """The fold that stands in for a compaction's summary, when the plugin answers the compaction itself"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.dir.name, "XDG_STATE_HOME": self.dir.name})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CTXTREE_COMPACT", None)
+        self.path = os.path.join(self.dir.name, "f01d0000-0000.jsonl")
+        self.rows = [human("fix the tray icon", 0), says("m1", "The path was wrong; fixed.", 1),
+                     use("m1", "u1", "Bash", {"command": "make test", "description": "Run the tests"}, 2),
+                     result("u1", "ok", 2)]
+        self.s = write_session(self.path, self.rows)
+
+    def run_main(self, argv):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = ctxtree.main(argv)
+        return code, out.getvalue()
+
+    def test_it_is_the_same_sessions_map_and_last_turns_with_how_to_open_them(self):
+        text = ctxtree.fold_in_place(self.s, 8000)
+        self.assertTrue(text.startswith(ctxtree.FOLDED))
+        self.assertIn("open f01d0000 <node>", text)
+        self.assertIn("search f01d0000", text)
+        self.assertIn("## Map", text)
+        self.assertIn("fix the tray icon", text)
+        self.assertIn("t1.1 Bash: Run the tests → 1 line", text)
+
+    def test_the_command_says_nothing_unless_asked_for(self):
+        self.assertEqual(self.run_main(["fold", "--in-place", self.path]), (3, ""))
+        os.environ["CTXTREE_COMPACT"] = "fold"
+        code, out = self.run_main(["fold", "--in-place", self.path])
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith(ctxtree.FOLDED))
+        self.assertFalse(os.path.exists(ctxtree.fold_file(self.dir.name)))  # nothing is marked: no /clear is waited for
+
+    def test_the_tree_does_not_take_its_own_fold_for_something_said(self):
+        folded = {"type": "user", "timestamp": ts(5), "rowSource": "hook",
+                  "message": {"role": "user", "content": ctxtree.fold_in_place(self.s, 8000)}}
+        s = write_session(self.path, self.rows + [
+            {"type": "system", "subtype": "compact_boundary", "timestamp": ts(5)}, folded,
+            human("now the dock badge", 6), says("m2", "On it.", 7)])
+        self.assertEqual([(t.node, t.who, t.words) for t in s.turns],
+                         [("t1", "you", "fix the tray icon"), ("t2", "you", "now the dock badge")])
+        self.assertTrue(s.turns[1].after_compact)
+        self.assertEqual(s.turns[0].notes, [])  # and it is no note: it holds nothing the log does not
+        self.assertEqual(len(ctxtree.search(s, "fix the tray icon")), 1)
+        self.assertEqual(ctxtree.tail(self.path)["said"], "now the dock badge")
+        # what another plugin leaves in a compaction's place is no turn either, and is kept as a note
+        other = dict(folded, message={"role": "user", "content": "Summary by another plugin: the tray was fixed."})
+        s = write_session(self.path, self.rows + [{"type": "system", "subtype": "compact_boundary", "timestamp": ts(5)},
+                                                  other])
+        self.assertEqual(len(s.turns), 1)
+        self.assertEqual(s.turns[0].notes[0][1], "Summary by another plugin: the tray was fixed.")
+
+
 class Slider(unittest.TestCase):
     """A longer session, so the levels have something to choose between"""
 
