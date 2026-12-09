@@ -1986,6 +1986,19 @@ class Fold(unittest.TestCase):
                               "sessions": [{"type": "claude_code_session", "id": old, "via": "clear"}]}])
         return ctxtree.hook({"source": "clear", "session_id": new, "cwd": APP, "transcript_path": path}, now=now)
 
+    def test_a_note_older_than_the_sessions_last_turns_says_so(self):
+        s = ctxtree.Session(self.path)
+        t2 = ctxtree.when({"timestamp": ts(4)})  # when its second turn began
+        ctxtree.fold_for_clear(s, APP, now=t2 - 60, note="NOW: fix the loader.")  # folded before it: the session went on
+        text = self.cleared(now=t2 + 600)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Its own note, written by Claude as it folded on %s (now, decisions, rules, open). 1 turn came "
+                      "after it: where it differs from the note, it is newer.\nNOW: fix the loader." % ctxtree.stamp(t2 - 60),
+                      text)
+        self.assertIn("now the tray icon", text)  # and that turn's words come over, as ever
+        ctxtree.fold_for_clear(s, APP, now=t2 + 300, note="NOW: fix the loader.")  # folded in its last turn: nothing newer
+        text = self.cleared(now=t2 + 600)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Its own note, written by Claude as it folded (now, decisions, rules, open):\nNOW: fix the loader.", text)
+
     def test_a_fold_waits_overnight_for_its_own_clear_and_not_anothers(self):
         s = ctxtree.Session(self.path)
         ctxtree.fold_for_clear(s, APP, now=self.now)
@@ -2114,6 +2127,57 @@ class Sweep(unittest.TestCase):
 
     def run_sweep(self):
         return ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=self.handoffs, running={})
+
+    def test_a_cooled_session_in_which_nothing_hangs_is_let_go_by_itself(self):
+        usage = {"input_tokens": 0, "cache_read_input_tokens": 250000, "cache_creation_input_tokens": 0, "output_tokens": 10}
+
+        def big(sid, *rows):  # a session of 250k tokens: (who, words or a tool call, hours ago)
+            out = []
+            for k, (who, words, hours) in enumerate(rows):
+                e = dict(human(words, 0), cwd=self.app) if who == "you" else \
+                    use("m%d" % k, "u%d" % k, "Bash", {"command": words}, 0) if who == "call" else says("m%d" % k, words, 0)
+                e["timestamp"] = iso(self.now - 3600 * hours)
+                if who != "you":
+                    e["message"].update(model="claude-opus-5-5", usage=usage)
+                out.append(e)
+            write_session(os.path.join(self.where, sid + ".jsonl"), out)
+        big("ffff6666", ("you", "clear the cache", 30), ("agent", "Done: the cache is cleared.", 29))  # ended, a day ago
+        big("gggg7777", ("you", "clear it", 30), ("agent", "Done.", 29.5), ("you", "and the tests?", 29))  # a prompt hangs
+        big("hhhh8888", ("you", "fix it", 30), ("agent", "Fixed. Want me to release it?", 29))  # a question hangs
+        big("iiii9999", ("you", "run them", 30), ("agent", "Running the tests.", 29.5), ("call", "pytest -q", 29))  # cut off
+
+        def cooled(r):
+            return sorted(x["session"] for x in r["leaves"] if x["kind"] == "cooled")
+        r = self.run_sweep()
+        # dddd4444 ended on an answer too, five hours ago: within the day, picking it up folded is still worth saying
+        self.assertEqual(cooled(r), ["dddd4444", "gggg7777", "hhhh8888", "iiii9999"])
+        self.assertEqual(r["let_go"], 1)
+        self.assertIn("1 cooled session let go (ended on an answer; folded, or a day old)", ctxtree.say_sweep(r))
+        self.assertIn("hhhh8888 asked you something, unanswered", " ".join(x["what"] for x in r["leaves"]))
+        # folded: the fold waits for its /clear and says so in that session, so the sweep need not
+        ctxtree.fold_for_clear(ctxtree.Session(os.path.join(self.where, "dddd4444.jsonl")), self.app, now=self.now)
+        r = self.run_sweep()
+        self.assertEqual(cooled(r), ["gggg7777", "hhhh8888", "iiii9999"])
+        self.assertEqual(r["let_go"], 2)
+
+    def test_the_end_of_a_log_says_whether_its_last_turn_ended_on_an_answer(self):
+        def ends(*rows):
+            path = os.path.join(self.where, "tail0000.jsonl")
+            write_session(path, [dict(e, timestamp=iso(self.now - 60 * (len(rows) - k))) for k, e in enumerate(rows)])
+            return ctxtree.tail(path)["answered"]
+        self.assertTrue(ends(human("fix it", 0), says("m1", "Fixed.", 0)))
+        self.assertTrue(ends(human("fix it", 0), says("m1", "Fixed.", 0),  # what Claude Code notes after a turn
+                             {"type": "system", "subtype": "turn_duration"}, {"type": "file-history-snapshot"}))
+        self.assertTrue(ends(human("fix it", 0), says("m1", "Fixed.", 0),  # a command typed after it asks nothing
+                             human("<command-name>/model</command-name>", 0)))
+        self.assertFalse(ends(human("fix it", 0), says("m1", "Fixed.", 0), human("and the tests?", 0)))  # a prompt hangs
+        self.assertFalse(ends(human("fix it", 0), says("m1", "On it.", 0), use("m1", "u1", "Bash", {"command": "ls"}, 0)))
+        self.assertFalse(ends(human("fix it", 0), use("m1", "u1", "Bash", {"command": "ls"}, 0), result("u1", "a.txt", 0)))
+        self.assertFalse(ends(human("fix it", 0), says("m1", "On it.", 0), human("[Request interrupted by user]", 0)))
+        error = says("m2", "API Error: 529 overloaded", 0)
+        error["message"]["model"] = "<synthetic>"
+        self.assertFalse(ends(human("fix it", 0), error))  # an error stands where the reply would
+        self.assertFalse(ends(human("fix it", 0)))
 
     def test_it_finds_each_kind_and_groups_them_by_whose_move_it_is(self):
         r = self.run_sweep()

@@ -1381,10 +1381,29 @@ def card(s, level, running=None, named=False):
     return "\n".join(out)
 
 
+def ends_on_answer(e):
+    """Of a row near a log's end: True when it is the agent's words with no tool call after them (its turn ended on an
+    answer), False when it leaves work or a prompt hanging (a tool call or its result, a prompt, an interrupt, an
+    error in a reply's place), None when it says nothing either way (a command's output, a hook's row, thinking)"""
+    message = e.get("message") if isinstance(e.get("message"), dict) else {}
+    content = message.get("content")
+    blocks = [x for x in content if isinstance(x, dict)] if isinstance(content, list) else []
+    if e.get("type") == "assistant":
+        if message.get("model") == "<synthetic>" or any(x.get("type") == "tool_use" for x in blocks):
+            return False
+        return True if any(x.get("type") == "text" and (x.get("text") or "").strip() for x in blocks) else None
+    if e.get("type") != "user":
+        return None
+    if any(x.get("type") == "tool_result" for x in blocks) or text_of(content).startswith("[Request interrupted"):
+        return False
+    return False if starter(e) in ("you", "peer", "task", "sdk") else None
+
+
 def tail(path, size=262144):
-    """The end of a session's log, read fast: when it last worked, its window and model, its folder and the last thing
-    a person said. Enough to tell warm from cooled without reading the whole file."""
-    info = {"last": None, "window": 0, "model": None, "cwd": None, "said": "", "entrypoint": None}
+    """The end of a session's log, read fast: when it last worked, its window and model, its folder, the last thing
+    a person said, and whether its last turn ended on the agent's answer ("answered"). Enough to tell warm from
+    cooled without reading the whole file."""
+    info = {"last": None, "window": 0, "model": None, "cwd": None, "said": "", "entrypoint": None, "answered": None}
     replied = None  # when the reply the window is read from was written
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -1403,6 +1422,8 @@ def tail(path, size=262144):
         message = e.get("message") if isinstance(e.get("message"), dict) else {}
         if e.get("type") in ("user", "assistant") and info["last"] is None:
             info["last"] = when(e)
+        if info["answered"] is None:  # the newest row that says: the rows are read newest first
+            info["answered"] = ends_on_answer(e)
         usage = message.get("usage")
         if e.get("type") == "assistant" and not info["model"] and isinstance(usage, dict) and \
                 message.get("model") not in (None, "<synthetic>"):
@@ -1415,7 +1436,7 @@ def tail(path, size=262144):
             info["said"] = queued(e)[1]
         if info["last"] and info["model"] and info["said"] and info["cwd"]:
             break
-    info["last"] = info["last"] or os.path.getmtime(path)
+    info["last"], info["answered"] = info["last"] or os.path.getmtime(path), bool(info["answered"])
     # After a fold in place the newest replies in the log are the ones it kept, written again with what the window
     # held before it. Until a reply comes after the fold, the window is what the fold left.
     folded = inplace(os.path.basename(path))
@@ -1727,17 +1748,22 @@ def fold_note(note):
         "\n[... cut at %d characters: the whole note is in the fold command, in its log]" % FOLD_NOTE
 
 
-def fold_block(s, opening, chars=FOLD_INLINE, note=None):
+def fold_block(s, opening, chars=FOLD_INLINE, note=None, at=None):
     """What a fold puts straight into the session after /clear, within what a hook can hold inline: the session's own
     note if it wrote one as it folded, what it stands on (the user's latest words, Claude's last words before and
     after them, commands still running, pins, files edited), the newest stretches of work, and where the whole folded
-    view is"""
+    view is. `at`: when it folded. The session may have gone on after that, and the note is as old as the fold: turns
+    that began after it are counted beside the note, so the session that reads it knows which is newer."""
     head = ("This session continues session %s%s, folded by ctxtree when the user cleared it. Nothing of it is lost: "
             "the whole folded view, a map and its last turns word for word, is in %s; read it before going on with "
             "that work if what is below is not enough. Open any node word for word with `%s open %s <node>`.\n\n"
             % (s.id[:8], " (%s)" % short(s.cwd) if s.cwd else "", opening, ME, s.id[:8]))
     note = fold_note(note)
-    mine = "Its own note, written by Claude as it folded (now, decisions, rules, open):\n%s\n\n" % note if note else ""
+    later = len([t for t in s.turns if (t.t0 or 0) > at]) if note and at else 0
+    aged = (" on %s (now, decisions, rules, open). %d turn%s came after it: where %s from the note, %s newer.\n"
+            % (stamp(at), later, "" if later == 1 else "s", "it differs" if later == 1 else "they differ",
+               "it is" if later == 1 else "they are")) if later else " (now, decisions, rules, open):\n"
+    mine = "Its own note, written by Claude as it folded%s%s\n\n" % (aged, note) if note else ""
     eps = s.episodes()
     recent = ["Its newest stretches of work:"] + [episode_line(i, ep)[:200] for i, ep in
                                                  list(enumerate(eps, 1))[-6:]]
@@ -1879,7 +1905,8 @@ def after_clear(event, now):
             opening = mark.get("opening", "")
         return {"systemMessage": "ctxtree: folded %s into this session: carry on." % s.id[:8],
                 "hookSpecificOutput": {"hookEventName": "SessionStart",
-                                       "additionalContext": fold_block(s, opening, note=mark.get("note"))}}
+                                       "additionalContext": fold_block(s, opening, note=mark.get("note"),
+                                                                       at=mark.get("at"))}}
     found = [p for p in here(event.get("cwd")) if os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")]
     if not found:
         return None
@@ -3828,6 +3855,7 @@ ASKS = re.compile(r"(\?\s*$|\bsay (?:the word|go\b|\")|\btell me (?:when|which|i
                   r"|\bdo you want\b|\byour call\b|\bwhich do you (?:prefer|want)\b|\bon your (?:word|yes)\b)", re.I | re.M)
 WHO = (("you", "YOURS"), ("me", "MINE, on your yes"), ("waiting", "WAITING ON OTHERS"))
 KINDS = ("ask", "cooled", "release", "path", "handoff-in", "handoff-out")
+LET_GO = 86400  # seconds: a cooled session whose last turn ended on the agent's answer is a loose end this long
 
 
 def last_ask(path, size=262144):
@@ -3955,6 +3983,8 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     # a session another here carries on (picked up with resume, or folded and cleared) is not a loose end: its thread,
     # and its last question, went on in the one that carries it
     carried = {came_from(p) for p in paths} - {None}
+    folded = {x["session"] for x in folds_waiting(now)}  # a fold waits for its /clear there, and says so there
+    let_go = 0
     for p in sorted(paths, key=os.path.getmtime, reverse=True):
         sid = os.path.basename(p)[:-len(".jsonl")]
         if sid == me or machine_run(tail(p)["entrypoint"] or ""):  # a program's run: no one to answer or pick it up
@@ -3968,7 +3998,12 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
                  one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]),
                  "answer %s" % sid[:8], session=sid, **({} if quick else {"node": asked_in(p, ask[0])}))
         i = tail(p)
-        if i["window"] >= 100000 and i["last"] + TTL <= now and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
+        cooled = i["window"] >= 100000 and i["last"] + TTL <= now
+        # Nothing hangs in one whose last turn ended on the agent's answer with no question in it. It is let go
+        # without a word once it is folded or has sat a day: until then, picking it up folded is worth saying.
+        if cooled and i["answered"] and not ask and (sid in folded or now - i["last"] > LET_GO):
+            let_go += 1
+        elif cooled and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
             st = {} if quick else status_of(p, level_in_force(), now)  # quick: the yard counts, it doesn't price
             prices = " ($%.2f folded, against $%.2f to go back)" % (st["fresh_usd"], st["cold_usd"]) \
                 if st.get("fresh_usd") is not None and st.get("cold_usd") is not None else ""
@@ -4011,7 +4046,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         x["n"] = n
     lapses = report(7, root=root, now=now, only=where)
     return {"project": name, "folder": folder, "now": now, "leaves": kept, "muted": st["muted"],
-            "cleared_before": len([x for x in leaves if x["id"] in st["cleared"]]),
+            "cleared_before": len([x for x in leaves if x["id"] in st["cleared"]]), "let_go": let_go,
             "last": st["runs"][-1] if st["runs"] else None,
             "numbers": {"lapses": lapses["lapses"], "lapse_usd": lapses["lapse_usd"], "spend_usd": lapses["spend_usd"],
                         "looking": lapses["looking"]}}
@@ -4106,6 +4141,9 @@ def say_sweep(r):
     tail_line = []
     if r["cleared_before"]:
         tail_line.append("%d cleared before" % r["cleared_before"])
+    if r.get("let_go"):
+        tail_line.append("%d cooled session%s let go (ended on an answer; folded, or a day old)"
+                         % (r["let_go"], "" if r["let_go"] == 1 else "s"))
     if r["muted"]:
         tail_line.append("muted here: %s" % ", ".join(r["muted"]))
     if leaves:
