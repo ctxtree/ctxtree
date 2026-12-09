@@ -5,19 +5,19 @@ For you:
   ctxtree                       where your last session here left off, and the cheaper way back
   ctxtree resume [--upto tN]    start a new Claude Code session from the folded view (or from before turn N)
   ctxtree level [L]             how much the folded view holds: see what each level would hold, or save one
-  ctxtree sweep                 this project's loose ends, by whose move each is; `sweep clear 2 3` when they're done
+  ctxtree sweep                 this project's loose ends, yours and the agent's; `sweep clear 2 3` lets them go
   ctxtree fill on|off           add the history a message points at to it (opt-in); `fill "<message>"` to see
   ctxtree fold                  fold this session for the /clear that follows: it comes over whole, nothing lost
   ctxtree fold --note -         and carry the session's own note over (now, decisions, rules, open), from stdin
   ctxtree compact fold|summary  what a compaction leaves: this session's fold with its newest messages whole, or
                                 Claude Code's summary (the default); the plugin answers the compaction
   ctxtree keep [--all] [--list] keep a session past the day Claude Code deletes its log: it still opens by its id
-  ctxtree report [--days N]     how often you went back to a cooled session lately, what that cost, how often the fill spoke
+  ctxtree report [--days N]     how often you went back to a cold session lately, what that cost, how often the fill spoke
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
 For Claude and other tools:
   ctxtree show [--opening]      the folded view: the map, then recent turns word for word (or the exact opening)
-  ctxtree open NODE             e3 an episode, t12 a turn, t12.3 one tool call in full, t12.3.7 one its subagent made
+  ctxtree open NODE             e3 a stretch of work, t12 a turn, t12.3 one tool call in full, t12.3.7 one its subagent made
   ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
   ctxtree export [--full]       the session's tree as JSON under its node ids, for other tools to build on
   ctxtree recall QUESTION       what this folder's sessions (Claude Code's and Codex's) say about a question
@@ -25,14 +25,14 @@ For Claude and other tools:
   ctxtree bench [--reach]       how much the fill helps on your own sessions, graded blind (--reach: free)
   ctxtree standing              what is put back after a compaction: your latest words, the pins, the files edited
   ctxtree pin NODE              keep a node in that block and in every opening (unpin NODE takes it out)
-  ctxtree status [--json]       warm or cooled, and what each way back costs, read fast
+  ctxtree status [--json]       warm or cold, and what each way back costs, read fast
   ctxtree hook                  for the Claude Code plugin's SessionStart hook (reads its JSON on stdin)
   ctxtree statusline            a line for Claude Code's status line: the cache's minutes left, then both prices
   ctxtree mcp                   recall, search, open, show and report as an MCP server on stdio, for any MCP client
   ctxtree check [--all]         prove nothing is lost: every tool call and result opens to exactly what the log holds
 
 Each command works on the newest session in this folder unless you name another: its id, its first 6 or more
-characters, or its .jsonl file (`ctxtree <id>` shows that session's card). Codex CLI sessions work too, named by
+characters, or its .jsonl file (`ctxtree <id>` shows that session's summary). Codex CLI sessions work too, named by
 their id (from ~/.codex/sessions). Inside a Claude Code session, the newest
 session means the newest other than that one. search --here looks through every session in this folder. show, open,
 search and resume take --upto tN to see a session as it stood before turn N.
@@ -704,7 +704,7 @@ def slider(level, s=None):
 def levels_table(s, current):
     """What each level's opening would hold for a session"""
     eps = len(s.episodes())
-    rows = ["%-8s %8s  %-30s %s" % ("level", "opening", "turns word for word", "episodes on the map")]
+    rows = ["%-8s %8s  %-30s %s" % ("level", "opening", "turns word for word", "stretches of work on the map")]
     for name in NAMES:
         text, n, cut, mapped = prime(s, budget(name, s))
         rows.append("%-8s %7.1fk  %-30s %d of %d" % (
@@ -736,10 +736,11 @@ def fold(s, tokens):
     eps = s.episodes()
     start = s.turns[0].t0 if s.turns else None
     end = s.turns[-1].t1 if s.turns else None
-    out = ["# Session %s · %s · %s to %s · %d turns in %d episodes"
-           % (s.id[:8], short(s.cwd), stamp(start), stamp(end), len(s.turns), len(eps)),
-           "Folded, nothing lost. Open a node with `%s open %s <node>`: e3 is an episode, t12 a turn, t12.3 one tool "
-           "call with its full input and output." % (ME, s.id[:8])]
+    out = ["# Session %s · %s · %s to %s · %d turn%s in %d stretch%s of work"
+           % (s.id[:8], short(s.cwd), stamp(start), stamp(end), len(s.turns), "" if len(s.turns) == 1 else "s",
+              len(eps), "" if len(eps) == 1 else "es"),
+           "Folded, nothing lost. Open a node with `%s open %s <node>`: e3 is a stretch of work, t12 a turn, t12.3 one "
+           "tool call with its full input and output." % (ME, s.id[:8])]
     ids = chain(s)
     if len(ids) > 1:  # one thread across sessions: each picked up the one before it
         out.append("One thread across %d sessions, oldest first: %s. Each carried on the one before it (`%s resume`, or "
@@ -759,7 +760,8 @@ def fold(s, tokens):
         used += len(line) + 1
     older = len(lines_) - len(mapped)
     if older:
-        note = "e1 to e%d: %d older episode%s; `show --level max` lists them all" % (older, older, "s"[:older > 1])
+        note = "e1 to e%d: %d older stretch%s of work; `show --level max` lists them all" % (
+            older, older, "es" if older > 1 else "")
         mapped.append(note)
         used += len(note) + 1
     room -= used
@@ -887,8 +889,8 @@ def search(s, pattern, most=50):
 def prime(s, tokens=8000):
     """The opening message for a new session, in about `tokens` tokens (None: every turn). Returns what fold does."""
     intro = ("You are picking up work from an earlier Claude Code session (%s, in %s). Its whole history is kept. What "
-             "follows is a folded view of it: a map of its episodes, then its last turns word for word. When something "
-             "from the past matters, open the node it came from rather than guess:\n  %s open %s <node>\n"
+             "follows is a folded view of it: a map of its stretches of work, then its last turns word for word. When "
+             "something from the past matters, open the node it came from rather than guess:\n  %s open %s <node>\n"
              "and search the whole history with:\n  %s search %s '<words or regex>'\n"
              "Files may have changed since, so read them fresh rather than trusting an old copy.\n\n"
              % (s.id[:8], short(s.cwd), ME, s.id[:8], ME, s.id[:8]))
@@ -1374,7 +1376,7 @@ def card(s, level, running=None, named=False):
                 % (w["fresh"] // 1000, usd(w["fresh_usd"])),
                 "  " + me("resume"),
                 "Going back instead %s: %dk tokens%s." % (
-                    "re-caches its whole window" if w["warm_minutes"] <= 0 else "re-reads its window",
+                    "reopens its whole window cold" if w["warm_minutes"] <= 0 else "re-reads its window",
                     s.window // 1000, usd(w["back_usd"]))]
     out += ["", "  %s   read the folded view yourself" % me("show"),
             "  %s level   see or change how much it holds (now %s)" % (YOU, level)]
@@ -1602,7 +1604,7 @@ def hook(event, now=None):
         tokens, path = event.get("context_tokens") or 0, event.get("transcript_path") or ""
         if event.get("prompt_cache_likely_expired") and tokens >= 100000 and os.path.exists(path):
             fresh, usd = opening_tokens(path, level_in_force()), event.get("estimated_cache_write_usd")
-            return {"systemMessage": "Picking this session up re-caches %dk tokens%s. To start fresh from its folded "
+            return {"systemMessage": "This session is cold: %dk tokens%s to reopen. To start fresh from its folded "
                                      "history instead (about %dk tokens, every word still reachable), quit and run: "
                                      "%s resume %s" % (tokens // 1000, ", about $%.2f" % usd if usd else "",
                                                        fresh // 1000, YOU, os.path.basename(path)[:8])}
@@ -1684,12 +1686,12 @@ def sweep_nudge(event, now, **given):
     yours, mine = len([x for x in moves if x["who"] == "you"]), len([x for x in moves if x["who"] == "me"])
     oldest = min((x["at"] for x in moves if x["at"]), default=None)
     parts = (["%d yours" % yours] if yours else []) + (["%d the agent's, on your yes" % mine] if mine else [])
-    line = "ctxtree: %d loose end%s in %s %s someone's move (%s)%s. /ctxtree:sweep clears them in one pass." % (
-        len(moves), "" if len(moves) == 1 else "s", r["project"], "is" if len(moves) == 1 else "are", ", ".join(parts),
+    line = "ctxtree: %d loose end%s in %s can be done now (%s)%s. /ctxtree:sweep goes through them in one pass." % (
+        len(moves), "" if len(moves) == 1 else "s", r["project"], ", ".join(parts),
         ", the oldest from %s" % ago(now - oldest) if oldest else "")
     note = ("ctxtree's sweep found loose ends in this project (said to the user once today). If the user asks what's "
-            "next, or the session has no other work yet, offer to clear them with the sweep skill:\n" +
-            "\n".join("- %s: %s (play: %s)" % ({"you": "theirs", "me": "yours, on their yes"}[x["who"]], x["what"],
+            "next, or the session has no other work yet, offer to go through them with the sweep skill:\n" +
+            "\n".join("- %s: %s (to do: %s)" % ({"you": "the user's", "me": "the agent's, on the user's yes"}[x["who"]], x["what"],
                                               x["play"]) for x in moves[:8]))
     return {"systemMessage": line, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
 
@@ -2548,8 +2550,8 @@ def main(argv):
             left = r["last"] + r["ttl"] - time.time()
             print("%s  %-16s  %s  window %dk%s" % (
                 r["session"][:8], os.path.basename(r["cwd"] or "?")[:16],
-                "warm %dm" % (left // 60 + 1) if left > 0 else "cooled %s" % ago(-left),
-                r["window"] // 1000, "  back $%.2f, fresh $%.2f" % (r["cold_usd"], r["fresh_usd"])
+                "warm %dm" % (left // 60 + 1) if left > 0 else "went cold %s" % ago(-left),
+                r["window"] // 1000, "  $%.2f to reopen, $%.2f fresh" % (r["cold_usd"], r["fresh_usd"])
                 if left <= 0 and r["cold_usd"] is not None and r["fresh_usd"] is not None else ""))
         return 0
     if a.verb == "search" and a.here:
@@ -2757,13 +2759,13 @@ def main(argv):
     elif a.verb == "levels":
         print(levels_table(s, level_in_force()))
         if not a.upto:
-            print("Its window held %dk tokens at the last reply: what coming back after a lapse re-caches."
+            print("Its window held %dk tokens at the last reply: what reopening it cold reads in again."
                   % (s.window // 1000))
     elif a.verb == "search":
         print(masked("\n".join(search(s, rest))) or "nothing matches")
     elif a.verb in ("pin", "unpin"):
         if s.find(rest) is None:
-            sys.exit("no node %r: try e1 (an episode), t1 (a turn) or t1.1 (a tool call)" % rest)
+            sys.exit("no node %r: try e1 (a stretch of work), t1 (a turn) or t1.1 (a tool call)" % rest)
         pins = [p for p in load_pins(s.id) if p != rest] + ([rest] if a.verb == "pin" else [])
         save_pins(s.id, pins)
         if a.verb == "pin":
@@ -2784,7 +2786,7 @@ def main(argv):
     else:
         out = open_node(s, rest)
         if out is None:
-            sys.exit("no node %r: try e1 (an episode), t1 (a turn) or t1.1 (a tool call)" % rest)
+            sys.exit("no node %r: try e1 (a stretch of work), t1 (a turn) or t1.1 (a tool call)" % rest)
         print(out)
     return 0
 
@@ -2809,8 +2811,8 @@ def statusline(info, now=None):
         f = start_tokens(os.path.dirname(path)) + opening_tokens(path, level_in_force())
         fresh = ", /clear starts fresh for $%.2f" % (f * write / 1e6)
     if left > 0:
-        return "cache cools in %dm: then %s to come back%s" % (left // 60 + 1, back, fresh)
-    return "cache cooled: the next message re-caches %s%s" % (back, fresh)
+        return "cache goes cold in %dm: then %s to reopen%s" % (left // 60 + 1, back, fresh)
+    return "cache cold: %s to reopen%s" % (back, fresh)
 
 
 def search_here(cwd, pattern, days=30):
@@ -3274,7 +3276,7 @@ MCP_TOOLS = [
      "open tool.", "inputSchema": {"type": "object", "required": ["pattern"], "properties": {
          "pattern": {"type": "string", "description": "a word or regular expression"},
          "folder": {"type": "string", "description": "the project folder; the server's own folder if left out"}}}},
-    {"name": "open", "description": "One part of a session, word for word: e3 an episode, t12 a turn, t12.3 one tool "
+    {"name": "open", "description": "One part of a session, word for word: e3 a stretch of work, t12 a turn, t12.3 one tool "
      "call with its full input and output.", "inputSchema": {"type": "object", "required": ["session", "node"],
                                                              "properties": {
          "session": {"type": "string", "description": "a session id, or its first 6 or more characters"},
@@ -3283,7 +3285,7 @@ MCP_TOOLS = [
      "session in the folder if no session is given.", "inputSchema": {"type": "object", "properties": {
          "session": {"type": "string"}, "folder": {"type": "string"},
          "opening": {"type": "boolean", "description": "the exact opening message a new session would get"}}}},
-    {"name": "report", "description": "How often sessions were picked up after their cache had cooled lately, and what "
+    {"name": "report", "description": "How often cold sessions were reopened lately, and what "
      "that cost at list price.", "inputSchema": {"type": "object", "properties": {"days": {"type": "number"}}}},
 ]
 
@@ -3304,7 +3306,7 @@ def mcp_call(name, args):
     if name == "open":
         out = open_node(Session(locate(session_id(args["session"]))), args["node"])
         if out is None:
-            raise ValueError("no node %r: try e1 (an episode), t1 (a turn) or t1.1 (a tool call)" % args["node"])
+            raise ValueError("no node %r: try e1 (a stretch of work), t1 (a turn) or t1.1 (a tool call)" % args["node"])
         return out
     if name == "show":
         found = [locate(session_id(args["session"]))] if args.get("session") else here(args.get("folder"), AGENTS)
@@ -3544,7 +3546,7 @@ def say_report(r):
     share = 100 * r["lapse_usd"] / r["spend_usd"]
     out = ["Last %g days, at list price (on a Claude plan, this is usage against your limits, not a bill):" % r["days"],
            "  Claude Code used about $%s of tokens." % format(round(r["spend_usd"]), ","),
-           "  %d time%s, you went back to a session after its cache had cooled. Reading %s back in cost about $%s"
+           "  %d time%s, you went back to a cold session. Reopening %s cost about $%s"
            " more than a warm cache would have: %.0f%% of the total." % (
                r["lapses"], "" if r["lapses"] == 1 else "s", "it" if r["lapses"] == 1 else "those",
                format(round(r["lapse_usd"]), ","), share)]
@@ -3857,7 +3859,7 @@ def fill_hook(event, now=None):
 # for the user to clear in one pass with the agent's help. What is cleared or muted stays so, until it changes.
 ASKS = re.compile(r"(\?\s*$|\bsay (?:the word|go\b|\")|\btell me (?:when|which|if|whether)\b|\bwant me to\b|\bshall i\b"
                   r"|\bdo you want\b|\byour call\b|\bwhich do you (?:prefer|want)\b|\bon your (?:word|yes)\b)", re.I | re.M)
-WHO = (("you", "YOURS"), ("me", "MINE, on your yes"), ("waiting", "WAITING ON OTHERS"))
+WHO = (("you", "YOURS"), ("me", "THE AGENT'S, on your yes"), ("waiting", "WAITING ON OTHERS"))
 KINDS = ("ask", "cooled", "release", "path", "handoff-in", "handoff-out")
 LET_GO = 86400  # seconds: a cooled session whose last turn ended on the agent's answer is a loose end this long
 
@@ -4009,9 +4011,9 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             let_go += 1
         elif cooled and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
             st = {} if quick else status_of(p, level_in_force(), now)  # quick: the yard counts, it doesn't price
-            prices = " ($%.2f folded, against $%.2f to go back)" % (st["fresh_usd"], st["cold_usd"]) \
+            prices = " ($%.2f folded, against $%.2f to reopen)" % (st["fresh_usd"], st["cold_usd"]) \
                 if st.get("fresh_usd") is not None and st.get("cold_usd") is not None else ""
-            leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "%s: %dk tokens, cooled, on \"%s\"%s" % (
+            leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "%s: %dk tokens, cold, on \"%s\"%s" % (
                 sid[:8], i["window"] // 1000, one_line(masked(i["said"]), 70), (", still open " + where_it_runs(running[sid]))
                 if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices, "let %s go" % sid[:8],
                 session=sid)
@@ -4040,7 +4042,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         elif ours_from and not ours_to:
             state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
             leaf("handoff-out", str(h.get("id")), "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
-                 h.get("at"), "nothing yet: nudge it if it stalls", "nudge %s on \"%s\"" % (to, first_words(title)),
+                 h.get("at"), "nothing yet: tell it again if it stalls", "tell %s again: \"%s\"" % (to, first_words(title)),
                  handoff=h.get("id"), path=h.get("path"))
     st = sweep_state(folder)
     kept = [x for x in leaves if x["id"] not in st["cleared"] and x["kind"] not in st["muted"]]
@@ -4087,15 +4089,15 @@ def sweep_yard(days=14, now=None, root=None, handoffs=None, running=None):
 
 def say_yard(y):
     rows = y["projects"]
-    out = ["ctxtree sweep --yard · %d project%s with sessions in the last %g days" % (
-        len(rows), "" if len(rows) == 1 else "s", y["days"]), ""]
+    out = ["ctxtree sweep · every project · %d with sessions in the last %g days" % (len(rows), y["days"]), ""]
     if not rows:
         return out[0] + "\n\n 🍂 nothing to sweep anywhere."
-    out.append(" %-22s %5s  %5s %4s %7s  %-12s %s" % ("project", "loose", "yours", "mine", "waiting", "oldest", "cooled this week"))
+    out.append(" %-22s %5s  %5s %7s %7s  %-12s %s" % ("project", "loose", "yours", "agent's", "waiting", "oldest",
+                                                     "reopened cold, this week"))
     clean = [r["project"] for r in rows if not r["loose"]]
     for r in [r for r in rows if r["loose"]]:
         age = ago(y["now"] - r["oldest"]).replace(" ago", "") if r["oldest"] else "-"
-        out.append(" %-22s %5d  %5d %4d %7d  %-12s %s" % (r["project"][:22], r["loose"], r["by"]["you"], r["by"]["me"],
+        out.append(" %-22s %5d  %5d %7d %7d  %-12s %s" % (r["project"][:22], r["loose"], r["by"]["you"], r["by"]["me"],
                                                      r["by"]["waiting"], age, "$%s" % format(round(r["lapse_usd"]), ",")
                                                      if r["lapse_usd"] else "-"))
     if clean:
@@ -4123,12 +4125,12 @@ def say_sweep(r):
     head = "ctxtree sweep · %s · %s" % (r["project"], "first sweep" if not last else "last sweep %s, %d loose end%s then" % (
         ago(r["now"] - last["at"]), last["found"], "" if last["found"] == 1 else "s"))
     num, out = r["numbers"], [head, ""]
-    money = "cooled caches here this week: $%s (%d lapse%s)" % (format(round(num["lapse_usd"]), ","), num["lapses"],
-                                                              "" if num["lapses"] == 1 else "s") if num["lapses"] else ""
+    money = "reopening cold sessions here this week: $%s (%d time%s)" % (
+        format(round(num["lapse_usd"]), ","), num["lapses"], "" if num["lapses"] == 1 else "s") if num["lapses"] else ""
     if not leaves:
         out.append(" 🍂 nothing lying around here.%s" % ("   " + money if money else ""))
     else:
-        counts = " · ".join("%d %s" % (len(by[w]), {"you": "yours", "me": "mine", "waiting": "waiting"}[w]) for w, _ in WHO if by[w])
+        counts = " · ".join("%d %s" % (len(by[w]), {"you": "yours", "me": "the agent's", "waiting": "waiting"}[w]) for w, _ in WHO if by[w])
         out.append(" 🍂 %d loose end%s · %s%s" % (len(leaves), "" if len(leaves) == 1 else "s", counts, "      " + money if money else ""))
         for w, title in WHO:
             if by[w]:
@@ -4144,12 +4146,12 @@ def say_sweep(r):
             "; %d of %d compacted looked back after it" % (lk["compacted_looked"], lk["compacted"]) if lk["compacted"] else "")]
     tail_line = []
     if r["cleared_before"]:
-        tail_line.append("%d cleared before" % r["cleared_before"])
+        tail_line.append("%d let go before" % r["cleared_before"])
     if r.get("let_go"):
-        tail_line.append("%d cooled session%s let go (ended on an answer; folded, or a day old)"
+        tail_line.append("%d cold session%s let go by itself (ended on an answer; folded, or a day old)"
                          % (r["let_go"], "" if r["let_go"] == 1 else "s"))
     if r["muted"]:
-        tail_line.append("muted here: %s" % ", ".join(r["muted"]))
+        tail_line.append("kinds let go here: %s" % ", ".join(r["muted"]))
     if leaves:
         pick = sorted(leaves, key=lambda x: x["who"] != "me")[:2]  # an example reply, in words: the agent's moves first
         out += ["", " Reply in words: all, skip, or which to do, as in `%s`." % ", ".join(
@@ -4171,7 +4173,7 @@ def sweep_act(folder, verb, items):
             sys.exit("the kinds are: %s" % ", ".join(KINDS))
         st["muted"] = sorted(set(st["muted"]) | set(items)) if verb == "mute" else [k for k in st["muted"] if k not in items]
         save_sweep(folder, st)
-        return "Muted here: %s" % (", ".join(st["muted"]) or "nothing")
+        return "Kinds let go here: %s" % (", ".join(st["muted"]) or "none")
     done, fresh = [], None
     for n in items:
         x = st["shown"].get(str(n)) or next((v for v in st["shown"].values() if v["id"] == n), None)
@@ -4184,7 +4186,7 @@ def sweep_act(folder, verb, items):
         st["cleared"][x["id"]] = {"at": time.time(), "what": x["what"]}
         done.append(x["what"])
     save_sweep(folder, st)
-    return "Cleared %d:\n%s" % (len(done), "\n".join("  " + one_line(w, 120) for w in done))
+    return "Let go of %d:\n%s" % (len(done), "\n".join("  " + one_line(w, 120) for w in done))
 
 
 def entry():

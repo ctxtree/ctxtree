@@ -68,7 +68,7 @@
       <div class="copy slash"><code>/plugin install ctxtree --marketplace ctxtree/ctxtree</code><button type="button">Copy</button></div>
       <ul>
         <li>Claude can then search and open your old sessions on its own, and you get <code>/ctxtree:where</code>.</li>
-        <li>When you go back to a big session whose cache has cooled, it tells you the cheaper way.</li>
+        <li>When you go back to a big session that has gone cold, it tells you the cheaper way.</li>
         <li>Type it in Claude Code 2.1.275 or newer. It brings its own copy of ctxtree for Claude; Python 3.8 or newer is still needed.</li>
       </ul>
     </div>
@@ -93,7 +93,7 @@
       <div>
         <h3><span class="num">1</span>See your own number</h3>
         <p>Run this anywhere. It reads your Claude Code logs on your machine and tells you how often you went back to a
-          cooled session last week, and what that cost.</p>
+          cold session last week, and what that cost.</p>
       </div>
       <div>
         <div class="term">
@@ -101,7 +101,7 @@
 <pre><span class="p">$</span> ctxtree report
 Last 7 days, at list price (on a Claude plan, this is usage against your limits, not a bill):
   Claude Code used about $412 of tokens.
-  38 times, you went back to a session after its cache had cooled. Reading those back in cost about $96 more than a warm cache would have: 23% of the total.
+  38 times, you went back to a cold session. Reopening those cost about $96 more than a warm cache would have: 23% of the total.
   The biggest:
     api                  612k tokens   about $4.90    Nov 28 09:14
     web                  455k tokens   about $3.64    Nov 26 16:02
@@ -129,7 +129,7 @@ The task: "move the billing webhooks to the new queue"
 
 <span class="s">Cheaper now:</span> start fresh from the folded view: about 52k tokens, about $0.42 at list price, with every word still reachable.
   ctxtree resume
-Going back instead re-caches its whole window: 612k tokens, about $4.90 at list price.
+Going back instead reopens its whole window cold: 612k tokens, about $4.90 at list price.
 
 <span class="d">  ctxtree show   read the folded view yourself
   ctxtree level   see or change how much it holds (now auto)</span>

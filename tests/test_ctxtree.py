@@ -648,7 +648,7 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertIn("fix the tray icon", out["text"])
         self.assertIn("t1.1 Bash: Commit it", out["text"])
         self.assertNotIn("dock badge", out["text"])  # the kept turn is not folded too
-        self.assertIn("1 turns in 1 episodes", out["text"])
+        self.assertIn("1 turn in 1 stretch of work", out["text"])
 
     def test_with_nothing_before_the_kept_part_or_no_handles_it_folds_it_all(self):
         from unittest import mock
@@ -886,7 +886,7 @@ class Slider(unittest.TestCase):
 
     def test_the_map_keeps_its_newest_episodes_when_it_must_be_cut(self):
         text = ctxtree.fold(self.s, 1000)[0]
-        self.assertIn("older episodes; `show --level max` lists them all", text)
+        self.assertIn("older stretches of work; `show --level max` lists them all", text)
         self.assertIn("e40 ·", text)
 
     def test_level_names_sizes_and_what_wins(self):
@@ -1120,7 +1120,7 @@ class ForPeople(unittest.TestCase):
         lead = next(i for i, line in enumerate(lines) if line.startswith("Cheaper now"))
         self.assertIn("start fresh from the folded view", lines[lead])
         self.assertEqual(lines[lead + 1].strip(), "ctxtree resume")
-        self.assertIn("Going back instead re-caches its whole window: 500k tokens, about $4.00", cooled)
+        self.assertIn("Going back instead reopens its whole window cold: 500k tokens, about $4.00", cooled)
         warm = ctxtree.card(self.session(10), "auto")
         self.assertIn("Cheaper now: go straight back while its cache is warm, about 50 more minutes: about $0.10", warm)
         self.assertIn("claude --resume aaaabbbb", warm)
@@ -1240,7 +1240,7 @@ class Graceful(unittest.TestCase):
         self.assertIsNone(ctxtree.hook({"source": "startup", "cwd": APP, "session_id": "new1"}))
         said = ctxtree.hook({"source": "resume", "transcript_path": cooled, "context_tokens": 500000,
                              "prompt_cache_likely_expired": True, "estimated_cache_write_usd": 4.0})
-        self.assertIn("re-caches 500k tokens, about $4.00", said["systemMessage"])
+        self.assertIn("This session is cold: 500k tokens, about $4.00 to reopen.", said["systemMessage"])
         self.assertIn("resume old1", said["systemMessage"])
         self.assertIsNone(ctxtree.hook({"source": "resume", "transcript_path": cooled, "context_tokens": 500000,
                                         "prompt_cache_likely_expired": False}))
@@ -1460,7 +1460,7 @@ class Report(unittest.TestCase):
         self.assertEqual(r["lapses"], 1)
         self.assertEqual(r["biggest"][0]["folder"], "app")
         self.assertAlmostEqual(r["lapse_usd"], 401000 * (8 - 0.2) / 1e6, places=4)
-        self.assertIn("1 time, you went back to a session after its cache had cooled. Reading it back", ctxtree.say_report(r))
+        self.assertIn("1 time, you went back to a cold session. Reopening it cost about $", ctxtree.say_report(r))
 
     def test_it_counts_whether_agents_look_back(self):
         from datetime import datetime, timezone
@@ -2152,7 +2152,7 @@ class Sweep(unittest.TestCase):
         # dddd4444 ended on an answer too, five hours ago: within the day, picking it up folded is still worth saying
         self.assertEqual(cooled(r), ["dddd4444", "gggg7777", "hhhh8888", "iiii9999"])
         self.assertEqual(r["let_go"], 1)
-        self.assertIn("1 cooled session let go (ended on an answer; folded, or a day old)", ctxtree.say_sweep(r))
+        self.assertIn("1 cold session let go by itself (ended on an answer; folded, or a day old)", ctxtree.say_sweep(r))
         self.assertIn("hhhh8888 asked you something, unanswered", " ".join(x["what"] for x in r["leaves"]))
         # folded: the fold waits for its /clear and says so in that session, so the sweep need not
         ctxtree.fold_for_clear(ctxtree.Session(os.path.join(self.where, "dddd4444.jsonl")), self.app, now=self.now)
@@ -2215,11 +2215,11 @@ class Sweep(unittest.TestCase):
         self.assertEqual([n for n, _, _ in kinds], list(range(1, len(kinds) + 1)))
         said = ctxtree.say_sweep(r)
         self.assertIn("ctxtree sweep · app · first sweep", said)
-        self.assertIn("🍂 6 loose ends · 2 yours · 3 mine · 1 waiting", said)
+        self.assertIn("🍂 6 loose ends · 2 yours · 3 the agent's · 1 waiting", said)
         names = {x["kind"]: x["name"] for x in r["leaves"]}
         self.assertEqual((names["ask"], names["cooled"], names["release"], names["handoff-in"], names["handoff-out"]),
                          ("answer aaaa1111", "let dddd4444 go", "release", "read \"The lane drafts your kind…\"",
-                          "nudge framework on \"Work on ice until a…\""))
+                          "tell framework again: \"Work on ice until a…\""))
         mine = sorted(x["n"] for x in r["leaves"] if x["who"] == "me")[:2]
         self.assertIn(" Reply in words: all, skip, or which to do, as in `%d release, %d add a release path`." % tuple(mine), said)
 
@@ -2230,12 +2230,12 @@ class Sweep(unittest.TestCase):
         event = {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.app, "session_id": "zzzz9999"}
         nudge = lambda now: ctxtree.sweep_nudge(event, now, root=self.root, handoffs=self.handoffs, running={})
         out = nudge(self.now)
-        self.assertIn("ctxtree: 5 loose ends in app are someone's move (2 yours, 3 the agent's, on your yes), the oldest "
+        self.assertIn("ctxtree: 5 loose ends in app can be done now (2 yours, 3 the agent's, on your yes), the oldest "
                       "from ", out["systemMessage"])
         self.assertIn("/ctxtree:sweep", out["systemMessage"])
         told = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("- theirs: aaaa1111 asked you something, unanswered", told)
-        self.assertIn("- yours, on their yes: 1 commit since v0.1.0", told)
+        self.assertIn("- the user's: aaaa1111 asked you something, unanswered", told)
+        self.assertIn("- the agent's, on the user's yes: 1 commit since v0.1.0", told)
         self.assertNotIn("Work on ice", told)  # waiting on others is no one's move here
         self.assertIsNone(nudge(self.now + 3600))  # once a day
         self.assertIsNotNone(nudge(self.now + 86400 + 60))  # the next day, again
@@ -2293,7 +2293,7 @@ class Sweep(unittest.TestCase):
         self.assertEqual(len(json.loads(out.getvalue())["leaves"]), 6)
         self.assertEqual(ctxtree.sweep_state(self.app)["runs"], [])
         # and clears a leaf by its id, with no sweep shown
-        self.assertIn("Cleared 1", ctxtree.sweep_act(self.app, "clear", [by["cooled"]["id"]]))
+        self.assertIn("Let go of 1", ctxtree.sweep_act(self.app, "clear", [by["cooled"]["id"]]))
         self.assertNotIn("cooled", [x["kind"] for x in self.run_sweep()["leaves"]])
         with self.assertRaises(SystemExit):
             ctxtree.sweep_act(self.app, "clear", ["cooled:0000000000"])
@@ -2304,7 +2304,7 @@ class Sweep(unittest.TestCase):
         ctxtree.remember_sweep(r)
         n = next(x["n"] for x in r["leaves"] if x["kind"] == "release")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertIn("Cleared 1", ctxtree.sweep_act(self.app, "clear", [str(n)]))
+            self.assertIn("Let go of 1", ctxtree.sweep_act(self.app, "clear", [str(n)]))
         r2 = self.run_sweep()
         self.assertFalse(any(x["kind"] == "release" for x in r2["leaves"]))
         self.assertEqual(r2["cleared_before"], 1)
@@ -2313,7 +2313,7 @@ class Sweep(unittest.TestCase):
         ctxtree.sweep_act(self.app, "mute", ["cooled"])
         r3 = self.run_sweep()
         self.assertFalse(any(x["kind"] == "cooled" for x in r3["leaves"]))
-        self.assertIn("muted here: cooled", ctxtree.say_sweep(r3))
+        self.assertIn("kinds let go here: cooled", ctxtree.say_sweep(r3))
         with self.assertRaises(SystemExit):
             ctxtree.sweep_act(self.app, "mute", ["leaves"])  # not a kind
         with self.assertRaises(SystemExit):
@@ -2334,7 +2334,7 @@ class Sweep(unittest.TestCase):
         self.assertGreater(y["projects"][0]["loose"], 0)  # the fullest first
         self.assertEqual(y["projects"][1]["loose"], 0)
         said = ctxtree.say_yard(y)
-        self.assertIn("2 projects with sessions in the last 14 days", said)
+        self.assertIn("ctxtree sweep · every project · 2 with sessions in the last 14 days", said)
         self.assertIn("nothing to sweep in elsewhere" + os.sep + "app", said)
         self.assertIn("The fullest: " + y["projects"][0]["project"], said)
 
@@ -2459,9 +2459,9 @@ class StatusLine(unittest.TestCase):
                 "prompt_cache": {"expires_at": now + 23 * 60 + 5, "recache_tokens_if_cold": 612000}}
         self.assertEqual(ctxtree.statusline(info, now), "cache warm 23m")
         info["prompt_cache"]["expires_at"] = now + 5 * 60
-        self.assertEqual(ctxtree.statusline(info, now), "cache cools in 6m: then $4.90 to come back")
+        self.assertEqual(ctxtree.statusline(info, now), "cache goes cold in 6m: then $4.90 to reopen")
         info["prompt_cache"]["expires_at"] = now - 60
-        self.assertEqual(ctxtree.statusline(info, now), "cache cooled: the next message re-caches $4.90")
+        self.assertEqual(ctxtree.statusline(info, now), "cache cold: $4.90 to reopen")
         self.assertEqual(ctxtree.statusline({}, now), "")
 
 
