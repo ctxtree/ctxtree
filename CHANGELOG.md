@@ -9,8 +9,10 @@ heading, and posts that section as the GitHub release.
   `waits: release <tool> <version>`, or a session; runwatch's convention). Several handoffs to one session that wait
   on one thing are now one loose end ("to sawbuck-public: 4 handoffs, waiting for the release of sawbuck 0.2.18"),
   where each was its own line under "waiting on others". One that waits on you is listed as yours, with what to
-  open. Read from runwatch's list where it gives `waits`, else from the file's own header. In `sweep --json` such a
-  loose end has `waits`, and a group has `handoffs` and `paths` beside the oldest one's `handoff` and `path`.
+  open. Read from runwatch's list where it gives `waits`, else from the file's own header. runwatch 1.5 gives it
+  parsed (`{"on": "release", "tool", "version"}` and the like): that reads as the header's line does, the two
+  group together, and its label for a link of yours is shown beside it. In `sweep --json` such a loose end has
+  `waits` as that line, and a group has `handoffs` and `paths` beside the oldest one's `handoff` and `path`.
 
 ## 0.2.16 (2026-12-09)
 

@@ -3945,8 +3945,15 @@ def handoffs_now():
 
 def waits_on(h):
     """What a handoff says it is held on, in its header's `waits:` line: "owner <link>", "release <tool> <version>", or
-    a session. From runwatch where it gives it, else from the file's own header; "" when it names nothing."""
-    said = str(h.get("waits") or "").strip()
+    a session. From runwatch where it gives it, else from the file's own header; "" when it names nothing. runwatch
+    gives it parsed ({"on": "owner", "link", "label"}, {"on": "release", "tool", "version"}, {"on": "session", "name"}):
+    that is the same wait, so it reads as the header's line would and the two group together."""
+    said = h.get("waits")
+    if isinstance(said, dict):
+        on = str(said.get("on") or "").strip()
+        rest = {"owner": ("link",), "release": ("tool", "version"), "session": ("name",)}.get(on.lower(), ())
+        said = " ".join([on] * (on.lower() != "session") + [str(said[k]).strip() for k in rest if said.get(k)])
+    said = str(said or "").strip()
     if said or not h.get("path"):
         return said
     try:
@@ -4078,9 +4085,13 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         titles = "; ".join("\"%s\"" % first_words(t, 7) for _, t in group[:2]) + (" and %d more" % (n - 2) if n > 2 else "")
         count = "%d handoff%s" % (n, "" if n == 1 else "s")
         if kind.lower() == "owner":
+            # runwatch's label for the link ("Approve o/r#6"), where it gives one: what opening it is for
+            label = next((str(x["waits"]["label"]).strip() for x, _ in group
+                          if isinstance(x.get("waits"), dict) and x["waits"].get("label")), "")
+            play = "open %s%s" % (rest.strip(), " (%s)" % label if label else "") if rest.strip() else \
+                label or "do what they wait on"
             leaf("handoff-out", "+".join(sorted(ids)) + waits, "you", "%s to %s wait%s on you: %s" % (
-                count, to, "s" if n == 1 else "", titles), at, "open %s" % rest.strip() if rest.strip() else "do what they wait on",
-                "open what %s waits on" % to, **source)
+                count, to, "s" if n == 1 else "", titles), at, play, "open what %s waits on" % to, **source)
         else:
             on = "the release of %s" % rest.strip() if kind.lower() == "release" and rest.strip() else waits
             leaf("handoff-out", "+".join(sorted(ids)) + waits, "waiting", "to %s%s: %s%s: %s" % (

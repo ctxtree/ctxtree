@@ -2192,6 +2192,37 @@ class Sweep(unittest.TestCase):
         self.assertIn('3 handoffs, waiting for the release of sawbuck 0.2.18: "A read of the settings file stops…"; '
                       '"Say it once, not at the end…" and 1 more', " ".join(x["what"] for x in self.run_sweep()["leaves"]))
 
+    def test_a_wait_runwatch_gives_as_an_object_reads_as_the_headers_line_does(self):
+        # runwatch 1.5 gives `waits` parsed: {"on": "owner", "link", "label"}, {"on": "release", "tool", "version"},
+        # {"on": "session", "name"} or null. Each is the same wait as the header's own line, and groups with it.
+        out = {"to": "framework", "target": "ffff0000", "target_state": "working", "from": "aaaa1111", "from_name": "app"}
+        held = os.path.join(self.dir.name, "brief-held.md")
+        with open(held, "w") as f:
+            f.write("---\nhandoff: framework\nfrom: app\nwaits: release sawbuck 0.2.18\n---\n# Say it once\n")
+        self.handoffs += [
+            dict(out, id="h4", at=self.now - 7200, title="A read of the settings file stops for approval",
+                 waits={"on": "release", "tool": "sawbuck", "version": "0.2.18"}),
+            dict(out, id="h5", at=self.now - 3600, title="Say it once, not at the end of every turn", path=held, waits=None),
+            dict(out, id="h6", at=self.now - 1800, title="Publish from a tag",
+                 waits={"on": "owner", "link": "https://github.com/o/r/pull/6", "label": "Approve o/r#6"}),
+            dict(out, id="h8", at=self.now - 900, title="Group by what a handoff waits on",
+                 waits={"on": "session", "name": "runwatch"}),
+            dict(out, id="h9", at=self.now - 600, title="A shape from a later runwatch", waits={"on": "weather"})]
+        sent = [x for x in self.run_sweep()["leaves"] if x["kind"] == "handoff-out"]
+        self.assertEqual(sorted((x["who"], x["what"]) for x in sent), [
+            ("waiting", 'to framework (working): "Work on ice until a date"'),
+            ("waiting", 'to framework (working): 1 handoff, waiting for runwatch: "Group by what a handoff waits on"'),
+            ("waiting", 'to framework (working): 1 handoff, waiting for weather: "A shape from a later runwatch"'),
+            ("waiting", 'to framework (working): 2 handoffs, waiting for the release of sawbuck 0.2.18: '
+                        '"A read of the settings file stops…"; "Say it once, not at the end…"'),
+            ("you", '1 handoff to framework waits on you: "Publish from a tag"')])
+        self.assertNotIn("{", " ".join(x["what"] + x["id"] + str(x.get("waits")) for x in sent))
+        two = next(x for x in sent if x.get("handoffs"))
+        self.assertEqual((two["handoffs"], two["waits"]), (["h4", "h5"], "release sawbuck 0.2.18"))
+        his = next(x for x in sent if x["who"] == "you")
+        self.assertEqual((his["play"], his["waits"]), ("open https://github.com/o/r/pull/6 (Approve o/r#6)",
+                                                       "owner https://github.com/o/r/pull/6"))
+
     def test_a_session_continued_in_another_is_not_a_loose_end(self):
         usage = {"input_tokens": 0, "cache_read_input_tokens": 250000, "cache_creation_input_tokens": 0, "output_tokens": 10}
 
