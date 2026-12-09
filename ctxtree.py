@@ -3943,6 +3943,25 @@ def handoffs_now():
     return [h for h in (out.get("handoffs") if isinstance(out, dict) else out) or [] if isinstance(h, dict)]
 
 
+def waits_on(h):
+    """What a handoff says it is held on, in its header's `waits:` line: "owner <link>", "release <tool> <version>", or
+    a session. From runwatch where it gives it, else from the file's own header; "" when it names nothing."""
+    said = str(h.get("waits") or "").strip()
+    if said or not h.get("path"):
+        return said
+    try:
+        with open(str(h["path"]), encoding="utf-8", errors="replace") as f:
+            head = f.read(4096)
+    except OSError:
+        return ""
+    if not head.startswith("---"):
+        return ""
+    for line in head.split("\n---", 1)[0].splitlines()[1:]:
+        if line.lower().startswith("waits:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
 def first_words(title, n=5):
     """A title's first few words, to tell two items of one kind apart in a reply"""
     words = re.sub(r"[*_`\"]+", "", title).split()
@@ -4028,6 +4047,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
              "release-lane init %s" % short(rel["top"]) if shutil.which("release-lane") else "publish from a version tag",
              "add a release path")
     name = os.path.basename(folder.rstrip(os.sep))
+    sent = {}  # this project's handoffs still out, by the session each is for and what it says it waits on
     for h in handoffs_now() if handoffs is None else handoffs:
         to, frm = str(h.get("to") or ""), str(h.get("from") or "")
         # by session id where runwatch gives one; a name only where it can't, since two folders can share a name
@@ -4040,10 +4060,33 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
                 h.get("from_name") or frm[:8], title), h.get("at"), "read it, act on it, mark it done",
                 "read \"%s\"" % first_words(title), handoff=h.get("id"), path=h.get("path"))
         elif ours_from and not ours_to:
-            state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
-            leaf("handoff-out", str(h.get("id")), "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
-                 h.get("at"), "nothing yet: tell it again if it stalls", "tell %s again: \"%s\"" % (to, first_words(title)),
-                 handoff=h.get("id"), path=h.get("path"))
+            sent.setdefault((to, waits_on(h)), []).append((h, title))
+    # Several handoffs to one session that wait on one thing are one loose end, and one that waits on the person is
+    # theirs, with what to open: four lines "waiting on others" hid that all four waited on one approval of theirs.
+    for (to, waits), group in sent.items():
+        h, title = group[0]
+        state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
+        ids, n = [str(x.get("id")) for x, _ in group], len(group)
+        at = min((x.get("at") for x, _ in group if x.get("at")), default=None)
+        source = dict(handoff=h.get("id"), path=h.get("path"), **({"waits": waits} if waits else {}),
+                      **({"handoffs": ids, "paths": [x.get("path") for x, _ in group]} if n > 1 else {}))
+        kind, _, rest = waits.partition(" ")
+        if n == 1 and not waits:
+            leaf("handoff-out", ids[0], "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
+                 at, "nothing yet: tell it again if it stalls", "tell %s again: \"%s\"" % (to, first_words(title)), **source)
+            continue
+        titles = "; ".join("\"%s\"" % first_words(t, 7) for _, t in group[:2]) + (" and %d more" % (n - 2) if n > 2 else "")
+        count = "%d handoff%s" % (n, "" if n == 1 else "s")
+        if kind.lower() == "owner":
+            leaf("handoff-out", "+".join(sorted(ids)) + waits, "you", "%s to %s wait%s on you: %s" % (
+                count, to, "s" if n == 1 else "", titles), at, "open %s" % rest.strip() if rest.strip() else "do what they wait on",
+                "open what %s waits on" % to, **source)
+        else:
+            on = "the release of %s" % rest.strip() if kind.lower() == "release" and rest.strip() else waits
+            leaf("handoff-out", "+".join(sorted(ids)) + waits, "waiting", "to %s%s: %s%s: %s" % (
+                to, " (%s)" % state if state else "", count, ", waiting for %s" % on if on else "", titles), at,
+                "nothing to do until then" if on else "nothing yet: tell it again if it stalls",
+                "tell %s again" % to, **source)
     st = sweep_state(folder)
     kept = [x for x in leaves if x["id"] not in st["cleared"] and x["kind"] not in st["muted"]]
     order = {w: k for k, (w, _) in enumerate(WHO)}

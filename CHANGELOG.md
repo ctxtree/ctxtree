@@ -3,6 +3,15 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.2.17 (unreleased)
+
+- **The sweep reads what a handoff waits on.** A handoff's header can say what it is held on (`waits: owner <link>`,
+  `waits: release <tool> <version>`, or a session; runwatch's convention). Several handoffs to one session that wait
+  on one thing are now one loose end ("to sawbuck-public: 4 handoffs, waiting for the release of sawbuck 0.2.18"),
+  where each was its own line under "waiting on others". One that waits on you is listed as yours, with what to
+  open. Read from runwatch's list where it gives `waits`, else from the file's own header. In `sweep --json` such a
+  loose end has `waits`, and a group has `handoffs` and `paths` beside the oldest one's `handoff` and `path`.
+
 ## 0.2.16 (2026-12-09)
 
 - **A compaction can leave the fold, with the newest messages whole after it.** `ctxtree compact fold` turns it on

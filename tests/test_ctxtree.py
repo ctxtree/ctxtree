@@ -2160,6 +2160,38 @@ class Sweep(unittest.TestCase):
         self.assertEqual(cooled(r), ["gggg7777", "hhhh8888", "iiii9999"])
         self.assertEqual(r["let_go"], 2)
 
+    def test_handoffs_to_one_session_are_one_loose_end_and_a_wait_on_the_person_is_theirs(self):
+        out = {"to": "framework", "target": "ffff0000", "target_state": "working", "from": "aaaa1111", "from_name": "app"}
+        held = os.path.join(self.dir.name, "brief-held.md")  # one whose own header says what it waits on
+        with open(held, "w") as f:
+            f.write("---\nhandoff: framework\nfrom: app\nwaits: release sawbuck 0.2.18\n---\n# Say it once\n")
+        self.handoffs += [
+            dict(out, id="h4", at=self.now - 7200, title="A read of the settings file stops for approval",
+                 waits="release sawbuck 0.2.18"),
+            dict(out, id="h5", at=self.now - 3600, title="Say it once, not at the end of every turn", path=held),
+            dict(out, id="h6", at=self.now - 1800, title="Publish from a tag", waits="owner https://github.com/o/r/pull/6")]
+        r = self.run_sweep()
+        sent = [x for x in r["leaves"] if x["kind"] == "handoff-out"]
+        self.assertEqual(sorted((x["who"], x["what"]) for x in sent), [
+            ("waiting", 'to framework (working): "Work on ice until a date"'),  # one, waiting on nothing named: as it was
+            ("waiting", 'to framework (working): 2 handoffs, waiting for the release of sawbuck 0.2.18: '
+                        '"A read of the settings file stops…"; "Say it once, not at the end…"'),
+            ("you", '1 handoff to framework waits on you: "Publish from a tag"')])
+        two = next(x for x in sent if x.get("handoffs"))
+        self.assertEqual((two["handoffs"], two["handoff"], two["paths"], two["waits"], two["at"]),
+                         (["h4", "h5"], "h4", [None, held], "release sawbuck 0.2.18", self.now - 7200))
+        his = next(x for x in sent if x["who"] == "you")
+        self.assertEqual((his["play"], his["name"], his["handoff"]), ("open https://github.com/o/r/pull/6",
+                                                                   "open what framework waits on", "h6"))
+        self.assertIn("YOURS", ctxtree.say_sweep(r).split("1 handoff to framework waits on you")[0])
+        # the two as one loose end: a third to that session for that release makes it a new one
+        ctxtree.remember_sweep(r)
+        self.assertIn("Let go of 1", ctxtree.sweep_act(self.app, "clear", [str(two["n"])]))
+        self.assertNotIn(two["id"], [x["id"] for x in self.run_sweep()["leaves"]])
+        self.handoffs.append(dict(out, id="h7", at=self.now, title="One more", waits="release sawbuck 0.2.18"))
+        self.assertIn('3 handoffs, waiting for the release of sawbuck 0.2.18: "A read of the settings file stops…"; '
+                      '"Say it once, not at the end…" and 1 more', " ".join(x["what"] for x in self.run_sweep()["leaves"]))
+
     def test_a_session_continued_in_another_is_not_a_loose_end(self):
         usage = {"input_tokens": 0, "cache_read_input_tokens": 250000, "cache_creation_input_tokens": 0, "output_tokens": 10}
 

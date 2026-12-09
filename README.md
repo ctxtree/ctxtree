@@ -141,6 +141,8 @@ the agent's on your yes, or waiting on others. With the plugin, `/ctxtree:sweep`
 proposes what to do, you answer in one line (`all`, `1 3`, `skip`), it does its part and tells you yours.
 `ctxtree sweep clear 2 3` lets loose ends 2 and 3 go; they stay away until they change. `ctxtree sweep mute cooled`
 lets a whole kind go in this project (cold sessions, there).
+Handoffs to one session that wait on one thing (a `waits:` line in their header) are one loose end, and one that
+waits on you is listed as yours, with what to open.
 A cold session is a loose end while something hangs in it: its last turn was cut off, a prompt got no reply, or the
 agent's last words asked you something. One that ended on the agent's answer is listed for a day, while picking it up
 folded is worth saying, and is then let go by itself; one a fold is waiting in is let go at once.
