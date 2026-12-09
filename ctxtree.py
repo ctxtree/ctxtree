@@ -2893,6 +2893,10 @@ def lookups_of(name, args):
     return []
 
 
+CARRY = 200000  # tokens: what a window holds above this is counted as carried (a fold starts one over far below it)
+CARRY_FRESH = 50000  # tokens a session starts from after a fold, about: its start, the map and the last turns
+
+
 def report(days=7, root=None, now=None, only=None):
     """Every time a session was picked up after its cache had cooled, over the last `days`: how often, what re-caching
     cost against reading a warm cache, and the share of all usage that was, at list price. A cache lapsed when a reply
@@ -2901,6 +2905,8 @@ def report(days=7, root=None, now=None, only=None):
     now, root = now or time.time(), root or ROOT
     since = now - days * 86400
     spend, lapses = 0.0, []
+    # the size carried: every reply reads its whole window again, so the part above CARRY is paid for at each one
+    carry = {"over": CARRY, "replies": 0, "above": 0, "usd": 0.0, "fold_usd": 0.0, "sizes": []}
     # whether agents look back: ctxtree search, open and show run per session, and when
     look = {"sessions": 0, "looked": 0, "lookups": 0, "by": dict.fromkeys(LOOK_VERBS, 0), "from_opening": 0,
             "from_opening_looked": 0, "compacted": 0, "compacted_looked": 0}
@@ -2961,6 +2967,16 @@ def report(days=7, root=None, now=None, only=None):
             if t >= since:
                 spend += (num("input_tokens") * p[0] + num("output_tokens") * p[1] + read * p[2]
                           + (write - hour) * p[3] + hour * p[4]) / 1e6
+                if size:
+                    carry["replies"] += 1
+                    carry["sizes"].append(size)
+                if size > CARRY:
+                    carry["above"] += 1
+                    carry["usd"] += (size - CARRY) * (read / size) * p[2] / 1e6  # the read share of the part above
+                    # what folding at CARRY would have cost in its place: a fresh start for each CARRY - CARRY_FRESH
+                    # tokens the window grew by while above it
+                    grew = min(size - last["size"], size - CARRY) if last and size > last["size"] else 0
+                    carry["fold_usd"] += grew / (CARRY - CARRY_FRESH) * CARRY_FRESH * p[4] / 1e6
             if last and t >= since and not r["compacted"]:
                 gone = last["size"] - read
                 if t - last["t"] > (3600 if last["hour"] else 300) and gone >= 2000 and gone * 20 > last["size"]:
@@ -2976,8 +2992,10 @@ def report(days=7, root=None, now=None, only=None):
             look["compacted"] += compacted
             look["compacted_looked"] += looked_after > 0
     lapses.sort(key=lambda x: -x["usd"])
+    sizes = sorted(carry.pop("sizes"))
+    carry["median"] = sizes[len(sizes) // 2] if sizes else 0
     return {"days": days, "spend_usd": spend, "lapses": len(lapses), "lapse_usd": sum(x["usd"] for x in lapses),
-            "biggest": lapses[:3], "looking": look, "fill": fill_count(since, now, only)}
+            "biggest": lapses[:3], "carry": carry, "looking": look, "fill": fill_count(since, now, only)}
 
 
 def fill_count(since, now, only=None):
@@ -3024,6 +3042,15 @@ def say_report(r):
                                                          stamp(x["t"])) for x in r["biggest"]]
         out += ["", "Next time, type ctxtree in the folder first: it says when starting fresh from the folded view is "
                     "the cheaper way."]
+    c = r.get("carry") or {}
+    if c.get("usd", 0) >= 1 and c.get("replies"):
+        k = c["over"] // 1000
+        out += ["", "The size you carry: every reply reads its whole window again. Half of yours carried more than %dk "
+                    "tokens, and %.0f%% more than %dk." % (c["median"] // 1000, 100 * c["above"] / c["replies"], k),
+                "  Reading the part above %dk again cost about $%s: %.0f%% of the total. Folding each session at %dk "
+                "(`%s fold`, then /clear) would have cost about $%s in fresh starts in its place." % (
+                    k, format(round(c["usd"]), ","), 100 * c["usd"] / r["spend_usd"], k, YOU,
+                    format(round(c["fold_usd"]), ","))]
     lk = r.get("looking") or {}
     if lk.get("sessions"):
         plural = lambda n, word: "%d %s%s" % (n, word, "" if n == 1 else "s")
