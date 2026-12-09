@@ -127,6 +127,8 @@ def starter(e):
     peer = origin.get("kind") == "peer"  # another session's message: the log marks it meta, and it starts work all the same
     if (e.get("isMeta") and not peer) or e.get("isCompactSummary"):
         return None
+    if e.get("rowSource") == "hook":  # a row a hook built, such as what a plugin leaves in a compaction's place
+        return None
     content = (e.get("message") or {}).get("content")
     if isinstance(content, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in content):
         return None
@@ -354,7 +356,8 @@ class Session:
                         c.turn.commits += 1
                 if not results and cur:
                     words = text_of(content)
-                    if words.strip():
+                    # ctxtree's own fold of this very log, left in a compaction's place, says nothing the log doesn't
+                    if words.strip() and not words.startswith(FOLDED):
                         cur.notes.append((line_no, words))
                         self.chars += len(words)
                 continue
@@ -873,6 +876,31 @@ def prime(s, tokens=8000):
     intro += stands + "\n\n" if stands else ""
     text, *rest = fold(s, None if tokens is None else max(500, tokens - len(intro) // CHARS))
     return (intro + text, *rest)
+
+
+FOLDED = "ctxtree folded this conversation in place of a compaction summary."  # how the in-place fold opens
+
+
+def fold_in_place(s, tokens):
+    """What stands in for a compaction's summary when the plugin answers the compaction itself: this same session's
+    folded view, so the conversation goes on from its own map and last turns, word for word, with nothing summarized
+    away. The session and its log stay the ones they were, so every node still opens."""
+    intro = (FOLDED + " Nothing of it is lost and nothing was "
+             "summarized: what follows is a map of its stretches of work, then its last turns word for word, each tool "
+             "call folded to one line. The session and its log are the same as before. When something from earlier "
+             "matters, open the node it came from rather than guess:\n  %s open %s <node>\n"
+             "and search the whole of it with:\n  %s search %s '<words or regex>'\n"
+             "Files may have changed since they were read, so read them fresh. Then carry on from where the last turn "
+             "leaves the work.\n\n" % (ME, s.id[:8], ME, s.id[:8]))
+    stands = standing(s, words=False)  # the last turns below hold the user's latest words
+    intro += stands + "\n\n" if stands else ""
+    return masked(intro + fold(s, None if tokens is None else max(500, tokens - len(intro) // CHARS))[0])
+
+
+def fold_compactions():
+    """Whether the plugin answers compactions with the fold: `compact = fold` in the config, or CTXTREE_COMPACT=fold.
+    Off unless asked for: it changes what a compaction leaves the agent with."""
+    return (os.environ.get("CTXTREE_COMPACT") or config_get("compact") or "").lower() == "fold"
 
 
 STANDING = 6000  # characters, about 1.5k tokens: what is put back after a compaction
@@ -1993,6 +2021,8 @@ def main(argv):
     p.add_argument("session", nargs="?")
     p.add_argument("--note", metavar="FILE", help="the session's own note to carry over (now, decisions, rules, open), "
                    "from a file, or - for stdin")
+    p.add_argument("--in-place", action="store_true", help="print the fold that stands in for a compaction's summary "
+                   "(for the plugin's compaction hook; exit 3 and nothing unless `compact = fold` is set)")
     p = sub.add_parser("sweep")
     p.add_argument("args", nargs="*", metavar="[clear N... | mute KIND | unmute KIND]")
     p.add_argument("--days", type=float, default=14)
@@ -2107,7 +2137,14 @@ def main(argv):
     if a.verb == "fold":
         me = os.environ.get("CLAUDE_CODE_SESSION_ID")  # run inside a session, it folds that very session
         path = locate(a.session) if a.session else (find_session(me) if me else None) or newest_here()
+        if a.in_place and not fold_compactions():  # asked at every compaction: say no before reading the log
+            return 3
         s = Session(path)
+        if a.in_place:  # asked by the plugin as a compaction starts: the text only, nothing marked
+            if not s.turns:
+                return 3
+            print(fold_in_place(s, budget(level_in_force(), s)))
+            return 0
         note = None
         if a.note:
             note = sys.stdin.read() if a.note == "-" else open(a.note, encoding="utf-8").read()

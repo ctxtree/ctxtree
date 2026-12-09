@@ -19,6 +19,11 @@ heading, and posts that section as the GitHub release.
   log holds. On the author's machine that is 10,791 tool calls from 180 subagents in two weeks.
 - **The export's format is `ctxtree/2`,** because that changes how turns are counted: in a session with such
   messages, the turns after the first of them have new numbers. `ctxtree/1` was 0.2.14 alone. FORMAT.md has the rule.
+- **A first step to folding in place of a compaction (off unless you ask).** `ctxtree fold --in-place` prints the
+  folded view that can stand in for a compaction's summary: the same session's map and last turns, word for word,
+  with how to open the rest. It is for a plugin's compaction hook, prints nothing unless `compact = fold` is in
+  `~/.config/ctxtree/config`, and the tree does not take that fold for something you said. The hook itself is not
+  in the plugin yet: it is being tried first.
 - **A new session hears what's waiting in its project, once a day.** When a project has loose ends that are someone's
   move (a question an agent left you, a cooled session, commits not released, a handoff to read), the first session
   of the day there says how many in one line ("7 loose ends in sawbuck-public are someone's move (1 yours, 6 the
