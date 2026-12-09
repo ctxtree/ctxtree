@@ -31,6 +31,11 @@ heading, and posts that section as the GitHub release.
   session, the turn an open question was asked in, the handoff and its file. `ctxtree sweep clear <id>` takes a loose
   end's id, which holds between runs where the numbers move, so a dashboard can offer "let it go" as one press.
   `sweep --json` no longer counts as a sweep, so a tool reading it changes nothing you see.
+- **`ctxtree report` prices the size you carry.** Every reply reads its whole window again, so a big window costs at
+  each one, not only when you come back to it cold. The report now says how big your windows ran, what reading the
+  part above 200k tokens again cost, and what folding at 200k would have cost in its place. On the author's week:
+  half his replies carried more than 440k tokens; the part above 200k cost about $653 of $2,264, and folding would
+  have cost about $46. `--json` gives it under `carry`.
 - **`ctxtree report` counts the fill:** how often it spoke, in how many sessions, and how much history it added. It
   says so when the fill is off, or on and silent.
 

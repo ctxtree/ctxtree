@@ -915,6 +915,33 @@ class Report(unittest.TestCase):
         self.assertIn("Of 1 session that began from a ctxtree opening, 1 looked back. Of 2 compacted, 1 looked back "
                       "after the compaction.", said)
 
+    def test_it_prices_the_size_carried_and_what_folding_would_have_cost(self):
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as root:
+            folder = os.path.join(root, "-home-me-app")
+            os.makedirs(folder)
+            entries = [dict(self.reply("a", 0, 0, 100000), cwd=APP),   # 100k: under the line, nothing carried
+                       self.reply("b", 5, 100000, 200000),             # 300k, a third of it read: 100k above
+                       self.reply("c", 10, 300000, 0)]                 # 300k, all read
+            with open(os.path.join(folder, "s1.jsonl"), "w") as f:
+                f.write("\n".join(json.dumps(e) for e in entries) + "\n")
+            now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc).timestamp() + 20 * 60
+            r = ctxtree.report(7, root=root, now=now)
+        c = r["carry"]
+        self.assertEqual((c["over"], c["replies"], c["above"], c["median"]), (200000, 3, 2, 300000))
+        # read again above the line: a third of 100k at b, all of 100k at c, at Opus 5.5's $0.20 a million
+        self.assertAlmostEqual(c["usd"], (100000 / 3 + 100000) * 0.20 / 1e6, places=6)
+        # folding in its place: the window grew 100k while above it, a fresh 50k start ($8 a million) for each 150k
+        self.assertAlmostEqual(c["fold_usd"], 100000 / 150000 * 50000 * 8 / 1e6, places=6)
+        self.assertNotIn("The size you carry", ctxtree.say_report(r))  # under a dollar: not worth a line
+        r["carry"].update(usd=653.3, fold_usd=45.9, replies=11830, above=9569, median=440629)
+        r["spend_usd"] = 2264.0
+        said = ctxtree.say_report(r)
+        self.assertIn("Half of yours carried more than 440k tokens, and 81% more than 200k.", said)
+        self.assertIn("Reading the part above 200k again cost about $653: 29% of the total. Folding each session at 200k",
+                      said)
+        self.assertIn("would have cost about $46 in fresh starts in its place.", said)
+
     def test_it_counts_how_often_the_fill_spoke(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as root:

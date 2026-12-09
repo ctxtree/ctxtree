@@ -48,8 +48,9 @@ Going back instead re-caches its whole window: 612k tokens, about $4.90 at list 
 
 `ctxtree resume` starts Claude Code there, told to read the folded view first (`--upto t21` starts again from before
 turn 21). Every command works on the newest session in the folder you're in, unless you give a session id (or its
-first 6 characters); `ctxtree <id>` shows that session's card. To see what cooled caches cost you lately,
-whether your agents look back at earlier work at all, and how often the fill (below) spoke:
+first 6 characters); `ctxtree <id>` shows that session's card. To see what cooled caches cost you lately, what the
+size of your windows costs at every reply, whether your agents look back at earlier work at all, and how often the
+fill (below) spoke:
 
 ```
 ctxtree report
