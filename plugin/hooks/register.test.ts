@@ -115,3 +115,99 @@ test('a session start tells ctxtree the module is loaded there', async ($, on) =
 
   expect(asked).toEqual([{ transcript_path: '/logs/abc.jsonl', hook_event_name: 'session.start' }])
 })
+
+// The rolling fold: with a size told at the session's start, a turn that ends past it asks for a compaction.
+
+const TURN = { answer: 'done', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer' } as const
+const sized = (tokens: number) => ({
+  value: { startedAt: 0, context: { tokens, window: 1000000 }, rateLimits: {}, cost: { usd: 0 } },
+})
+
+test('past the size a turn\'s end folds; under it, in a subagent, or after an interrupt, nothing does', async ($, on) => {
+  let tokens = 120000
+  let compactions = 0
+  on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
+  on('process.run', (_, e) =>
+    ran(JSON.parse(e.init?.stdin ?? '{}').hook_event_name === 'session.start' ? JSON.stringify({ compact: 'fold', fold_at: 200000 }) : ''),
+  )
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => sized(tokens) as never)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.compact', () => {
+    compactions += 1
+    return summary()
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(0) // 120k: under the size
+
+  tokens = 260000
+  await $.turn.complete({ ...TURN, agentId: 'a1' })
+  await $.turn.complete({ ...TURN, isAborted: true, reason: 'aborted' })
+  await $.turn.complete({ ...TURN, reason: 'error' })
+  expect(compactions).toBe(0)
+
+  expect((await $.turn.complete(TURN)).text).toBe('done') // the answer passes through as it was
+  expect(compactions).toBe(1)
+
+  tokens = 70000 // the fold brought it under the size: it can fold again when it grows back
+  await $.turn.complete(TURN)
+  tokens = 230000
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(2)
+})
+
+test('a fold that leaves the session past the size ends the rolling there', async ($, on) => {
+  let compactions = 0
+  on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
+  on('process.run', (_, e) =>
+    ran(JSON.parse(e.init?.stdin ?? '{}').hook_event_name === 'session.start' ? JSON.stringify({ compact: 'fold', fold_at: 50000 }) : ''),
+  )
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => sized(90000) as never) // never under 50k, whatever is folded
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.compact', () => {
+    compactions += 1
+    return summary()
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 5; i += 1) await $.turn.complete(TURN)
+
+  expect(compactions).toBe(1)
+})
+
+test('with no size told, or where a hook cannot compact, a turn ends as it always did', async ($, on) => {
+  let compactions = 0
+  let size: number | undefined
+  let canCompact = true
+  on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
+  on('process.run', (_, e) =>
+    ran(
+      JSON.parse(e.init?.stdin ?? '{}').hook_event_name === 'session.start'
+        ? JSON.stringify(size === undefined ? { compact: 'fold' } : { compact: 'fold', fold_at: size })
+        : '',
+    ),
+  )
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => sized(400000) as never)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.compact', () => {
+    if (!canCompact) throw new Error('not available in a headless (-p / SDK) session yet')
+    compactions += 1
+    return summary()
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(0) // no size: only when a compaction comes
+
+  size = 200000
+  canCompact = false
+  await $.session.start({ cwd: '/repo', surface: null, isInteractive: false })
+  expect((await $.turn.complete(TURN)).text).toBe('done') // the refusal is passed by
+  canCompact = true
+  await $.turn.complete(TURN) // and the next turn's end tries again
+  expect(compactions).toBe(1)
+})

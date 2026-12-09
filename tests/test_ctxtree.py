@@ -724,6 +724,42 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertIn("Claude Code's summary", run("summary"))
         self.assertFalse(ctxtree.fold_compactions())
 
+    def test_a_size_to_fold_at_is_told_to_the_module_and_to_other_tools(self):
+        import contextlib, io
+        start = {"hook_event_name": "session.start", "transcript_path": self.path}
+        self.assertEqual(ctxtree.fold_at(), 0)
+        self.assertEqual(ctxtree.hook(start), {"compact": "fold"})  # none asked for: only when a compaction comes
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["fold_at"])
+
+        def run(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ctxtree.main(["compact", *argv]), 0)
+            return out.getvalue()
+        self.assertIn("To have a session fold by itself as it grows", run())
+        said = run("fold", "--at", "200k")
+        self.assertIn("folds by itself once its window passes 200k tokens at the end of a turn", said)
+        self.assertEqual(ctxtree.fold_at(), 200000)
+        self.assertEqual(ctxtree.hook(start), {"compact": "fold", "fold_at": 200000})
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["fold_at"], 200000)
+        run("fold", "--at", "10k")  # no session is asked to fold below what one starts with
+        self.assertEqual(ctxtree.fold_at(), ctxtree.FOLD_AT_LEAST)
+        run("fold", "--at", "1.5m")
+        self.assertEqual(ctxtree.fold_at(), 1500000)
+        self.assertIn("It folds when a compaction comes", run("fold", "--at", "off"))
+        self.assertEqual((ctxtree.fold_at(), ctxtree.hook(start)), (0, {"compact": "fold"}))
+        os.environ["CTXTREE_FOLD_AT"] = "300k"
+        self.assertEqual(ctxtree.fold_at(), 300000)
+        os.environ.pop("CTXTREE_FOLD_AT")
+        run("fold", "--at", "200k")
+        with self.assertRaises(SystemExit):  # a size goes with fold
+            ctxtree.main(["compact", "summary", "--at", "200k"])
+        with self.assertRaises(SystemExit):
+            ctxtree.main(["compact", "fold", "--at", "big"])
+        os.environ.pop("CTXTREE_COMPACT")
+        run("summary")
+        self.assertEqual(ctxtree.fold_at(), 0)  # compactions that don't fold: nothing folds by itself either
+        self.assertIsNone(ctxtree.hook(start))
+
     def test_a_session_started_by_a_clear_folds_too_when_the_one_cleared_did(self):
         # the module hears no start after a /clear; the classic start hook knows which session was cleared
         new = os.path.join(self.dir.name, "c1ea0000-0000.jsonl")
@@ -1029,7 +1065,8 @@ class ThePluginsHooksModule(unittest.TestCase):
         with open(os.path.join(root, "hooks", "register.ts"), encoding="utf-8") as f:
             src = f.read()
         # an event a Claude Code doesn't know keeps the whole module from loading there (session.load did, on 2.1.275)
-        self.assertEqual(re.findall(r"\bon\('([a-z.]+)'", src), ["session.start", "session.compact"])
+        # (turn.complete, for the fold by itself at a size, is known to 2.1.327; session.state and session.load are not)
+        self.assertEqual(re.findall(r"\bon\('([a-z.]+)'", src), ["session.start", "turn.complete", "session.compact"])
         # and it asks ctxtree.py beside the manifest, by the names module_hook answers to
         self.assertIn("`${$.plugin.root}/ctxtree.py`, 'hook'", src)
         self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))), ["session.compact", "session.start"])
@@ -1497,6 +1534,14 @@ class Report(unittest.TestCase):
         self.assertIn("Reading the part above 200k again cost about $653: 29% of the total. Folding each session at 200k",
                       said)
         self.assertIn("would have cost about $46 in fresh starts in its place.", said)
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": home}):
+            for name in ("CTXTREE_COMPACT", "CTXTREE_FOLD_AT"):
+                os.environ.pop(name, None)
+            self.assertIn("A session can fold by itself at that size, with no /clear: `%s compact fold --at 200k`."
+                          % ctxtree.YOU, ctxtree.say_report(r))
+            os.environ.update(CTXTREE_COMPACT="fold", CTXTREE_FOLD_AT="300k")
+            self.assertIn("compact fold --at 200k` (it is on, at 300k).", ctxtree.say_report(r))
 
     def test_it_counts_how_often_the_fill_spoke(self):
         from unittest import mock

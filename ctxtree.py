@@ -1069,7 +1069,7 @@ def module_hook(event, now=None):
         return None
     if event.get("hook_event_name") == "session.start":
         inplace_note(sid, ready=int(now))
-        return {"compact": "fold"}
+        return dict({"compact": "fold"}, **({"fold_at": fold_at()} if fold_at() else {}))
     if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
         return {"skip": "ctxtree folds this conversation in place of a summary, so none is computed ahead of time"}
     if not os.path.exists(path):
@@ -1093,6 +1093,20 @@ def fold_compactions():
     """Whether the plugin answers compactions with the fold: `compact = fold` in the config, or CTXTREE_COMPACT=fold.
     Off unless asked for: it changes what a compaction leaves the agent with."""
     return (os.environ.get("CTXTREE_COMPACT") or config_get("compact") or "").lower() == "fold"
+
+
+FOLD_AT_LEAST = 50000  # tokens: no session is asked to fold below this (one starts with tens of thousands)
+
+
+def fold_at():
+    """The size, in tokens, past which a session folds by itself when a turn ends: `fold_at = 200k` in the config, or
+    CTXTREE_FOLD_AT. 0 when unset, or when compactions don't fold. The plugin's hooks module does the folding, so it
+    happens only in a session where that module is loaded, and when Claude Code itself compacts is left as it is."""
+    if not fold_compactions():
+        return 0
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([kKmM]?)", str(os.environ.get("CTXTREE_FOLD_AT") or config_get("fold_at") or "").strip())
+    n = int(float(m.group(1)) * {"": 1, "k": 1000, "m": 1000000}[m.group(2).lower()]) if m else 0
+    return max(FOLD_AT_LEAST, n) if n > 0 else 0
 
 
 FOLDED_JUST = 120  # seconds: a compaction's own start hook this soon after a fold in place is that fold's
@@ -1532,6 +1546,8 @@ def status_of(path, level, now=None):
            # "fold": a compaction of this session (/compact) leaves its fold, not a summary: `compact = fold` is set
            # and the plugin's hooks module said it is loaded there. None: a compaction summarizes, as Claude Code's do.
            "compact": "fold" if fold_compactions() and inplace(os.path.basename(path)).get("ready") else None}
+    # and the size past which it folds by itself at a turn's end there (None: only when a compaction comes)
+    out["fold_at"] = (fold_at() or None) if out["compact"] else None
     if i["last"] + TTL <= now and i["window"] >= 20000:
         try:
             out["fresh_tokens"] = opening_tokens(path, level)
@@ -2396,7 +2412,10 @@ def main(argv):
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
     sub.add_parser("fill").add_argument("args", nargs="*", metavar="on | off | MESSAGE")
-    sub.add_parser("compact").add_argument("what", nargs="?", choices=("fold", "summary"))
+    p = sub.add_parser("compact")
+    p.add_argument("what", nargs="?", choices=("fold", "summary"))
+    p.add_argument("--at", metavar="SIZE", help="with fold: fold by itself once a session's window passes this at a "
+                   "turn's end, such as 200k (off: only when a compaction comes)")
     p = sub.add_parser("fold")
     p.add_argument("session", nargs="?")
     p.add_argument("--note", metavar="FILE", help="the session's own note to carry over (now, decisions, rules, open), "
@@ -2592,6 +2611,11 @@ def main(argv):
         if a.what:
             config_set("compact", a.what, "ctxtree: compact = fold answers a compaction with the session's own fold, its "
                                           "newest messages whole after it, in place of a summary (the plugin's hooks module).")
+        if a.at:
+            if a.what != "fold" or not re.fullmatch(r"off|\d+(\.\d+)?[kKmM]?", a.at):
+                sys.exit("--at goes with fold, and takes a size in tokens such as 200k, or off: %s compact fold --at 200k" % YOU)
+            config_set("fold_at", a.at, "ctxtree: fold_at = 200k folds a session by itself once its window passes that "
+                                        "size at a turn's end (with compact = fold; the plugin's hooks module).")
         on = fold_compactions()
         print("A compaction leaves %s%s." % (
             "the session's fold, its newest messages whole after it: no summary, no model call, every turn still opens"
@@ -2601,6 +2625,13 @@ def main(argv):
             print("It works in sessions that start after this, where Claude Code runs the plugin's hooks module (it did "
                   "on 2.1.327 and later; older ones compact as before). `%s status --json` says \"compact\": \"fold\" "
                   "for a session it holds in. %s compact summary turns it off." % (YOU, YOU))
+            at = fold_at()
+            print("A session also folds by itself once its window passes %dk tokens at the end of a turn%s. `%s compact "
+                  "fold --at off` leaves that to when a compaction comes." % (
+                      at // 1000, " (CTXTREE_FOLD_AT)" if os.environ.get("CTXTREE_FOLD_AT") else "", YOU)
+                  if at else "It folds when a compaction comes: Claude Code's own at its limit, or /compact. To have a "
+                  "session fold by itself as it grows: `%s compact fold --at 200k` (its window, in tokens, at a turn's "
+                  "end)." % YOU)
         elif not a.what:
             print("%s compact fold changes that." % YOU)
         return 0
@@ -3500,7 +3531,9 @@ def say_report(r):
                 "  Reading the part above %dk again cost about $%s: %.0f%% of the total. Folding each session at %dk "
                 "(`%s fold`, then /clear) would have cost about $%s in fresh starts in its place." % (
                     k, format(round(c["usd"]), ","), 100 * c["usd"] / r["spend_usd"], k, YOU,
-                    format(round(c["fold_usd"]), ","))]
+                    format(round(c["fold_usd"]), ",")),
+                "  A session can fold by itself at that size, with no /clear: `%s compact fold --at %dk`%s." % (
+                    YOU, k, " (it is on, at %dk)" % (fold_at() // 1000) if fold_at() else "")]
     lk = r.get("looking") or {}
     if lk.get("sessions"):
         plural = lambda n, word: "%d %s%s" % (n, word, "" if n == 1 else "s")
