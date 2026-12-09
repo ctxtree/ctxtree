@@ -923,7 +923,8 @@ class Kept(unittest.TestCase):
         self.assertTrue(made)
         self.assertEqual((meta["session"], meta["turns"], meta["files"], meta["cwd"]), ("feed0000-1111-2222", 1, 4, APP))
         self.assertEqual(meta["said"], "find why the tray icon is blank")
-        self.assertEqual(os.stat(meta["archive"]).st_mode & 0o077, 0)  # yours alone
+        if os.name == "posix":  # Windows has no such modes; its user folders are private by their own rules
+            self.assertEqual(os.stat(meta["archive"]).st_mode & 0o077, 0)  # yours alone
         self.assertLess(meta["packed"], meta["bytes"])
         self.assertEqual(ctxtree.find_session("feed0000"), self.path)  # while Claude Code has it, its own log is read
         self.gone()
