@@ -872,6 +872,149 @@ class Slider(unittest.TestCase):
         self.assertIn("[high]", ctxtree.slider("high"))
 
 
+class Kept(unittest.TestCase):
+    """`ctxtree keep`: a session past the day Claude Code deletes its log, still opened by its id"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        root = os.path.join(self.dir.name, "projects")
+        env = mock.patch.dict(os.environ, {"XDG_DATA_HOME": os.path.join(self.dir.name, "data"),
+                                           "XDG_CACHE_HOME": os.path.join(self.dir.name, "cache"),
+                                           "XDG_STATE_HOME": os.path.join(self.dir.name, "state")})
+        env.start()
+        self.addCleanup(env.stop)
+        for name, value in (("ROOT", root), ("SETTINGS", os.path.join(self.dir.name, "settings.json"))):
+            patch = mock.patch.object(ctxtree, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.folder = os.path.join(root, "-home-me-app")
+        self.path = os.path.join(self.folder, "feed0000-1111-2222.jsonl")
+        self.beside = self.path[:-len(".jsonl")]
+        os.makedirs(os.path.join(self.beside, "subagents"))
+        os.makedirs(os.path.join(self.beside, "tool-results"))
+        rows = [dict(human("find why the tray icon is blank", 0), cwd=APP),
+                use("m1", "ua", "Agent", {"description": "look at the tray", "prompt": "find it"}, 1),
+                result("ua", "Report: the icon path is wrong.", 9), says("m2", "It was the path." + "x" * 3000, 10)]
+        write_session(self.path, rows)
+        with open(os.path.join(self.beside, "subagents", "agent-x1.jsonl"), "w") as f:
+            f.write("".join(json.dumps(side(e)) + "\n" for e in [
+                human("find it", 1), use("s1", "g1", "Grep", {"pattern": "tray"}, 2), result("g1", "tray.rs:12", 3)]))
+        with open(os.path.join(self.beside, "subagents", "agent-x1.meta.json"), "w") as f:
+            json.dump({"agentType": "general-purpose", "toolUseId": "ua"}, f)
+        with open(os.path.join(self.beside, "tool-results", "toolu_big.txt"), "w") as f:
+            f.write("a big output\n")
+
+    def run_main(self, argv):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = ctxtree.main(argv)
+        return code, out.getvalue()
+
+    def gone(self):
+        import shutil
+        os.remove(self.path)
+        shutil.rmtree(self.beside)
+
+    def test_a_kept_session_still_opens_by_its_id_once_its_own_log_is_gone(self):
+        before = ctxtree.Session(self.path)
+        meta, made = ctxtree.keep(self.path, now=1000.0)
+        self.assertTrue(made)
+        self.assertEqual((meta["session"], meta["turns"], meta["files"], meta["cwd"]), ("feed0000-1111-2222", 1, 4, APP))
+        self.assertEqual(meta["said"], "find why the tray icon is blank")
+        self.assertEqual(os.stat(meta["archive"]).st_mode & 0o077, 0)  # yours alone
+        self.assertLess(meta["packed"], meta["bytes"])
+        self.assertEqual(ctxtree.find_session("feed0000"), self.path)  # while Claude Code has it, its own log is read
+        self.gone()
+        found = ctxtree.find_session("feed0000")
+        self.assertTrue(found.startswith(os.path.join(self.dir.name, "cache")))
+        s = ctxtree.Session(found)
+        self.assertEqual(s.id, before.id)
+        self.assertEqual(ctxtree.render_turn(s.turns[0]), ctxtree.render_turn(before.turns[0]))
+        self.assertEqual([c.node for c in s.every_call()], ["t1.1", "t1.1.1"])  # its subagent's work came too
+        self.assertEqual(s.find("t1.1.1").result, "tray.rs:12")
+        with open(os.path.join(found[:-len(".jsonl")], "tool-results", "toolu_big.txt")) as f:
+            self.assertEqual(f.read(), "a big output\n")
+        checked = ctxtree.check(s)
+        self.assertEqual((checked["missing_calls"], checked["wrong_results"], checked["agent_lost"]), (0, 0, 0))
+        code, out = self.run_main(["open", "feed0000", "t1.1.1"])
+        self.assertEqual(code, 0)
+        self.assertIn("tray.rs:12", out)
+        self.assertIsNone(ctxtree.find_session("beef0000"))
+
+    def test_an_unchanged_session_is_not_kept_twice_and_a_grown_one_is_kept_again(self):
+        first, made = ctxtree.keep(self.path, now=1000.0)
+        again, made_again = ctxtree.keep(self.path, now=2000.0)
+        self.assertEqual((made, made_again, again["kept"]), (True, False, 1000))
+        with open(self.path, "a") as f:
+            f.write(json.dumps(human("and the dock badge", 20)) + "\n")
+        grown, made = ctxtree.keep(self.path, now=3000.0)
+        self.assertEqual((made, grown["turns"], grown["kept"]), (True, 2, 3000))
+        self.gone()
+        self.assertEqual(len(ctxtree.Session(ctxtree.find_session("feed0000")).turns), 2)
+        self.assertEqual(len(ctxtree.kept_find("feed0000")), 1)
+
+    def test_the_command_keeps_one_or_all_and_lists_them(self):
+        other = os.path.join(self.folder, "beef0000-3333.jsonl")
+        write_session(other, [dict(human("rename the export", 0), cwd=APP), says("m9", "Done." + "y" * 3000, 1)])
+        from unittest import mock
+        with mock.patch.object(ctxtree, "here", lambda cwd=None, agents=("claude",): [other, self.path]):
+            code, out = self.run_main(["keep", "feed0000"])
+            self.assertIn("Kept feed0000", out)
+            self.assertIn("1 turns", out)
+            self.assertIn("Claude Code deletes a session's log 30 days after it was last written", out)
+            with open(ctxtree.SETTINGS, "w") as f:
+                json.dump({"cleanupPeriodDays": 90}, f)
+            code, out = self.run_main(["keep", "--all"])
+            self.assertIn("Kept 1 session (1 more were kept already and are unchanged)", out)
+            self.assertIn("90 days", out)
+        self.gone()
+        code, out = self.run_main(["keep", "--list"])
+        lines = out.splitlines()
+        self.assertTrue(any(ln.startswith("feed0000") and "its own log is gone: it opens from here" in ln for ln in lines))
+        self.assertTrue(any(ln.startswith("beef0000") and "Claude Code still has its log" in ln for ln in lines))
+        self.assertIn("find why the tray icon is blank", out)
+        code, out = self.run_main(["keep", "--list", "--json"])
+        self.assertEqual(sorted(m["name"][:8] for m in json.loads(out)), ["beef0000", "feed0000"])
+
+    def test_only_the_sessions_own_plain_files_come_out_of_an_archive(self):
+        import io, tarfile
+        ctxtree.keep(self.path, now=1000.0)
+        archive = ctxtree.kept_find("feed0000")[0]
+        evil = os.path.join(self.dir.name, "data", "ctxtree", "kept", "feed0000-1111-2222.tar.gz")
+        with tarfile.open(archive, "r:gz") as old:
+            members = [(m, old.extractfile(m).read() if m.isfile() else None) for m in old]
+        with tarfile.open(evil, "w:gz") as tar:
+            for m, body in members:
+                tar.addfile(m, io.BytesIO(body) if body is not None else None)
+            for name in ("../escaped.txt", "feed0000-1111-2222/../../escaped2.txt", "other-session.jsonl",
+                         "/abs.txt", "feed0000-1111-2222.jsonl/x"):
+                info = tarfile.TarInfo(name)
+                info.size = 3
+                tar.addfile(info, io.BytesIO(b"bad"))
+            link = tarfile.TarInfo("feed0000-1111-2222/link")
+            link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(link)
+        self.gone()
+        found = ctxtree.find_session("feed0000")
+        out = os.path.dirname(found)
+        took = sorted(os.path.relpath(os.path.join(r, n), out) for r, _, names in os.walk(out) for n in names)
+        self.assertEqual(took, ["feed0000-1111-2222.jsonl", "feed0000-1111-2222.kept",
+                                os.path.join("feed0000-1111-2222", "subagents", "agent-x1.jsonl"),
+                                os.path.join("feed0000-1111-2222", "subagents", "agent-x1.meta.json"),
+                                os.path.join("feed0000-1111-2222", "tool-results", "toolu_big.txt")])
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "cache", "ctxtree", "escaped.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir.name, "cache", "escaped2.txt")))
+
+    def test_a_file_that_is_no_archive_of_ctxtrees_is_passed_by(self):
+        with open(os.path.join(ctxtree.kept_dir(), "feed0000-junk.tar.gz"), "w") as f:
+            f.write("not a tar")
+        self.assertEqual(ctxtree.kept_list(), [])
+        os.remove(self.path)
+        self.assertIsNone(ctxtree.find_session("feed0000"))
+
+
 class ThePluginsHooksModule(unittest.TestCase):
     """plugin/hooks/register.ts, as far as Python can check it. Its behaviour is tested with Claude Code's own kit
     (`claude plugin test plugin`), which runs where Claude Code is installed."""

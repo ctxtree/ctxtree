@@ -36,6 +36,15 @@ heading, and posts that section as the GitHub release.
   "this session was just compacted" beside it was wrong twice over.
 - **Skipped ahead of time:** when compactions fold, Claude Code is told not to compute a summary in advance, which
   would be a model call for a summary nobody reads.
+- **`ctxtree keep`: a session past the day Claude Code deletes its log.** Claude Code deletes a session's log 30
+  days after it was last written, and its subagents' logs with it; "nothing lost" ended there. `ctxtree keep` puts a
+  session's log, its subagents' logs and its big tool outputs into one compressed file of ctxtree's own (7.7 MB in
+  1.8 MB for a day's session here), `--all` every session of the folder, `--all --everywhere` every folder's. Once
+  its own log is gone, a kept session still opens by its id, and opens the same: `show`, `open`, `search`, `export`,
+  `check`, `resume`. `ctxtree keep --list` shows what is kept and whether Claude Code still has each. An unchanged
+  session is not written twice; nothing of Claude Code's is touched; only the session's own plain files are ever
+  taken out of an archive. Not yet: `search --here` and `recall` don't look in the archive, and nothing keeps
+  sessions by itself as their day comes.
 - **The files a session's subagents changed are among the files it edited.** The list that a fold, an opening and a
   compaction carry ("Files this session edited ... read them fresh") held only the session's own edits: a
   subagent's are in its own log. They are read from there now, with the time of each edit, and the heading says

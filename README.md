@@ -148,6 +148,7 @@ ctxtree standing             # what a compaction leaves in view: your latest wor
 ctxtree status --json        # warm or cooled, and what each way back costs, read fast from the end of each log
 ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
 ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds, subagents' too
+ctxtree keep --all           # keep this folder's sessions past the day Claude Code deletes their logs: they still open by id
 ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices
 ctxtree mcp                  # recall, search, open, show and report as an MCP server, for any MCP client
 ctxtree titles               # name each stretch of work in a few words (opt-in: asks Claude Haiku, see below)
@@ -180,6 +181,14 @@ is one small task, so it shows that work carries on across a fold, and little mo
 plugins' hooks modules: it worked on 2.1.327, 2.1.333 and 2.1.340, and 2.1.310 and older skip it and compact as they
 always did. `ctxtree status --json` says `"compact": "fold"` for a session it holds in.
 
+**Keep a session past the day Claude Code deletes it.** Claude Code deletes a session's log 30 days after it was last
+written (`cleanupPeriodDays` in its settings), and its subagents' logs with it. `ctxtree keep` puts the newest session
+here, with its subagents' logs and the tool outputs too big for the log, into one compressed file of ctxtree's own
+(about a quarter of the size). `ctxtree keep --all` does every session of this folder, and `--all --everywhere` every
+folder's. Once its own log is gone, a kept session still opens by its id: `show`, `open`, `search`, `export`, `check`
+and `resume` all work on it. `ctxtree keep --list` shows what is kept, and nothing of Claude Code's is touched. One
+limit: `search --here` and `recall` look through a folder's own logs, not the archive.
+
 **How much the opening holds** works like Claude Code's effort setting. `auto`, the default, holds the current task
 word for word and a map of the rest, about 8k to 24k tokens. `low`, `medium`, `high`, `xhigh` and `max` hold about 2k,
 8k, 24k, 64k tokens, or every turn; a size such as `30k` works too. `ctxtree level` shows what each would hold for
@@ -204,6 +213,8 @@ It's a small sample, so treat it as a sign, not a proof.
 - **It writes** a few small things:
   - the level and the switches you save (the fill, folding compactions), in `~/.config/ctxtree/config`
   - the opening message for `resume` and `/clear`, in `~/.local/state/ctxtree/`, readable by you only
+  - the sessions you keep (`ctxtree keep`), in `~/.local/share/ctxtree/kept/`, readable by you only. An archive holds
+    the log itself, so nothing in it is masked. One you open is taken out into `~/.cache/ctxtree/kept/`
   - the sizes of fresh starts, titles if you ask for them, and with the fill on, an index of the history it searches, in
     `~/.cache/ctxtree/`, readable by you only
 - **It masks** anything shaped like a key or token in the views it prints or writes; `open` still gives the exact text.
