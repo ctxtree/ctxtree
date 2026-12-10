@@ -36,4 +36,6 @@ they meant, in their words: `ctxtree aside <node> "..."` (`ctxtree aside` lists 
 A turn marked **erased** has no words left: the user had them taken out of the log (`ctxtree erase`), and only the
 reason stands there. Don't try to reconstruct what it said. Erasing is the user's act alone, for a pasted secret or
 private data: run `ctxtree erase <node> "why"` to show them what it would do, and add `--yes` only when they have
-said, about that turn, to erase it. It cannot be undone.
+said, about that turn, to erase it. It cannot be undone. What it prints names later turns that still hold a piece
+(the reply to a subagent's report, a quote) and what it does not reach: tell them, since each of those turns is
+its own to erase.
