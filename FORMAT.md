@@ -80,7 +80,7 @@ Times are Unix seconds (UTC), and any of them can be `null`. Line numbers count 
 ```json
 {
   "format": "ctxtree/2",
-  "ctxtree": "0.2.17",
+  "ctxtree": "0.2.18",
   "session": {
     "id": "a5456b2d-9e81-4186-86b9-0859e32c02fc", "agent": "claude",
     "log": "/home/me/.claude/projects/-home-me-app/a5456b2d-….jsonl", "cwd": "/home/me/app",

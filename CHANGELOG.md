@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.2.18 (unreleased)
+## 0.2.18 (2026-12-10)
 
 - **`erase` takes the turn's words and nothing else, and follows them where they went.** 0.2.17's erase had been
   tried on a short `claude -p` run. Tried on an interactive session (a paste, a subagent, thinking on, the next
