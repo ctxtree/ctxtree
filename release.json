@@ -5,7 +5,8 @@
   "branch": "main",
   "version": "python3 -c \"import json; print(json.load(open('package.json'))['version'])\"",
   "tag": "v{version}",
-  "sawbuck": "0.2.13",
+  "versions": ["package.json", "pyproject.toml", "ctxtree.py", "plugin/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json"],
+  "sawbuck": "0.2.19",
   "preflight": [
     {"what": "the tests (every version number agrees)", "run": "python3 -m unittest discover -s tests"},
     {"what": "ctxtree.py says {version}", "run": "test \"$(python3 ctxtree.py --version)\" = \"ctxtree {version}\""},
