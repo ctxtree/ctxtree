@@ -1327,16 +1327,25 @@ ERASE_WHOLE = 40   # characters: text this long is also looked for inside longer
 ERASE_FRESH = 120  # seconds: a log that changed this recently is still being written
 # A row's skeleton: which row it is, where it hangs, when, and how it is read. Never what was said.
 ERASE_KEEP = frozenset("""type subtype uuid parentUuid logicalParentUuid leafUuid sessionId session_id timestamp isSidechain
-    isMeta isCompactSummary userType version entrypoint cwd gitBranch project origin promptSource rowSource promptId
-    turnPromptId requestId requestRef id role model requestedModel advisorModel effort perTurnEffort stop_reason
+    isMeta isCompactSummary userType version entrypoint cwd gitBranch project kind from senderTaskId promptSource
+    rowSource promptId turnPromptId requestId requestRef id role model requestedModel advisorModel effort perTurnEffort
+    thinkingDisplay promptCacheRequested serverClassifierRequest renderedRole stop_reason
     stop_sequence usage tool_use_id is_error name caller toolUseID toolUseId parentToolUseID sourceToolUseID
     sourceToolAssistantUUID messageId snapshotMessageId operation commandMode permissionMode level agentId agentType
     apiBlockIndex madeBy turnOrigin turnPosition dataFlowOn sandboxed hash shapeHash requestDigest v""".split())
 # Fields that are words through and through, whatever their shape: emptied whole
 ERASE_WIPE = frozenset("input toolUseResult snapshot records params wireToolInputs pastedContents backup trackingPath".split())
+# Where a row's words are: what was typed, said, run and printed. Their copies are looked for elsewhere. What Claude
+# Code noted beside them (a folder, a model, how a permission was given) goes with the row and is looked for nowhere.
+ERASE_SAID = ("message", "toolUseResult", "wireToolInputs", "attachment", "rendered", "origin", "lastPrompt", "content",
+              "customTitle", "aiTitle", "summary")
+# Claude Code's record of how it ran, with no words of the conversation in it: never rewritten
+ERASE_OWN = frozenset("""api-request api-request-shape api-request-route mode permission-mode session-owner atis-latch
+    tools-used cost-state agent-name derived-from""".split())
 # What Claude Code writes into a turn about itself, not about the conversation: its tools, its instructions, the
-# machine, the model. Left as they are (a session whose tool list was blanked could not be resumed: the API refused
-# it), unless one of them quotes the turn, and then only the quote goes.
+# machine, the model. Left as they are: a session whose tool list was blanked could not be resumed (the API refused
+# it), and none of it is the turn's to take (0.2.17 took the instructions and the system prompt's record with a turn,
+# five times as many characters as the turn's own: the trial of 2026-12-09).
 ERASE_HARNESS = frozenset("""environment model deferred_tools_record deferred_tools_delta agent_listing_delta
     mcp_instructions_delta skill_listing instructions session_context date credential_org remote_session_change
     command_permissions auto_mode total_tokens_reminder silent_turn_reminder session_cron_carry prompt_snapshot""".split())
@@ -1358,17 +1367,35 @@ def erased_words(text):
     return "-" * len(text)
 
 
+def erase_harness(e):
+    """Whether a row is one of Claude Code's notes about the session itself"""
+    return e.get("type") == "attachment" and (
+        e.get("attachment") if isinstance(e.get("attachment"), dict) else {}).get("type") in ERASE_HARNESS
+
+
 def erase_carries(e):
-    """Whether a row holds a turn's own words, or by its nature a copy of them: the messages, the last prompt, what
-    was queued, titles, what hooks and commands printed, the requests' record of each message. Not Claude Code's
-    record of itself (its tools, its instructions, its requests' shapes, its accounts)."""
+    """Whether a row inside a turn holds the turn's own words: the messages, the last prompt, what was queued, titles,
+    what hooks and commands printed. Not Claude Code's record of itself (its tools, its instructions, its requests'
+    shapes, its accounts), and not its record of a request's messages: that one holds the system prompt and the
+    instructions beside the prompt, so only its copies of the turn's words go (erase_quotes)."""
     kind = e.get("type")
     if kind == "attachment":
-        return (e.get("attachment") if isinstance(e.get("attachment"), dict) else {}).get("type") not in ERASE_HARNESS
+        return not erase_harness(e)
     if kind == "system":
         return e.get("subtype") != "compact_boundary"
-    return kind in ("user", "assistant", "last-prompt", "queue-operation", "custom-title", "ai-title", "summary",
-                    "api-request-blob")
+    return kind in ("user", "assistant", "last-prompt", "queue-operation", "custom-title", "ai-title", "summary")
+
+
+def erase_quotes(e):
+    """Whether a row can hold a copy of another row's words: the rows about the conversation (the last prompt, what
+    was queued, titles, a request's record of a message, a row a hook or another session built). Not another turn's
+    own words, which are its own to erase, and not Claude Code's record of itself."""
+    kind = e.get("type")
+    if kind in ("user", "assistant"):
+        return bool(e.get("isMeta") or e.get("isCompactSummary") or e.get("rowSource") == "hook")
+    if kind == "system":
+        return e.get("subtype") != "compact_boundary"
+    return kind not in ERASE_OWN and not erase_harness(e)
 
 
 def erase_strings(v, found):
@@ -1413,23 +1440,25 @@ def erase_value(v, found, key=None):
     return v
 
 
-def erase_copies(v, lost, whole, loose=False):
+def erase_copies(v, lost, whole, own=frozenset(), loose=False, within=True):
     """A row outside the turn with its copies of the turn's words gone: (the row, how many it held). A copy is a
     string that is one of them whole (of some length, or any length for a row that names the turn: `loose`), or
-    that holds one of its longer texts inside it."""
+    that holds one of its longer texts inside it (`within`). A string Claude Code wrote of itself (`own`) is no copy."""
     if isinstance(v, dict):
+        if v.get("type") in ("thinking", "redacted_thinking") and any(isinstance(x, str) and x in lost for x in v.values()):
+            return {"type": "text", "text": ERASED}, 1  # as in the turn's own row: without its signature it is no thinking
         out, n = {}, 0
         for k, x in v.items():
-            out[k], m = (x, 0) if k in ERASE_KEEP else erase_copies(x, lost, whole, loose)
+            out[k], m = (x, 0) if k in ERASE_KEEP else erase_copies(x, lost, whole, own, loose, within)
             n += m
         return out, n
     if isinstance(v, list):
-        got = [erase_copies(x, lost, whole, loose) for x in v]
+        got = [erase_copies(x, lost, whole, own, loose, within) for x in v]
         return [x for x, _ in got], sum(m for _, m in got)
-    if isinstance(v, str) and v:
+    if isinstance(v, str) and v and v not in own:
         if v in lost and (loose or len(v) >= ERASE_EXACT):
             return erased_words(v), 1
-        inside = [x for x in whole if len(x) < len(v) and x in v]
+        inside = [x for x in whole if len(x) < len(v) and x in v] if within else []
         if inside:
             for x in sorted(inside, key=len, reverse=True):
                 v = v.replace(x, ERASED)
@@ -1448,9 +1477,10 @@ def erase_pack(row, line):
     return body + b" " * room + end if room >= 0 else None
 
 
-def erase_rows(lines, pick, found):
+def erase_rows(lines, pick, found, said=None):
     """The lines of a log whose rows `pick` (line number, row) chooses, each with its words gone: {line number: its new
-    bytes}, for the rows that change. Raises ValueError for one that cannot be rewritten in place."""
+    bytes}, for the rows that change. `found` takes every string that went, `said` the ones that are words
+    (ERASE_SAID). Raises ValueError for a row that cannot be rewritten in place."""
     new = {}
     for i, line in enumerate(lines, 1):
         try:
@@ -1466,7 +1496,52 @@ def erase_rows(lines, pick, found):
             if new[i] is None:
                 raise ValueError("left as it was: the row at line %d cannot be rewritten in place" % i)
             found += mine
+            for k in ERASE_SAID if said is not None else ():
+                if k in e:
+                    erase_value(e[k], said, k)
     return new
+
+
+def erase_quoted(lines, new, lost, whole, loose):
+    """The copies of erased words in a log's other rows (erase_quotes), added to `new`: how many rows held one.
+    `loose` (line number, row) says where a copy of any length counts: a row that names the turn, a request's record
+    written while it ran. Looked for only where a plain run of one of them shows in the raw line, or `loose` may hold."""
+    mine, rows, probes = [], {}, set()
+    for i, line in enumerate(lines, 1):
+        if b'"attachment"' in line or b'"api-request' in line:  # what Claude Code wrote of itself is no copy
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and (erase_harness(e) or e.get("type") in ERASE_OWN):
+                erase_strings({k: x for k, x in e.items() if k not in ERASE_KEEP}, mine)
+            rows[i] = e
+    own = frozenset(mine)
+    lost, whole = lost - own, whole - own  # a folder's path, a model's name: said in the turn too, and no copy of it
+    for x in lost:
+        if len(x) >= ERASE_EXACT:
+            runs = re.findall(r"[A-Za-z0-9 _.,:;/()\[\]=+*@#%&!?<>|~^$'-]{" + str(ERASE_EXACT) + ",}", x)
+            if runs:
+                probes.add(max(runs, key=len)[:64].encode("ascii"))
+    copies = 0
+    for i, line in enumerate(lines, 1):
+        if i in new or not (any(p in line for p in probes) or b'"leafUuid"' in line or b'"api-request-blob"' in line):
+            continue
+        try:
+            e = rows[i] if i in rows else json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or not erase_quotes(e):
+            continue
+        # a request's record of the system prompt: a message there is a copy only whole, never by what it holds
+        system = e.get("type") == "api-request-blob" and (e.get("message") or {}).get("role") == "system"
+        x, n = erase_copies(e, lost, whole, own, loose=loose(i, e), within=not system)
+        if n:
+            new[i] = erase_pack(x, line)
+            if new[i] is None:
+                raise ValueError("left as it was: the row at line %d cannot be rewritten in place" % i)
+            copies += 1
+    return copies
 
 
 def erase_write(path, lines, new):
@@ -1498,11 +1573,15 @@ def erase(s, node, why="", yes=False, now=None):
     pasted secret, private data. Not a fold and not `aside`: this cannot be undone. Each row keeps its place, its
     length and its skeleton (ids, times, sizes, the tool a call used), so every line number and node holds and the
     session reads as it did around it; a row that cannot be rewritten so, or a tree that would come out another
-    shape, stops it before anything is written. With the rows go their copies: in the log's own rows about the
-    conversation (the last prompt, queued messages, the requests' record of each message), the turn's subagents'
-    logs, Claude Code's prompt history and what was pasted with the prompt, and ctxtree's own (the fill's index,
-    titles, questions the bench wrote from it, the opening). Without `yes` nothing is written: it returns what it
-    would do. Returns the count of each, and `also`: other turns that still hold a piece of it, each its own to erase."""
+    shape, stops it before anything is written. Only the turn's words go: what Claude Code wrote into the turn about
+    itself (its instructions, the machine, the system prompt in its record of a request) stays as it is. With the rows
+    go their copies: in the log's own rows about the conversation (the last prompt, queued messages, the requests'
+    record of each message), the turn's subagents' logs, what came back from the turn after it ended (a subagent's
+    hand-back, the notice that a subagent or a background command of its own ended, what that command printed),
+    Claude Code's prompt history and what was pasted with the prompt, and ctxtree's own (the fill's index, titles,
+    questions the bench wrote from it, the opening). Without `yes` nothing is written: it returns what it would do.
+    Returns the count of each; `later`: the turns that what came back landed in; and `also`: other turns that will
+    still hold a piece of it, each its own to erase."""
     import tempfile
     now = int(now or time.time())
     if agent_of(s.path) != "claude":
@@ -1523,68 +1602,86 @@ def erase(s, node, why="", yes=False, now=None):
         raise ValueError("%s is the newest turn of a session still being written (its log changed in the last %d "
                          "minutes): set it aside now (`%s aside`), and erase it once the turn is over"
                          % (last.node, ERASE_FRESH // 60, YOU))
-    found, uuids = [], set()
-
-    def mine(i, e):
-        if start <= i < before and erase_carries(e):
-            uuids.add(e.get("uuid"))
-            return True
-        return False
-    new = erase_rows(lines, mine, found)
-    rows = len(new)
-    # its subagents' logs, and theirs: every row of each, and the file that names what each was for
+    # its subagents' logs, and theirs: each one's words, and the file that names what each was for
     subs, ids, logs, metas = s.subagents(), [c.id for t in turns for c in t.calls()], {}, {}
     while ids:
         got = subs.get(ids.pop())
         if not got or got[0] in logs:
             continue
         with open(got[0], "rb") as f:
-            theirs = f.readlines()
-        logs[got[0]] = (theirs, erase_rows(theirs, lambda i, e: erase_carries(e), found))
-        for line in theirs:
+            logs[got[0]] = [f.readlines(), {}, got[1]]
+        for line in logs[got[0]][0]:
             ids += re.findall(r'"type":\s*"tool_use",\s*"id":\s*"([^"]+)"', line.decode("utf-8", "replace"))
-        meta, said = got[0][:-len(".jsonl")] + ".meta.json", []
-        clean = erase_value(got[1], said)
-        if clean != got[1]:
-            metas[meta], found = clean, found + said
-    lost = set(found)
+    # what came back from the turn after it ended is the turn's too: a subagent's hand-back, and the notice that a
+    # subagent or a background command of its own ended. Each is a row of a later turn, or lands beside one.
+    agents = {os.path.basename(x)[len("agent-"):-len(".jsonl")] for x in logs}
+    calls = [c for t in turns for c in t.calls()]
+    marks = ["<tool-use-id>%s</tool-use-id>" % c.id for c in calls] + [
+        "<task-id>%s</task-id>" % x for x in agents | {background_id(c) for c in calls} if x]
+
+    def back(e):
+        origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
+        if e.get("type") == "user" and origin.get("kind") == "peer" and origin.get("from") in agents:
+            return True
+        notice = notice_of(e)
+        return bool(notice) and any(m in notice for m in marks)
+    found, said, uuids, came = [], [], set(), []
+
+    def mine(i, e):
+        if start <= i < before and erase_carries(e):
+            uuids.add(e.get("uuid"))
+            return True
+        if not start <= i < before and back(e):
+            came.append(i)
+            return True
+        return False
+    new = erase_rows(lines, mine, found, said)
+    rows = len(new)
+    uuids.discard(None)  # a row with no id of its own names no turn
+    for log, got in logs.items():
+        got[1] = erase_rows(got[0], lambda i, e: erase_carries(e), found, said)
+        meta, told = log[:-len(".jsonl")] + ".meta.json", []
+        clean = erase_value(got[2], told)
+        if clean != got[2]:
+            metas[meta], found, said = clean, found + told, said + told
+    lost = set(said)
     whole = {x for x in lost if len(x) >= ERASE_WHOLE}
-    # tool output too big for a row is a file beside the log, named for its call or named in the row
+    later = sorted({t.n for t in s.turns for i in came if t.line <= i < (
+        s.turns[t.n].line if t.n < len(s.turns) else len(lines) + 1)})
+    # tool output too big for a row is a file beside the log, named for its call or named in the row; and what a
+    # background command of the turn's printed is a file in the temporary folder, named where the command began
     beside = os.path.join(s.path[:-len(".jsonl")], "tool-results")
-    called = {c.id for t in turns for c in t.calls()} | {m for theirs, _ in logs.values() for line in theirs for m in
-                                                         re.findall(r'"tool_use_id":\s*"([^"]+)"', line.decode("utf-8", "replace"))}
+    called = {c.id for c in calls} | {m for theirs, _, _ in logs.values() for line in theirs for m in
+                                      re.findall(r'"tool_use_id":\s*"([^"]+)"', line.decode("utf-8", "replace"))}
     outputs = {os.path.join(beside, n) for n in (os.listdir(beside) if os.path.isdir(beside) else [])
                if os.path.splitext(n)[0] in called or any(os.path.join(beside, n) in x for x in lost)}
-    # copies in the log's other rows: looked for only where a plain run of one of them shows in the raw line
-    probes = set()
-    for x in lost:
-        if len(x) >= ERASE_EXACT:
-            runs = re.findall(r"[A-Za-z0-9 _.,:;/()\[\]=+*@#%&!?<>|~^$'-]{" + str(ERASE_EXACT) + ",}", x)
-            if runs:
-                probes.add(max(runs, key=len)[:64].encode("ascii"))
-    copies = 0
-    for i, line in enumerate(lines, 1):
-        if i in new or not any(p in line for p in probes):
-            continue
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict) or (e.get("type") in ("user", "assistant") and not (
-                e.get("isMeta") or e.get("isCompactSummary") or e.get("rowSource") == "hook")):
-            continue  # another turn's own words: named below, never changed here
-        x, n = erase_copies(e, lost, whole, loose=e.get("leafUuid") in uuids)
-        if n:
-            new[i] = erase_pack(x, line)
-            if new[i] is None:
-                raise ValueError("left as it was: the row at line %d cannot be rewritten in place" % i)
-            copies += 1
-    # other turns that still hold a piece: a line of it word for word, or a long token of it (a key, an id)
+    for c in calls:
+        m = re.match(r"\s*Command running in background with ID: (\w+)\. Output is being written to: "
+                     r"(.+?[/\\]tasks[/\\]\1\.output)", c.result or "")  # either separator: Windows writes its own
+        if m and os.path.isfile(m.group(2)) and not os.path.islink(m.group(2)) and inside(m.group(2), tempfile.gettempdir()):
+            outputs.add(m.group(2))
+    # copies in the logs' other rows. A request's record of a message is written as the request is made, the last
+    # reply's a turn later: there a copy of any length counts, as it does in a row that names the turn.
+    zone = s.turns[last.n + 1].line if last.n + 1 < len(s.turns) else len(lines) + 1
+    copies = erase_quoted(lines, new, lost, whole, lambda i, e: e.get("leafUuid") in uuids or (
+        e.get("type") == "api-request-blob" and start <= i < zone))
+    for got in logs.values():
+        erase_quoted(got[0], got[1], lost, whole, lambda i, e: e.get("type") == "api-request-blob")
+    # read it back before the log is touched: the same turns, calls and stretches of work, or nothing is written
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = os.path.join(tmp, os.path.basename(s.path))
+        with open(probe, "wb") as f:
+            f.writelines(new.get(i, line) for i, line in enumerate(lines, 1))
+        after = Session(probe)
+    if erase_shape(after) != erase_shape(s):
+        raise ValueError("left as it was: without its words, %s would read as other turns or other tool calls. "
+                         "Set it aside instead (`%s aside`)." % (node, YOU))
+    # other turns that will still hold a piece: a line of it word for word, or a long token of it (a key, an id)
     tokens = sorted({m for x in lost for m in re.findall(r"[A-Za-z0-9_+=.~-]{24,}", x)
                      if re.search(r"\d", m) and re.search(r"[A-Za-z]", m)}, key=len, reverse=True)[:60]
     pieces = {ln.strip() for x in whole for ln in x.split("\n") if len(ln.strip()) >= ERASE_WHOLE}
     also = []
-    for t in s.turns:
+    for t in after.turns:
         if first.n <= t.n <= last.n or not (tokens or pieces):
             continue
         text = "\n".join([t.words or ""] + [x if k == "text" else json.dumps(x.args, ensure_ascii=False) + "\n" + (
@@ -1592,17 +1689,22 @@ def erase(s, node, why="", yes=False, now=None):
         if any(k in text for k in tokens) or any(ln.strip() in pieces for ln in text.split("\n")
                                                   if len(ln) >= ERASE_WHOLE):
             also.append(t.node)
-    # Claude Code's prompt history: this session's prompts typed as these turns began, and what was pasted with them
+    # Claude Code's prompt history: this session's prompts for these turns, and what was pasted with them. A line is a
+    # turn's when that turn is the nearest to begin as it was typed, or when it is the turn's words exactly (a prompt
+    # typed while the agent worked waits, and its turn begins later).
     history, hist, hist_new, pastes = os.path.join(os.path.dirname(ROOT), "history.jsonl"), [], {}, []
-    times = [t.t0 for t in turns if t.who in ("you", "command") and t.t0]
-    if times and os.path.exists(history):
+    began = [(t.t0, first.n <= t.n <= last.n) for t in s.turns if t.who in ("you", "command") and t.t0]
+    if any(gone for _, gone in began) and os.path.exists(history):
         with open(history, "rb") as f:
             hist = f.readlines()
 
         def typed(i, e):
-            at = e.get("timestamp")
-            if e.get("sessionId") != s.id or not isinstance(at, (int, float)) or \
-                    not any(abs(at / 1000.0 - t) <= 30 for t in times):
+            at, shown = e.get("timestamp"), e.get("display")
+            if e.get("sessionId") != s.id or not isinstance(at, (int, float)):
+                return False
+            t0, gone = min(began, key=lambda x: abs(at / 1000.0 - x[0]))
+            if not (gone and abs(at / 1000.0 - t0) <= 30) and not (
+                    isinstance(shown, str) and len(shown) >= ERASE_EXACT and shown in lost):
                 return False
             for x in (e.get("pastedContents") or {}).values() if isinstance(e.get("pastedContents"), dict) else []:
                 if isinstance(x, dict) and re.fullmatch(r"[0-9A-Za-z_-]{6,80}", str(x.get("contentHash") or "")):
@@ -1610,20 +1712,13 @@ def erase(s, node, why="", yes=False, now=None):
             return True
         hist_new = erase_rows(hist, typed, found)
     out = {"done": False, "session": s.id, "node": node, "first": first.node, "last": last.node, "why": why, "rows": rows,
-           "copies": copies, "subagents": sum(1 for _, n in logs.values() if n), "history": len(hist_new),
-           "outputs": len(outputs), "chars": sum(len(x) for x in found), "also": also}
+           "copies": copies, "subagents": sum(1 for _, n, _ in logs.values() if n), "history": len(hist_new),
+           "outputs": len(outputs), "chars": sum(len(x) for x in found), "also": also,
+           "later": [s.turns[n - 1].node for n in later]}
     if not yes:
         return out
-    shape = erase_shape(s)
-    with tempfile.TemporaryDirectory() as tmp:  # read it back before the log is touched: the same tree, or nothing
-        probe = os.path.join(tmp, os.path.basename(s.path))
-        with open(probe, "wb") as f:
-            f.writelines(new.get(i, line) for i, line in enumerate(lines, 1))
-        if erase_shape(Session(probe)) != shape:
-            raise ValueError("left as it was: without its words, %s would read as other turns or other tool calls. "
-                             "Set it aside instead (`%s aside`)." % (node, YOU))
     erase_write(s.path, lines, new)
-    for log, (theirs, changed) in logs.items():
+    for log, (theirs, changed, _) in logs.items():
         erase_write(log, theirs, changed)
     for meta, clean in metas.items():
         with open(meta, "w", encoding="utf-8") as f:
@@ -1684,17 +1779,23 @@ def say_erase(r):
     also = ("\nA piece of it is also in %s, word for word (a line, or a key-like token): each is its own turn to erase."
             % ", ".join(r["also"][:12]) + (" and %d more" % (len(r["also"]) - 12) if len(r["also"]) > 12 else "")
             if r["also"] else "")
+    later = r.get("later") or []
+    back = ("\nWhat came back from it later goes too, in %s (a subagent's report, the notice that a subagent or a "
+            "background command ended): the rest of %s is its own to erase."
+            % (" and ".join(filter(None, [", ".join(later[:-1]), later[-1]])), "that turn" if len(later) == 1 else
+               "those turns") if later else "")
     reach = ("\nNot reached: what a running session still holds in its window, summaries and titles made from the "
-             "words, other sessions' logs, and files the turn wrote.")
+             "words, other sessions' logs, files the turn wrote, and what another tool recorded of the session (a hook "
+             "that keeps what was said).")
     if not r["rows"] and not r["copies"] and not r["chars"]:
         return "Nothing left to erase at %s in %s: its words are already gone.%s" % (r["node"], r["session"][:8], also)
     if r["done"]:
         return ("Erased %s in %s: %s, about %s characters. In their place: %s\nEvery row keeps its place and its "
-                "ids, so the session reads as it did around it.%s%s" % (
-                    r["node"], r["session"][:8], what, format(r["chars"], ","), r["why"], also, reach))
+                "ids, so the session reads as it did around it.%s%s%s" % (
+                    r["node"], r["session"][:8], what, format(r["chars"], ","), r["why"], back, also, reach))
     return ("This would erase %s (%s) in %s: %s, about %s characters. It cannot be undone: nothing is kept anywhere to "
-            "bring the words back.%s%s\nTo do it: %s erase %s %s \"%s\" --yes" % (
-                r["node"], one, r["session"][:8], what, format(r["chars"], ","), also, reach, YOU, r["session"][:8],
+            "bring the words back.%s%s%s\nTo do it: %s erase %s %s \"%s\" --yes" % (
+                r["node"], one, r["session"][:8], what, format(r["chars"], ","), back, also, reach, YOU, r["session"][:8],
                 r["node"], r["why"]))
 
 

@@ -3345,6 +3345,206 @@ class Erase(unittest.TestCase):
             run(self.sid[:8], "t9", "no such turn", "--yes")
 
 
+class EraseLive(unittest.TestCase):
+    """An interactive session's log as Claude Code 2.1.340 writes it (the trial of 2026-12-09): the turn's rows sit
+    among Claude Code's record of itself, a subagent hands back in a later turn, a background command reports later
+    still, and the next prompt is typed seconds after. Only the turn's words go, wherever they went."""
+
+    KEY = "sk-live-NUMBAT-4417-do-not-keep-this-token"            # what must be gone afterwards
+    ASKED = "use this for staging: the password is " + KEY + ", pasted by mistake"
+    ENV = "<system-reminder>\n# Environment\n - Primary working directory: %s\n - Platform: linux\n</system-reminder>" % APP
+    RULES = ("<system-reminder>\nCodebase and user instructions are shown below.\nAlways run `make check` before a "
+             "commit.\n</system-reminder>")
+    SYSTEM = "You are the agent for this terminal. Keep answers short, and say what you checked before you call it done."
+    HOOKED = "<system-reminder>\nUserPromptSubmit hook: rules checked for: " + ASKED + "\n</system-reminder>"
+    HOOK = "python3 /home/me/.local/share/watcher/hook.py"
+    REPORT = "[Subagent hand-back] The report follows:\n I ran the check. It printed:\n \n " + KEY + "\n"
+
+    def setUp(self):
+        Fill.setUp(self)
+        sid = "ffff6666-0000-4000-8000-000000000000"
+        self.sid, self.path = sid, os.path.join(self.where, sid + ".jsonl")
+        self.late = os.path.join(self.dir.name, "claude-1000", "app", sid, "tasks", "bg77.output")   # under the temp folder
+        os.makedirs(os.path.dirname(self.late))
+        with open(self.late, "w", encoding="utf-8") as f:
+            f.write(self.KEY + "\n")
+
+        def r(e, uuid, parent=None, **more):
+            return dict(e, uuid=uuid, parentUuid=parent, sessionId=sid, cwd=APP, version="2.1.340", **more)
+
+        def note(kind, body, text, uuid):          # one of Claude Code's notes about the session, and how it reads
+            return {"type": "attachment", "uuid": uuid, "timestamp": ts(60), "sessionId": sid,
+                    "attachment": dict({"type": kind}, **body), "rendered": [{"content": text}], "renderedRole": "user"}
+
+        def asked(rid, m):                         # its record of a request: no words, only how it was made
+            return {"type": "api-request", "sessionId": sid, "id": rid, "timestamp": ts(m), "version": "2.1.340",
+                    "params": {"model": "claude-haiku-5-5", "thinking": {"type": "adaptive", "display": "updates"}},
+                    "tail": ["h1", "h2"], "cacheControl": [{"path": ["system"], "value": {"type": "ephemeral", "ttl": "1h"}}]}
+
+        def stopped(uuid, m):
+            return {"type": "system", "subtype": "stop_hook_summary", "hookInfos": [{"command": self.HOOK, "durationMs": 12}],
+                    "uuid": uuid, "timestamp": ts(m), "sessionId": sid}
+        think = {"type": "assistant", "timestamp": ts(60.05), "message": {"id": "m1", "role": "assistant", "content": [
+            {"type": "thinking", "thinking": "", "signature": "c2lnbmVk" * 12}]}}
+        self.rows = [
+            {"type": "mode", "mode": "normal", "sessionId": sid},
+            r(human(self.ASKED, 60), "a1"),                                                             # t1, line 2
+            note("environment", {"snapshot": {"workingDirectory": APP, "platform": "linux"}}, self.ENV, "n1"),
+            note("model", {"identity": {"modelId": "claude-haiku-5-5"}}, "<system-reminder>The model is claude-haiku-5-5.</system-reminder>", "n2"),
+            note("agent_listing_delta", {"addedTypes": ["general-purpose"]}, "<system-reminder>Agents: general-purpose</system-reminder>", "n3"),
+            note("instructions", {"files": [APP + "/CLAUDE.md"]}, self.RULES, "n4"),
+            {"type": "attachment", "uuid": "n5", "timestamp": ts(60), "sessionId": sid, "renderedRole": "user",
+             "attachment": {"type": "hook_additional_context", "hookName": "UserPromptSubmit",
+                            "content": ["rules checked for: " + self.ASKED]}, "rendered": [{"content": self.HOOKED}]},
+            # the first request's record: what Claude Code put before the prompt, then the prompt; and its system prompt
+            {"type": "api-request-blob", "hash": "h1", "sessionId": sid, "message": {"role": "user", "content": [
+                {"type": "text", "text": self.ENV}, {"type": "text", "text": self.RULES},
+                {"type": "text", "text": self.HOOKED}, {"type": "text", "text": self.ASKED}]}},
+            {"type": "api-request-blob", "hash": "h2", "sessionId": sid, "message": {"role": "system", "content": [
+                {"type": "text", "text": self.SYSTEM}, {"type": "text", "text": "The folder is %s, on linux." % APP}],
+                "output_config": {"effort": "medium"}}},
+            asked("q1", 60),                                                                            # line 10
+            {"type": "last-prompt", "lastPrompt": self.ASKED[:60], "leafUuid": "a1", "sessionId": sid},
+            {"type": "ai-title", "aiTitle": "Staging password setup", "sessionId": sid},
+            r(think, "a2", "a1", thinkingDisplay="updates", promptCacheRequested="1h",
+              serverClassifierRequest="a0afd415-65ea-4afd-8580-ef20a2814a27"),
+            r(use("m1", "u1", "Bash", {"command": "echo " + self.KEY, "description": "Print the staging password"}, 60.05),
+              "a3", "a2", promptCacheRequested="1h", wireToolInputs={"u1": json.dumps({"command": "echo " + self.KEY})}),
+            r(result("u1", self.KEY, 60.05), "a4", "a3", toolUseResult={"stdout": self.KEY, "stderr": "", "interrupted": False},
+              permissionDecision={"decision": "accept", "source": "config"}),
+            r(use("m1", "u3", "Bash", {"command": "sleep 300; echo " + self.KEY, "run_in_background": True,
+                                       "description": "Print " + self.KEY + " late"}, 60.06), "a5", "a4"),
+            r(result("u3", "Command running in background with ID: bg77. Output is being written to: %s. You will be "
+                           "notified when it completes." % self.late, 60.06), "a6", "a5"),
+            r(use("m1", "u2", "Agent", {"description": "check the token", "subagent_type": "general-purpose",
+                                        "prompt": "is " + self.KEY + " valid?"}, 60.07), "a7", "a6"),
+            r(result("u2", "Async agent launched successfully.", 60.07), "a8", "a7",                    # line 19
+              toolUseResult={"isAsync": True, "status": "async_launched", "agentId": "ab12", "resolvedModel": "claude-haiku-5-5",
+                             "prompt": "is " + self.KEY + " valid?"},
+              serverClassifierContext={"context": {"live_cwd": APP, "platform": "linux"}}),
+            r(says("m2", "The command printed " + self.KEY + ". The subagent is still running.", 60.1), "a9", "a8"),
+            stopped("a10", 60.1),
+            {"type": "system", "subtype": "turn_duration", "durationMs": 7222, "uuid": "a11", "timestamp": ts(60.1), "sessionId": sid},
+            r(human("Reply with only the word: second", 60.2), "b1", "a11"),                            # t2, line 23
+            asked("q2", 60.2),
+            r(says("m3", "second", 60.2), "b2", "b1"),
+            stopped("b3", 60.2),
+            # what the subagent handed back, in a turn of its own; and the reply to it
+            r({"type": "user", "timestamp": ts(60.25), "isMeta": True,
+               "origin": {"kind": "peer", "from": "ab12", "senderTaskId": "ab12", "body": self.REPORT},
+               "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"ab12\">\n"
+                                                      + self.REPORT + "</agent-message>"}}, "c1", "b2"),   # t3, line 27
+            r(says("m4", "All of it: " + self.KEY + ".", 60.3), "c2", "c1"),
+            r({"type": "user", "timestamp": ts(60.4), "origin": {"kind": "task-notification"}, "message": {
+                "role": "user", "content": "<task-notification>\n<task-id>ab12</task-id>\n<tool-use-id>u2</tool-use-id>\n"
+                "<status>completed</status>\n<summary>Agent \"check the token\" finished</summary>\n<result>valid: "
+                + self.KEY + "</result>\n</task-notification>"}}, "d1", "c2"),                            # t4, line 29
+            r(says("m5", "Noted.", 60.4), "d2", "d1"),
+            r(human("what is left to do before the release?", 64), "e1", "d2"),                         # t5, line 31
+            asked("q3", 64),
+            # the background command's notice, landing while the agent worked
+            {"type": "queue-operation", "operation": "enqueue", "timestamp": ts(64), "sessionId": sid,
+             "content": "<task-notification>\n<task-id>bg77</task-id>\n<tool-use-id>u3</tool-use-id>\n<output-file>%s</output-file>\n"
+                        "<status>completed</status>\n<summary>Background command \"Print %s late\" completed (exit code 0)"
+                        "</summary>\n</task-notification>" % (self.late, self.KEY)},
+            r(says("m6", "Two commits wait for a pull request.", 64), "e2", "e1"),
+            # a later request's record of the turn's reply: its thinking and its call, as they were sent     (line 35)
+            {"type": "api-request-blob", "hash": "h3", "sessionId": sid, "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "", "signature": "c2lnbmVk" * 12},
+                {"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "echo " + self.KEY}}]}}]
+        write_session(self.path, self.rows)
+        subs = os.path.join(self.path[:-len(".jsonl")], "subagents")
+        os.makedirs(subs)
+        self.sub = os.path.join(subs, "agent-ab12.jsonl")
+        write_session(self.sub, [
+            dict(human("is " + self.KEY + " valid?", 60.07), isSidechain=True, uuid="s1", sessionId=sid),
+            note("instructions", {"files": [APP + "/CLAUDE.md"]}, self.RULES, "s2"),
+            {"type": "api-request-blob", "hash": "h9", "sessionId": sid, "message": {"role": "system", "content": [
+                {"type": "text", "text": self.SYSTEM}]}},
+            dict(says("sm1", "The token " + self.KEY + " works.", 60.2), isSidechain=True, uuid="s3")])
+        with open(self.sub[:-len(".jsonl")] + ".meta.json", "w", encoding="utf-8") as f:
+            json.dump({"toolUseId": "u2", "agentType": "general-purpose", "description": "check the token"}, f)
+        self.history = os.path.join(self.dir.name, "history.jsonl")
+        t1 = int(ctxtree.when(self.rows[1]) * 1000)
+        with open(self.history, "w", encoding="utf-8") as f:
+            for display, at in (("use this for staging: the password is [Pasted text #1 +1 lines]", t1 + 300),
+                                ("Reply with only the word: second", t1 + 12200), ("/exit", t1 + 20000),
+                                ("what is left to do before the release?", t1 + 30000)):   # typed while the agent worked
+                f.write(json.dumps({"display": display, "pastedContents": {}, "project": APP, "sessionId": sid,
+                                    "timestamp": at}) + "\n")
+
+    def lines(self, path=None):
+        with open(path or self.path, "rb") as f:
+            return f.readlines()
+
+    def test_claude_codes_own_record_of_the_session_is_left_whole(self):
+        before, sub = self.lines(), self.lines(self.sub)
+        done = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake", yes=True, now=1796800000)
+        after, rows = self.lines(), [json.loads(x) for x in self.lines()]
+        self.assertEqual([len(x) for x in after], [len(x) for x in before])
+        # its notes about itself, its system prompt, its requests: byte for byte, and so are the turns around it
+        for k in (1, 3, 4, 5, 6, 9, 10, 22, 23, 24, 25, 26, 31, 32, 34):
+            self.assertEqual(after[k - 1], before[k - 1], "line %d" % k)
+        # of the first request's record, only the turn's words: the prompt, and what a hook said of it
+        self.assertEqual([x["text"] for x in rows[7]["message"]["content"]], [self.ENV, self.RULES, "[erased]", "[erased]"])
+        self.assertEqual(rows[6]["attachment"]["content"], ["[erased]"])
+        self.assertEqual(rows[34]["message"]["content"], [                    # and of a later one, the reply as it was sent
+            {"type": "text", "text": "[erased]"}, {"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "[erased]"}}])
+        self.assertEqual(rows[1]["message"]["content"], "[erased]")
+        self.assertEqual((rows[10]["lastPrompt"], rows[11]["aiTitle"]), ("[erased]", "[erased]"))
+        # how a reply was made stays with it: these are not words
+        self.assertEqual((rows[12]["thinkingDisplay"], rows[12]["promptCacheRequested"], rows[12]["serverClassifierRequest"]),
+                         ("updates", "1h", "a0afd415-65ea-4afd-8580-ef20a2814a27"))
+        self.assertEqual(rows[12]["message"]["content"], [{"type": "text", "text": "[erased]"}])
+        self.assertEqual(rows[18]["toolUseResult"], {})
+        # the subagent's log: its words, not what Claude Code told it of itself
+        theirs = [json.loads(x) for x in self.lines(self.sub)]
+        self.assertEqual(self.lines(self.sub)[1:3], sub[1:3])
+        self.assertEqual((theirs[0]["message"]["content"], theirs[3]["message"]["content"][0]["text"]), ("[erased]", "[erased]"))
+        self.assertEqual(done["subagents"], 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ctxtree.main(["check", self.path]), 0)
+
+    def test_what_came_back_later_from_its_subagent_and_its_background_command_goes_too(self):
+        plan = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake")
+        self.assertEqual((plan["later"], plan["also"]), (["t3", "t4", "t5"], ["t3"]))
+        self.assertTrue(os.path.exists(self.late))
+        done = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake", yes=True, now=1796800000)
+        rows = [json.loads(x) for x in self.lines()]
+        # the hand-back: its message and the copy Claude Code keeps beside it; who sent it stays
+        self.assertEqual(rows[26]["message"]["content"], "[erased]")
+        self.assertEqual(rows[26]["origin"], {"kind": "peer", "from": "ab12", "senderTaskId": "ab12", "body": "[erased]"})
+        # the notices that its subagent and its background command ended
+        self.assertEqual(rows[28]["message"]["content"], "<task-notification>[erased]</task-notification>")
+        self.assertEqual(rows[28]["origin"], {"kind": "task-notification"})
+        self.assertEqual(rows[32]["content"], "<task-notification>[erased]</task-notification>")
+        self.assertFalse(os.path.exists(self.late))                       # and what the background command printed
+        # the reply to the hand-back is that turn's own: named, and left
+        self.assertEqual(rows[27]["message"]["content"][0]["text"], "All of it: " + self.KEY + ".")
+        self.assertEqual(Erase.everything(self).count(self.KEY.encode()), 1)
+        self.assertEqual((done["later"], done["also"]), (["t3", "t4", "t5"], ["t3"]))
+        said = ctxtree.say_erase(done)
+        self.assertIn("t3, t4 and t5", said)
+        self.assertNotIn(self.KEY, said)
+        s = ctxtree.Session(self.path)
+        self.assertEqual([(t.n, t.who) for t in s.turns], [(1, "you"), (2, "you"), (3, "peer"), (4, "task"), (5, "you")])
+        ctxtree.erase(s, "t3", "the reply to the hand-back", yes=True)
+        self.assertEqual(Erase.everything(self).count(self.KEY.encode()), 0)
+
+    def test_only_its_own_line_of_the_prompt_history_goes(self):
+        def shown():
+            with open(self.history, encoding="utf-8") as f:
+                return [json.loads(x)["display"] for x in f]
+        done = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake", yes=True)
+        self.assertEqual(done["history"], 1)                   # not the prompt typed twelve seconds later, nor /exit
+        self.assertEqual(shown(), ["[erased]", "Reply with only the word: second", "/exit",
+                                   "what is left to do before the release?"])
+        os.utime(self.path, (time.time() - 3600, time.time() - 3600))
+        done = ctxtree.erase(ctxtree.Session(self.path), "t5", "typed while the agent worked", yes=True)
+        self.assertEqual(done["history"], 1)                   # by its words: it was typed minutes before its turn began
+        self.assertEqual(shown(), ["[erased]", "Reply with only the word: second", "/exit", "[erased]"])
+
+
 class Sources(unittest.TestCase):
     """Another agent is one Source, listed in SOURCES, as CONTRIBUTING.md says: a toy agent with a log format of its
     own is read, found by folder, labelled and told apart from a program's run"""

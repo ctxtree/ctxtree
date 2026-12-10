@@ -274,21 +274,30 @@ ctxtree erase t21 "a password pasted by mistake" --yes   # does it
 It takes the turn's words out of the log itself. Each row that holds them is rewritten where it is, as long as it
 was, with its skeleton kept: its ids, its times and sizes, the tool a call used, that a commit was made. So every
 line number and node holds, the turns around it are untouched byte for byte, and a session still appending to the
-log is not disturbed. What Claude Code writes into a turn about itself (its tools, its instructions) is left as it
-is, unless it quotes the turn, and then only the quote goes. If the tree would come out another shape without the
-words, nothing is written. With the rows go the copies ctxtree can reach: the log's other rows about the
-conversation (the last prompt, queued messages, the record of each request's messages), the turn's subagents' logs,
-the files that hold tool output too big for a row, Claude Code's prompt history for that prompt and what was pasted
-with it, and ctxtree's own index, titles, benchmark questions, archive and opening.
+log is not disturbed. Only the turn's words go: what Claude Code writes into a turn about itself (its tools, its
+instructions, the machine, the system prompt in its record of a request) is left as it is. If the tree would come
+out another shape without the words, nothing is written. With the rows go the copies ctxtree can reach:
 
-The session can still be resumed afterwards. Tried on Claude Code 2.1.340 with a marker planted in a prompt and in
-a command's output: after the erase no file on the machine held it, the log was the same size to the byte, and
-`claude --resume` went on from the turns that were left.
+- the log's other rows about the conversation: the last prompt, queued messages, the record of each request's
+  messages;
+- the turn's subagents' logs, and the files that hold tool output too big for a row;
+- what came back from the turn after it ended: a subagent's hand-back, the notice that a subagent or a background
+  command of the turn's ended, and the file that command printed to. These land in later turns, which are named;
+- Claude Code's prompt history for that prompt, and what was pasted with it;
+- ctxtree's own index, titles, benchmark questions, archive and opening.
+
+The session can still be resumed afterwards. Tried on Claude Code 2.1.340, on an interactive session with markers
+typed, pasted, printed by a command and handed to a subagent, erased both after the session was closed and while it
+was still open. Every line of the log stayed as long as it was. Of the session's own files, a marker was left only
+in the one later turn the erase named (the agent's reply to the subagent's report); the one other file on the
+machine that held one was another tool's, a hook's record of each turn's last reply. The resumed session went on,
+still knowing what Claude Code had told it when it began. That trial found what 0.2.17 got wrong (see the changelog).
 
 What it does not reach, and says so each time: what a running session still holds in its window (set the turn aside
-too, so a fold drops it), summaries and titles written from the words, other sessions' logs, and files the turn
-wrote. Other turns of the same session that repeat a line or a key-like token of it are named, each its own to
-erase. A turn's newest rows are not erased while the session is still writing them.
+too, so a fold drops it), summaries and titles written from the words, other sessions' logs, files the turn wrote,
+and what another tool recorded of the session (a hook that keeps what was said). Other turns of the same session
+that repeat a line or a key-like token of it are named, each its own to erase. A turn's newest rows are not erased
+while the session is still writing them.
 
 Only you know a turn was wrong, so only your word sets one aside: say so and Claude runs the command (the plugin's
 skills tell it how). A session already running still holds the turn in its window, since that is Claude Code's to

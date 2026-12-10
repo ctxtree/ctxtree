@@ -3,6 +3,28 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.2.18 (unreleased)
+
+- **`erase` takes the turn's words and nothing else, and follows them where they went.** 0.2.17's erase had been
+  tried on a short `claude -p` run. Tried on an interactive session (a paste, a subagent, thinking on, the next
+  prompt typed seconds later), it did what it said for the words and got three things wrong. Each is fixed, and each
+  is now a test built from that session's log:
+  - **It took Claude Code's own record with the turn.** A request's record in the log holds the system prompt and
+    the instructions beside the prompt, and 0.2.17 blanked all of it, then blanked the instructions, the machine
+    and the model notes themselves as "copies": 108 thousand characters went, where the words of such a turn come
+    to 19 thousand. The session still resumed, but none of that was the turn's to take. Now only the turn's words go: a request's
+    record loses its copy of the prompt and of the replies and keeps the rest, and Claude Code's notes about itself
+    are never rewritten.
+  - **It blanked the prompt history's lines for prompts typed within 30 seconds of the erased one** (the next
+    prompt, `/exit`). A line now goes when the erased turn is the nearest to it in time, or when it is the turn's
+    words exactly, which also catches a prompt typed while the agent worked.
+  - **What a subagent handed back after the turn ended stayed**, in the later turn it landed in and in the copy
+    Claude Code keeps beside it. That message now goes with the subagent's log, and so do the notice that a subagent
+    or a background command of the turn's ended and the file that command printed to. The later turns are named;
+    the agent's replies in them are their own to erase.
+  A session erased with 0.2.17 keeps what it lost: nothing brings it back. `erase` now also says that it does not
+  reach what another tool recorded of the session.
+
 ## 0.2.17 (2026-12-09)
 
 - **A wrong turn is set aside, not pruned: `ctxtree aside t12 "what is right instead"`.** A turn can go the wrong
