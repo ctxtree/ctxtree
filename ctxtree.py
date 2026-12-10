@@ -1561,6 +1561,25 @@ def erase_write(path, lines, new):
             f.write(new[i])
 
 
+def runwatch_exe():
+    """The command of runwatch (an optional session watcher), or None without it"""
+    exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
+    return exe if os.path.isfile(exe) else None
+
+
+def runwatch_forget(sid):
+    """Have runwatch take a session's words out of its own records: it keeps each turn's last reply in its event log,
+    which an erase of the session's log does not reach. True when it did, False when it could not (one before 1.6.4
+    has no `forget`), None without runwatch."""
+    exe = runwatch_exe()
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, "forget", sid, "--quiet"], capture_output=True, text=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def erase_shape(s):
     """What must not change when words go: the turns, who began each and where, their tool calls, and the stretches
     of work"""
@@ -1714,7 +1733,7 @@ def erase(s, node, why="", yes=False, now=None):
     out = {"done": False, "session": s.id, "node": node, "first": first.node, "last": last.node, "why": why, "rows": rows,
            "copies": copies, "subagents": sum(1 for _, n, _ in logs.values() if n), "history": len(hist_new),
            "outputs": len(outputs), "chars": sum(len(x) for x in found), "also": also,
-           "later": [s.turns[n - 1].node for n in later]}
+           "later": [s.turns[n - 1].node for n in later], "watched": bool(runwatch_exe()), "runwatch": None}
     if not yes:
         return out
     erase_write(s.path, lines, new)
@@ -1765,7 +1784,7 @@ def erase(s, node, why="", yes=False, now=None):
     if os.path.exists(opening):
         fresh = Session(s.path)
         write_opening(fresh, budget(level_in_force(), fresh))
-    return dict(out, done=True)
+    return dict(out, done=True, runwatch=runwatch_forget(s.id))  # another tool's own record of the session, last
 
 
 def say_erase(r):
@@ -1784,6 +1803,12 @@ def say_erase(r):
             "background command ended): the rest of %s is its own to erase."
             % (" and ".join(filter(None, [", ".join(later[:-1]), later[-1]])), "that turn" if len(later) == 1 else
                "those turns") if later else "")
+    watch = ("" if not r.get("watched") else
+             "\nrunwatch's own record of the session would be cleared too (`runwatch forget`)." if not r["done"] else
+             "\nrunwatch's own record of the session is cleared too (`runwatch forget`): not what it had already sent "
+             "off this machine (an alert)." if r.get("runwatch") else
+             "\nrunwatch still holds its own record of the session (each turn's last reply): `runwatch forget %s` did "
+             "not go through (it needs runwatch 1.6.4 or later). Run it yourself." % r["session"])
     reach = ("\nNot reached: what a running session still holds in its window, summaries and titles made from the "
              "words, other sessions' logs, files the turn wrote, and what another tool recorded of the session (a hook "
              "that keeps what was said).")
@@ -1791,11 +1816,11 @@ def say_erase(r):
         return "Nothing left to erase at %s in %s: its words are already gone.%s" % (r["node"], r["session"][:8], also)
     if r["done"]:
         return ("Erased %s in %s: %s, about %s characters. In their place: %s\nEvery row keeps its place and its "
-                "ids, so the session reads as it did around it.%s%s%s" % (
-                    r["node"], r["session"][:8], what, format(r["chars"], ","), r["why"], back, also, reach))
+                "ids, so the session reads as it did around it.%s%s%s%s" % (
+                    r["node"], r["session"][:8], what, format(r["chars"], ","), r["why"], back, also, watch, reach))
     return ("This would erase %s (%s) in %s: %s, about %s characters. It cannot be undone: nothing is kept anywhere to "
-            "bring the words back.%s%s%s\nTo do it: %s erase %s %s \"%s\" --yes" % (
-                r["node"], one, r["session"][:8], what, format(r["chars"], ","), back, also, reach, YOU, r["session"][:8],
+            "bring the words back.%s%s%s%s\nTo do it: %s erase %s %s \"%s\" --yes" % (
+                r["node"], one, r["session"][:8], what, format(r["chars"], ","), back, also, watch, reach, YOU, r["session"][:8],
                 r["node"], r["why"]))
 
 

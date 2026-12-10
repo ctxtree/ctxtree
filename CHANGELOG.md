@@ -3,6 +3,14 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.2.19 (unreleased)
+
+- **`erase` has runwatch forget the session too.** runwatch (an optional session watcher) keeps each turn's last
+  reply in its own event log, and an erase of the session's log did not reach it: in 0.2.18's trial the erased words
+  were still there. runwatch 1.6.4 has `runwatch forget <session>`, and `ctxtree erase ... --yes` now calls it once
+  the log is rewritten. What `erase` prints says that runwatch's record is cleared, or, with an older runwatch, that
+  it still holds the words and which command to run. Without runwatch nothing changes.
+
 ## 0.2.18 (2026-12-10)
 
 - **`erase` takes the turn's words and nothing else, and follows them where they went.** 0.2.17's erase had been

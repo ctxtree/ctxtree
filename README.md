@@ -284,14 +284,17 @@ out another shape without the words, nothing is written. With the rows go the co
 - what came back from the turn after it ended: a subagent's hand-back, the notice that a subagent or a background
   command of the turn's ended, and the file that command printed to. These land in later turns, which are named;
 - Claude Code's prompt history for that prompt, and what was pasted with it;
-- ctxtree's own index, titles, benchmark questions, archive and opening.
+- ctxtree's own index, titles, benchmark questions, archive and opening;
+- runwatch's own record of the session, where runwatch is installed (an optional session watcher: it keeps each
+  turn's last reply). `erase` asks it to forget the session (`runwatch forget`, runwatch 1.6.4 or later), and says so
+  when it could not.
 
 The session can still be resumed afterwards. Tried on Claude Code 2.1.340, on an interactive session with markers
 typed, pasted, printed by a command and handed to a subagent, erased both after the session was closed and while it
-was still open. Every line of the log stayed as long as it was. Of the session's own files, a marker was left only
-in the one later turn the erase named (the agent's reply to the subagent's report); the one other file on the
-machine that held one was another tool's, a hook's record of each turn's last reply. The resumed session went on,
-still knowing what Claude Code had told it when it began. That trial found what 0.2.17 got wrong (see the changelog).
+was still open. Every line of the log stayed as long as it was. Of every file on the machine, a marker was left
+only in the one later turn the erase named (the agent's reply to the subagent's report); runwatch's record of the
+session, which had held all four, was clear. The resumed session went on, still knowing what Claude Code had told
+it when it began. That trial found what 0.2.17 got wrong (see the changelog).
 
 What it does not reach, and says so each time: what a running session still holds in its window (set the turn aside
 too, so a fold drops it), summaries and titles written from the words, other sessions' logs, files the turn wrote,

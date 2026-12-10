@@ -1771,6 +1771,9 @@ class Fill(unittest.TestCase):
         codex = mock.patch.object(ctxtree, "CODEX", os.path.join(self.dir.name, "no-codex"))  # never this machine's
         codex.start()
         self.addCleanup(codex.stop)
+        watcher = mock.patch.object(ctxtree, "runwatch_exe", return_value=None)                # nor its runwatch
+        watcher.start()
+        self.addCleanup(watcher.stop)
         self.where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(APP)))
         os.makedirs(self.where)
         key = "sk-ant-" + "q1W2e3R4t5" * 4
@@ -3530,6 +3533,48 @@ class EraseLive(unittest.TestCase):
         self.assertEqual([(t.n, t.who) for t in s.turns], [(1, "you"), (2, "you"), (3, "peer"), (4, "task"), (5, "you")])
         ctxtree.erase(s, "t3", "the reply to the hand-back", yes=True)
         self.assertEqual(Erase.everything(self).count(self.KEY.encode()), 0)
+
+    def test_runwatch_clears_its_own_record_of_the_session_with_it(self):
+        from unittest import mock
+        # runwatch (an optional session watcher) keeps each turn's last reply in its own event log: asked to forget
+        asked = []
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree, "runwatch_forget", side_effect=lambda sid: asked.append(sid) or True):
+            plan = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake")
+            self.assertEqual((asked, plan["watched"], plan["runwatch"]), ([], True, None))   # nothing without the yes
+            self.assertIn("runwatch's own record of the session would be cleared too", ctxtree.say_erase(plan))
+            done = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake", yes=True)
+        self.assertEqual((asked, done["runwatch"]), ([self.sid], True))
+        self.assertIn("runwatch's own record of the session is cleared too", ctxtree.say_erase(done))
+        # one that cannot (before 1.6.4 it has no `forget`): the person is told what still holds it, and the command
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree, "runwatch_forget", return_value=False):
+            done = ctxtree.erase(ctxtree.Session(self.path), "t3", "the reply to the hand-back", yes=True)
+        self.assertIs(done["runwatch"], False)
+        self.assertIn("runwatch forget %s" % self.sid, ctxtree.say_erase(done))
+        # and without runwatch, not a word of it
+        os.utime(self.path, (time.time() - 3600, time.time() - 3600))
+        done = ctxtree.erase(ctxtree.Session(self.path), "t5", "the last of it", yes=True)
+        self.assertEqual((done["watched"], done["runwatch"]), (False, None))
+        self.assertNotIn("runwatch", ctxtree.say_erase(done))
+
+    def test_asking_runwatch_to_forget(self):
+        from unittest import mock
+        ran = []
+
+        def run(args, **more):
+            ran.append(args)
+            return mock.Mock(returncode=0 if args[2] == self.sid else 2)   # 2: a command it does not know, a bad id
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree.subprocess, "run", side_effect=run):
+            self.assertIs(ctxtree.runwatch_forget(self.sid), True)
+            self.assertIs(ctxtree.runwatch_forget("another"), False)
+        self.assertEqual(ran[0], ["/opt/bin/runwatch", "forget", self.sid, "--quiet"])
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree.subprocess, "run", side_effect=OSError("gone")):
+            self.assertIs(ctxtree.runwatch_forget(self.sid), False)
+        self.assertIsNone(ctxtree.runwatch_forget(self.sid))               # none installed: nothing is run
+        self.assertEqual(len(ran), 2)
 
     def test_only_its_own_line_of_the_prompt_history_goes(self):
         def shown():
