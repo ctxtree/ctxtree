@@ -3,6 +3,50 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.2.17 (unreleased)
+
+- **`ctxtree erase t12 "why" --yes` takes a turn's words out of the log itself, for good.** For what must not stay
+  on disk: a pasted secret, private data. Until now nothing in ctxtree changed a log. Each row that holds the turn's
+  words is rewritten in place at its own length with its skeleton kept (ids, times, sizes, the tool a call used, that
+  a commit was made), so line numbers and nodes hold, the turns around it are untouched, and a session appending to
+  the log is not disturbed; the tree is read back first, and if it would come out another shape nothing is written.
+  What Claude Code records about itself inside a turn (its tools, its instructions) stays, or the session could not
+  be resumed; of such a row only a quote of the turn goes. With the rows go their copies in the log's other rows
+  (the last prompt, queued messages, the record of each request's messages), the turn's subagents' logs, the files
+  of tool output too big for a row, Claude Code's prompt history and paste for that prompt, and ctxtree's own index,
+  titles, benchmark questions, archive and opening. Tried on Claude Code 2.1.340 with a planted marker: afterwards
+  no file on the machine held it, the log was the same size to the byte, and `claude --resume` went on. Without `--yes` it only says what it would do. It names other
+  turns that repeat a piece of it, and what it cannot reach: a running session's window, summaries and titles made
+  from the words, other sessions' logs, files the turn wrote. `export` marks such a turn with `aside.erased`.
+- **A wrong turn is set aside, not pruned: `ctxtree aside t12 "what is right instead"`.** A turn can go the wrong
+  way: the agent takes a word to mean something else and answers a question nobody asked. The folded view carried
+  that work forward like any other, and the fill offered it again to the next question that used the word. Now you
+  (or Claude, on your word) set the turn aside, a run of turns (`t12-t14`) or a stretch of work (`e3`), with what is
+  right in its place. The map says so; the folded view and what is put back after a compaction give your words
+  where the turn was; the fill and `recall` give them to a question that points there, and none of what the turn
+  ran; `search` marks each hit inside it. Nothing is removed: `open` has every word, `check` still proves it, and
+  `aside --back` undoes it. It is kept by where the turn is in the log, not by its number. `export` gains
+  `turns[].aside` (the format stays `ctxtree/2`: a field added). A running session's window still holds the turn
+  until it folds: a fold in place then leaves whole only what comes after the last turn set aside. On the author's machine one misread word had five sessions research it on one
+  morning, 135 thousand characters in all; of 588 messages typed that week, those five corrections were the only
+  ones a search for such words found, so nothing sets a turn aside by itself.
+- **The sweep reads what a handoff waits on.** A handoff's header can say what it is held on (`waits: owner <link>`,
+  `waits: release <tool> <version>`, or a session; runwatch's convention). Several handoffs to one session that wait
+  on one thing are now one loose end ("to sawbuck-public: 4 handoffs, waiting for the release of sawbuck 0.2.18"),
+  where each was its own line under "waiting on others". One that waits on you is listed as yours, with what to
+  open. Read from runwatch's list where it gives `waits`, else from the file's own header. runwatch 1.5 gives it
+  parsed (`{"on": "release", "tool", "version"}` and the like): that reads as the header's line does, the two
+  group together, and its label for a link of yours is shown beside it. In `sweep --json` such a loose end has
+  `waits` as that line, and a group has `handoffs` and `paths` beside the oldest one's `handoff` and `path`.
+- **`ctxtree bench` keeps where a question came from by its place in the log.** A kept question pointed at its
+  stretch by turn numbers, and 0.2.15 counts turns anew in a session with messages typed mid-turn or from another
+  session. There `bench --reach` checked the kept questions against the wrong stretches and read low: 27 of 40 on the
+  author's machine, where the fill reaches 35, as it did before. One of your own questions could also be asked some
+  turns away from where you asked it. A question is now kept with the log lines of its stretch too, which do not
+  move. One kept before this is read by its numbers as before, and the result says how many are, and that
+  `ctxtree bench --new` writes them afresh. The written questions' grades were not affected: only what their
+  reach was checked against.
+
 ## 0.2.16 (2026-12-09)
 
 - **A compaction can leave the fold, with the newest messages whole after it.** `ctxtree compact fold` turns it on

@@ -14,6 +14,12 @@ with the steps below. (`ctxtree compact fold` turns folding in place on for sess
 
 1. If the session holds a decision or a lead that must outlive the note below, pin its node (`ctxtree pin <node>`), or
    write it where the project keeps its notes.
+
+   And if the user said a turn here went the wrong way (they meant something else, or dropped the idea), set it
+   aside before you fold, with what is right in their own words:
+   `ctxtree aside t12 "what they meant instead"` (a run of turns `t12-t14`, a stretch of work `e3`). The new session
+   then gets those words in the wrong turn's place, not the work done for it; nothing is removed, and the turn still
+   opens. Only on their word that it was wrong: a turn you merely doubt is carried as it is.
 2. Write the note the new session starts from, and fold with it:
 
    ```

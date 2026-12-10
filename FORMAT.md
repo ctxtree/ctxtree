@@ -131,6 +131,7 @@ Times are Unix seconds (UTC), and any of them can be `null`. Line numbers count 
 | `items[].output` | The output, exactly (only with `--full`). |
 | `items[].agent` | On a call that started a subagent whose log is kept: its `id`, `kind` (such as `general-purpose` or `fork`), `description`, its `log`, and its own `items` in the same shape. Line numbers inside it count that log's lines. |
 | `turns[].notes` | Text injected into the turn, such as skills, hook feedback and the context a hook added, with its line. Context a hook adds before the first turn is on `t1`. |
+| `turns[].aside` | `null`, or for a turn set aside as a wrong turn (`ctxtree aside`): `{"why": what is right instead, in the person's words, "at": when, in seconds}`. Its words and items are all still here, unless it has `"erased"` (when, in seconds): then `ctxtree erase` took its words out of the log, and `[erased]` stands where each was. Since 0.2.17. |
 
 ## From Python
 
