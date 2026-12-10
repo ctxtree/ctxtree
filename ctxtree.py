@@ -1656,8 +1656,8 @@ def erase(s, node, why="", yes=False, now=None):
     outputs = {os.path.join(beside, n) for n in (os.listdir(beside) if os.path.isdir(beside) else [])
                if os.path.splitext(n)[0] in called or any(os.path.join(beside, n) in x for x in lost)}
     for c in calls:
-        m = re.match(r"\s*Command running in background with ID: (\w+)\. Output is being written to: (\S+?/tasks/\1\.output)",
-                     c.result or "")
+        m = re.match(r"\s*Command running in background with ID: (\w+)\. Output is being written to: "
+                     r"(.+?[/\\]tasks[/\\]\1\.output)", c.result or "")  # either separator: Windows writes its own
         if m and os.path.isfile(m.group(2)) and not os.path.islink(m.group(2)) and inside(m.group(2), tempfile.gettempdir()):
             outputs.add(m.group(2))
     # copies in the logs' other rows. A request's record of a message is written as the request is made, the last
