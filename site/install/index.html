@@ -42,6 +42,10 @@
         used Claude Code.</p>
     </div>
 
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "pipx install ctxtree" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "brew install pipx" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "sudo apt install pipx" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "pipx ensurepath" -->
     <div class="paths">
       <div class="path best">
         <span class="tag">Recommended</span>
@@ -52,6 +56,8 @@
           <li>Then run <code>pipx ensurepath</code> once, and open a new terminal.</li>
         </ul>
       </div>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "npx ctxtree" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "needs Node, and Python 3.8 or newer" -->
       <div class="path">
         <span class="tag">Nothing to install</span>
         <h3>With npx</h3>
@@ -62,6 +68,11 @@
         </ul>
       </div>
     </div>
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "plugin install ctxtree --marketplace ctxtree/ctxtree" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "ctxtree:where" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "In Claude Code 2.1.275 or newer" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "brings its own copy of ctxtree for Claude" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/.claude-plugin/marketplace.json "Needs Python 3.8 or newer" -->
     <div class="path needs-repo" style="margin-top:18px">
       <span class="tag">Inside Claude Code</span>
       <h3>Add the Claude Code plugin too</h3>
@@ -74,6 +85,10 @@
     </div>
     <details class="more">
       <summary>Other ways</summary>
+      <!-- claim-source: https://pipx.pypa.io/stable/ "pipx run" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "uvx ctxtree" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "pip install ctxtree" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "many systems (Ubuntu 24.04, Homebrew's Python) block" -->
       <p>Try it once without installing it:</p>
       <div class="copy"><code>pipx run ctxtree</code><button type="button">Copy</button></div>
       <p>Or, if you use uv, run it without installing it:</p>
@@ -96,6 +111,11 @@
           cold session last week, and what that cost.</p>
       </div>
       <div>
+        <!-- An example: the numbers are made up, and the wording is what `ctxtree report` prints. -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "at list price (on a Claude plan, this is usage against your limits, not a bill):" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "you went back to a cold session. Reopening" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "more than a warm cache would have" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "Next time, type ctxtree in the folder first: it says when starting fresh from the folded view is the cheaper way." -->
         <div class="term">
           <div class="bar3"><i></i><i></i><i></i><span>~</span></div>
 <pre><span class="p">$</span> ctxtree report
@@ -116,11 +136,17 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
     <div class="step wide">
       <div>
         <h3><span class="num">2</span>In a project, type ctxtree</h3>
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree resume" -->
         <p>Use any folder where you've worked with Claude Code. It says what you were doing, and the cheaper way back.
           Then <code>ctxtree resume</code> opens Claude Code with the folded view.</p>
         <p class="muted small">Using npx? Type <code>npx ctxtree</code> and <code>npx ctxtree resume</code>.</p>
       </div>
       <div>
+        <!-- An example: the project is made up, and the wording is what `ctxtree` prints (README.md shows the same one). -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "your last session here" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "Cheaper now: start fresh from the folded view: about 52k tokens, about $0.42 at list price, with every word still reachable." -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "Going back instead reopens its whole window cold: 612k tokens, about $4.90 at list price." -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "read the folded view yourself" -->
         <div class="term">
           <div class="bar3"><i></i><i></i><i></i><span>~/code/api</span></div>
 <pre><span class="p">$</span> ctxtree
@@ -149,6 +175,8 @@ Starting fresh: about 52k tokens, $0.42 at list price, against $4.90 to go back.
         <p>Claude searches the old session and opens the part it needs, word for word. You don't type anything special.</p>
       </div>
       <div>
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree search" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree open" -->
         <div class="term">
           <div class="bar3"><i></i><i></i><i></i><span>Claude Code</span></div>
 <pre><span class="p">&gt;</span> what did we pick for the retry timeout, and why?
@@ -175,17 +203,27 @@ Starting fresh: about 52k tokens, $0.42 at list price, against $4.90 to go back.
     <div class="facts">
       <div class="card">
         <h3>Where it works</h3>
+        <!-- claim-source: gh:ctxtree/ctxtree/CONTRIBUTING.md "on Linux, macOS and Windows, from Python 3.8 to 3.13" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "on Windows, use pipx" -->
         <p>Tested on Linux, macOS and Windows, with Python 3.8 to 3.13. It's plain Python with nothing else to install. On Windows, use pipx (npx there needs a python3 command), and resume and the plugin haven't been tried on a real machine yet.</p>
       </div>
       <div class="card">
         <h3>How much it holds</h3>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "ctxtree level high" -->
         <p><code>ctxtree level</code> shows the setting. <b>auto</b> is the default and right for most people.
           <code>ctxtree level high</code> holds more.</p>
       </div>
       <div class="card">
         <h3>To remove it</h3>
-        <p><code>pipx uninstall ctxtree</code>, then delete <code>~/.config/ctxtree</code>, <code>~/.local/state/ctxtree</code> and
-          <code>~/.cache/ctxtree</code>.</p>
+        <!-- claim-source: https://pipx.pypa.io/stable/how-to/manage-installed-apps.html "pipx uninstall" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.config/ctxtree" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.local/state/ctxtree" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.local/share/ctxtree" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.cache/ctxtree" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the sessions you keep" -->
+        <p>Uninstall it, then delete its folders. That deletes the sessions you keep, too.</p>
+        <div class="copy wrap"><code>pipx uninstall ctxtree</code><button type="button">Copy</button></div>
+        <div class="copy wrap"><code>rm -rf ~/.config/ctxtree ~/.local/state/ctxtree ~/.local/share/ctxtree ~/.cache/ctxtree</code><button type="button">Copy</button></div>
       </div>
     </div>
     <p class="needs-repo" style="margin:28px 0 64px">Something not working? <a href="https://github.com/ctxtree/ctxtree/issues">Tell us on GitHub</a>.
@@ -194,6 +232,7 @@ Starting fresh: about 52k tokens, $0.42 at list price, against $4.90 to go back.
 
   <footer class="bottom">
     <div>
+      <!-- claim-source: npm:ctxtree#license "Apache-2.0" -->
       <p>ctxtree is a free CodeWheel tool. Apache-2.0.</p>
       <p>An independent tool for Claude Code. Not made by Anthropic.</p>
     </div>

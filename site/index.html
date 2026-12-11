@@ -39,6 +39,7 @@
       <div>
         <p class="eyebrow">For Claude Code</p>
         <h1>Pick up where you left off. Spend a lot less.</h1>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "on your own machine" -->
         <p class="lead">After an hour away, Claude Code reads your whole old session again. ctxtree folds that session
           on your own machine, for free, into small buckets. A new session starts from those, and opens any of them when
           it needs to.</p>
@@ -52,6 +53,7 @@
       </div>
 
       <div>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "reopens its whole window cold: 612k tokens" -->
         <div class="fold3d" role="img" aria-label="A tall pile of 612k tokens of old session, folded on your machine into three buckets. The newest bucket is open, showing one turn and one tool call with its exact output.">
           <div>
             <div class="iso"><div class="pile">
@@ -87,6 +89,7 @@
                 </div>
               </div>
             </div>
+            <!-- claim-source: gh:ctxtree/ctxtree/README.md "start fresh from the folded view: about 52k tokens" -->
             <p class="f-cap"><b>A new session starts here</b>about 52k tokens, every word inside</p>
           </div>
         </div>
@@ -113,11 +116,18 @@
   <div class="wrap two" style="align-items:center">
     <div>
       <h2>How much is it costing you?</h2>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "sends nothing anywhere" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree report" -->
       <p>One command reads your own Claude Code logs and tells you. It runs on your machine and sends nothing anywhere.</p>
       <div class="copy" style="max-width:22rem"><code>ctxtree report</code><button type="button">Copy</button></div>
       <p class="muted small">Not installed yet? <a href="/install/">It's one line.</a></p>
     </div>
     <div>
+      <!-- An example: the numbers are made up, and the wording is what `ctxtree report` prints. -->
+      <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "at list price (on a Claude plan, this is usage against your limits, not a bill):" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "you went back to a cold session. Reopening" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "more than a warm cache would have" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "Next time, type ctxtree in the folder first: it says when starting fresh from the folded view is the cheaper way." -->
       <div class="term">
         <div class="bar3"><i></i><i></i><i></i><span>~</span></div>
 <pre><span class="p">$</span> ctxtree report
@@ -140,6 +150,8 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
   <div class="wrap">
     <div class="intro">
       <h2>The hour that costs you</h2>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "lasts an hour on a Claude" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "five minutes on an API key" -->
       <p>Claude Code keeps a cache of your session. It lasts an hour on a Claude plan, and five minutes on an API key.</p>
     </div>
     <div class="timer">
@@ -156,6 +168,7 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
       <div class="tcard pay">
         <div class="mini-pile" aria-hidden="true"><i style="--i:0"></i><i style="--i:1"></i><i style="--i:2"></i><i style="--i:3"></i><i style="--i:4"></i><i style="--i:5"></i><i style="--i:6"></i></div>
         <h3>You come back</h3>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "612k tokens, about $4.90 at list price" -->
         <p>Claude reads all of it again. For a 612k-token session, about $4.90 at list price.</p>
       </div>
     </div>
@@ -167,6 +180,7 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
   <div class="wrap">
     <div class="intro">
       <h2>It folds a session into buckets</h2>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "one line for each tool call" -->
       <p>Most of a long session is old tool output. ctxtree keeps one line for each tool call, groups the turns into
         stretches of work, and keeps the task you were on word for word.</p>
     </div>
@@ -196,6 +210,7 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
         words. Nothing was summed up or thrown away.</p>
     </div>
     <div class="unfold">
+      <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree search" -->
       <div class="drawer" role="img" aria-label="A search for timeout lights up one bucket, t9, out of eight.">
         <div class="searchbar"><span>$</span> ctxtree search 3f9a1c02 'timeout'</div>
         <div class="chips">
@@ -247,9 +262,12 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
   <div class="wrap">
     <div class="intro">
       <h2>Does Claude still know the old work?</h2>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "on five real sessions, an agent was asked 50 questions about earlier work" -->
       <p>We asked 50 questions about earlier work in five real sessions, and graded the answers blind.</p>
     </div>
     <div class="two">
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "Working from the folded view, with search and open: 49 answered right" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "Resuming the old session: 32 answered right" -->
       <figure class="chart">
         <p class="title">Right answers, out of 50</p>
         <p class="sub">Same questions, three ways</p>
@@ -263,6 +281,8 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
             <tr><td>Go back to the old session</td><td>32 of 50</td></tr><tr><td>The folded map alone</td><td>0 of 50</td></tr></table>
         </details>
       </figure>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "$3.39 against about $17 at list price" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "about a fifth" -->
       <figure class="chart">
         <p class="title">What the test cost, in total</p>
         <p class="sub">At list price, about a fifth as much</p>
@@ -277,6 +297,8 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
         </details>
       </figure>
     </div>
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "all 20 where nothing had been compacted, and 12 of 30 where compaction had dropped" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "answered 49 of 50 questions about earlier work" -->
     <p class="chart-note">Going back got all 20 right where nothing had been compacted, but only 12 of 30 where compaction had
       dropped older work. It's a small test, so take it as a good sign, not as proof.</p>
     <p class="needs-repo"><a class="star-link" href="https://github.com/ctxtree/ctxtree"><svg aria-hidden="true"><use href="#star"/></svg>It got 49 of 50. Your star would make it 50.</a></p>
@@ -299,12 +321,29 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
     </div>
     <div>
       <h2>The folding runs on your machine, for free</h2>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "reads Claude Code's logs" -->
       <p>ctxtree reads Claude Code's logs on your disk and folds them right there. You only pay for what the new session reads.</p>
       <div class="free">
         <div><b>0 tokens</b><span>to fold a session</span></div>
         <div><b>0 calls</b><span>to any server</span></div>
-        <div><b>Never</b><span>watches what you type</span></div>
-        <div><b>A few small files</b><span>it writes: your level, an opening, sizes, and titles if you ask</span></div>
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree fill on" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "add the history a message points at" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "once a session" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "nothing is sent anywhere but to Claude, with the message" -->
+        <!-- claim-source: none. Off unless set: fill_on() in ctxtree.py. It reads the message sent, from the prompt hook,
+             not keys: fill_hook(). ctxtree.py imports no network module; the fill writes its log in state_dir() (fill.log)
+             and its index in the cache (cached_nodes), and hands what it adds to Claude Code with the message. With the
+             fill off, fold_nudge and fold_waiting check only whether a message starts with a slash, and
+             plugin/hooks/register.ts whether a row starts with ctxtree's own fold. -->
+        <div><b>Off</b><span>unless you run <code>ctxtree fill on</code>. Then ctxtree reads each message once you send it, not as you type. It does this on your machine, to add the history a message points at. Nothing is sent anywhere but to Claude, with the message. With it off, ctxtree only checks how a message starts, so its tip to fold, shown once a session, skips commands like <code>/clear</code>.</span></div>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "titles if you ask" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the turns you set aside" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the sessions you keep" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "an index of the history it searches" -->
+        <!-- claim-source: none. The first message of a fresh start is the opening for resume and /clear. The small notes
+             are the sizes of fresh starts, the fold and nudge marks, the fill's log and the bench's files (state_dir() in
+             ctxtree.py). The index is written for the fill and for recall (cached_nodes in ctxtree.py). -->
+        <div><b>On your disk</b><span>it saves your settings, small notes, the first message of a fresh start, and titles if you ask. It also saves the turns you set aside, the sessions you keep, and an index of the history it searches.</span></div>
       </div>
     </div>
   </div>
@@ -313,6 +352,9 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
 <section>
   <div class="wrap">
     <div class="intro"><span class="badge">New in 0.2</span><h2>The cheap way, by default</h2></div>
+    <!-- claim-source: gh:ctxtree/ctxtree/CHANGELOG.md "Claude is told the dropped turns still open word for word" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/CHANGELOG.md "ctxtree statusline" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "give ctxtree a Codex session's id" -->
     <div class="newin">
       <div class="card"><h3><code>/clear</code> keeps the thread</h3><p>Clear a big session, and the fresh one is pointed at the buckets of the one you just cleared.</p></div>
       <div class="card"><h3>Compaction keeps receipts</h3><p>After Claude Code compacts, Claude is told the dropped turns still open word for word.</p></div>
@@ -326,10 +368,16 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
   <div class="wrap two" style="align-items:center">
     <div>
       <h2>You pick how much it holds</h2>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "works like Claude Code's effort setting" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "word for word and a map of the rest" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "ctxtree level high" -->
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "a size such as 30k works too" -->
       <p>It works like Claude Code's effort setting. The default, <b>auto</b>, holds the task you were on word for word and a
         map of the rest. Hold more, and Claude opens less later.</p>
       <p class="muted small">Change it with <code>ctxtree level high</code>. A size such as <code>30k</code> works too.</p>
     </div>
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "about 8k to 24k tokens" -->
+    <!-- claim-source: gh:ctxtree/ctxtree/README.md "hold about 2k, 8k, 24k, 64k tokens, or every turn" -->
     <div class="slider" role="img" aria-label="A slider with six settings: low 2k, medium 8k, auto 8k to 24k (the default), high 24k, xhigh 64k, max every turn.">
       <div class="rail"></div>
       <div class="stops">
@@ -349,6 +397,7 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
   <div class="wrap">
     <div class="band">
       <h2>See your number. It's one line.</h2>
+      <!-- claim-source: gh:ctxtree/ctxtree/README.md "pipx install ctxtree" -->
       <div class="copy"><code>pipx install ctxtree</code><button type="button">Copy</button></div>
       <p class="muted small" style="margin:0 0 18px">Then run <code>ctxtree report</code>.</p>
       <div class="cta">
@@ -365,6 +414,7 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
 <div class="wrap">
   <footer class="bottom">
     <div>
+      <!-- claim-source: npm:ctxtree#license "Apache-2.0" -->
       <p>ctxtree is a free CodeWheel tool. Apache-2.0.</p>
       <p>An independent tool for Claude Code. Not made by Anthropic.</p>
     </div>
