@@ -205,6 +205,12 @@ reply in 56 ms. It works in a session with a person at the prompt (a `claude -p`
 at a turn's end, so one very long turn can still pass the size. If a fold can't bring a session under the size, it
 stops there and doesn't fold at every turn.
 
+The size is read as each turn ends, so setting it, changing it or turning it off reaches a session that is already
+running, and one a `/clear` started. Before 0.2.19 it was read once, when Claude Code started, and a Claude Code runs
+for days: on the author's machine the size had been set for a day and none of seven running sessions, each over
+200k, had folded. A Claude Code that began before 0.2.19 still holds that older module: restart it once (`/exit`,
+then `ctxtree resume`).
+
 What you see in a terminal at a fold, of either kind: "Conversation compacted", then one line saying what was folded
 ("17 turns in 7 stretches of work, about 8k tokens"), then the last messages. The fold itself, hundreds of lines for a long
 session, is what Claude reads, and ctrl+o shows it whole. The desktop app and the editor extensions draw it as they

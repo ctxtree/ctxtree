@@ -737,7 +737,8 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertFalse(ctxtree.fold_compactions())
         said = run("fold")
         self.assertIn("A compaction leaves the session's fold, its newest messages whole after it", said)
-        self.assertIn("sessions that start after this", said)
+        self.assertIn("a session already running takes it up when its next turn ends", said)   # the module asks each time
+        self.assertIn("began before ctxtree 0.2.19", said)                 # one that holds the older module: restarted once
         self.assertTrue(ctxtree.fold_compactions())
         self.assertEqual(ctxtree.config_get("compact"), "fold")
         self.assertIn("the session's fold", run())
@@ -779,6 +780,26 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         run("summary")
         self.assertEqual(ctxtree.fold_at(), 0)  # compactions that don't fold: nothing folds by itself either
         self.assertIsNone(ctxtree.hook(start))
+
+    def test_the_module_asks_again_as_each_turn_ends_so_a_setting_reaches_a_session_already_running(self):
+        import contextlib, io
+        # Claude Code runs for days and a /clear starts a session with no start the module hears: asked once, at the
+        # start, the size never reached a session whose Claude Code began before it was set (2026-12-10: none of seven)
+        end = {"hook_event_name": "turn.complete", "transcript_path": self.path}
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["compact"])
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold"})           # no size yet: only when a compaction comes
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")   # and the session is known to fold
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["compact", "fold", "--at", "200k"])              # set while it runs
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 200000})
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["compact", "fold", "--at", "150k"])              # changed
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 150000})
+        os.environ.pop("CTXTREE_COMPACT")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["compact", "summary"])                           # turned off: the module is told nothing
+        self.assertIsNone(ctxtree.hook(end))
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["compact"])
 
     def test_a_session_started_by_a_clear_folds_too_when_the_one_cleared_did(self):
         # the module hears no start after a /clear; the classic start hook knows which session was cleared
@@ -1093,8 +1114,9 @@ class ThePluginsHooksModule(unittest.TestCase):
         self.assertIn("const FOLDED = '%s'" % ctxtree.FOLDED, src)
         # and it asks ctxtree.py beside the manifest, by the names module_hook answers to
         self.assertIn("`${$.plugin.root}/ctxtree.py`, 'hook'", src)
-        self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))), ["session.compact", "session.start"])
-        for name in ("session.start", "session.compact"):
+        self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))),
+                         ["session.compact", "session.start", "turn.complete"])
+        for name in ("session.start", "session.compact", "turn.complete"):
             self.assertIn('"%s"' % name, open(ctxtree.__file__, encoding="utf-8").read())
 
 

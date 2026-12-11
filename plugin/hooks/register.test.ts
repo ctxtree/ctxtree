@@ -116,7 +116,8 @@ test('a session start tells ctxtree the module is loaded there', async ($, on) =
   expect(asked).toEqual([{ transcript_path: '/logs/abc.jsonl', hook_event_name: 'session.start' }])
 })
 
-// The rolling fold: with a size told at the session's start, a turn that ends past it asks for a compaction.
+// The rolling fold: with a size set, a turn that ends past it asks for a compaction. The size is asked for as each
+// turn ends (ctxtree.py answers the start and a turn's end alike).
 
 const TURN = { answer: 'done', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer' } as const
 const sized = (tokens: number) => ({
@@ -128,7 +129,7 @@ test('past the size a turn\'s end folds; under it, in a subagent, or after an in
   let compactions = 0
   on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
   on('process.run', (_, e) =>
-    ran(JSON.parse(e.init?.stdin ?? '{}').hook_event_name === 'session.start' ? JSON.stringify({ compact: 'fold', fold_at: 200000 }) : ''),
+    ran(JSON.parse(e.init?.stdin ?? '{}').hook_event_name !== 'session.compact' ? JSON.stringify({ compact: 'fold', fold_at: 200000 }) : ''),
   )
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.usage', () => sized(tokens) as never)
@@ -162,7 +163,7 @@ test('a fold that leaves the session past the size ends the rolling there', asyn
   let compactions = 0
   on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
   on('process.run', (_, e) =>
-    ran(JSON.parse(e.init?.stdin ?? '{}').hook_event_name === 'session.start' ? JSON.stringify({ compact: 'fold', fold_at: 50000 }) : ''),
+    ran(JSON.parse(e.init?.stdin ?? '{}').hook_event_name !== 'session.compact' ? JSON.stringify({ compact: 'fold', fold_at: 50000 }) : ''),
   )
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.usage', () => sized(90000) as never) // never under 50k, whatever is folded
@@ -185,7 +186,7 @@ test('with no size told, or where a hook cannot compact, a turn ends as it alway
   on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
   on('process.run', (_, e) =>
     ran(
-      JSON.parse(e.init?.stdin ?? '{}').hook_event_name === 'session.start'
+      JSON.parse(e.init?.stdin ?? '{}').hook_event_name !== 'session.compact'
         ? JSON.stringify(size === undefined ? { compact: 'fold' } : { compact: 'fold', fold_at: size })
         : '',
     ),
@@ -210,6 +211,74 @@ test('with no size told, or where a hook cannot compact, a turn ends as it alway
   canCompact = true
   await $.turn.complete(TURN) // and the next turn's end tries again
   expect(compactions).toBe(1)
+})
+
+test('the size is asked for as each turn ends: set after the session began, changed, turned off', async ($, on) => {
+  // a Claude Code runs for days: asked once at its start, a size set later never reached it (2026-12-10: none of seven)
+  let told: Record<string, unknown> | null = { compact: 'fold' } // no size when the session starts
+  let tokens = 260000
+  let compactions = 0
+  const asked: unknown[] = []
+  on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
+  on('process.run', (_, e) => {
+    const event = JSON.parse(e.init?.stdin ?? '{}')
+    asked.push(event.hook_event_name)
+    return ran(event.hook_event_name === 'session.compact' || told === null ? '' : JSON.stringify(told))
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => sized(tokens) as never)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.compact', () => {
+    compactions += 1
+    return summary()
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(0) // past 200k, but no size is set
+  expect(asked).toEqual(['session.start', 'turn.complete'])
+
+  told = { compact: 'fold', fold_at: 200000 } // set while it runs
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(1)
+
+  tokens = 150000 // the fold brought it under
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(1)
+  told = { compact: 'fold', fold_at: 100000 } // a smaller size: past it now
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(2)
+
+  tokens = 400000
+  told = null // turned off (`ctxtree compact summary`): ctxtree says nothing, and nothing folds
+  await $.turn.complete(TURN)
+  told = { compact: 'fold' } // or the size alone taken off
+  await $.turn.complete(TURN)
+  expect(compactions).toBe(2)
+})
+
+test('a fold that left one session past the size does not end the rolling in the next (a /clear)', async ($, on) => {
+  let log = '/logs/first.jsonl'
+  let compactions = 0
+  on('session.info', () => ({ value: { transcriptPath: log } }))
+  on('process.run', (_, e) =>
+    ran(JSON.parse(e.init?.stdin ?? '{}').hook_event_name !== 'session.compact' ? JSON.stringify({ compact: 'fold', fold_at: 50000 }) : ''),
+  )
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => sized(90000) as never)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.compact', () => {
+    compactions += 1
+    return summary()
+  })
+
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 3; i += 1) await $.turn.complete(TURN)
+  expect(compactions).toBe(1) // the first session: folded once, still past the size, left alone
+
+  log = '/logs/second.jsonl' // a /clear: another session in the same Claude Code, with no start this module hears
+  for (let i = 0; i < 3; i += 1) await $.turn.complete(TURN)
+  expect(compactions).toBe(2) // it folds once too
 })
 
 // The fold's row on screen: one line on a terminal, the whole of it wherever a row is drawn in full.

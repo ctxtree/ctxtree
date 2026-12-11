@@ -1100,8 +1100,11 @@ def inplace_note(sid, **what):
 
 def module_hook(event, now=None):
     """What the plugin's hooks module is told (hooks/register.ts: Claude Code runs it where it runs plugins' modules;
-    the classic hooks, which every version runs, are `hook`). At a session's start: whether compactions are folded,
-    and ctxtree learns that the module is loaded in that session (`status --json` then says so). At a compaction:
+    the classic hooks, which every version runs, are `hook`). At a session's start, and again as each of its turns
+    ends: whether compactions are folded and past what size it folds by itself, as they are set now; and ctxtree
+    learns that the module is loaded in that session (`status --json` then says so). Asked again because a Claude
+    Code runs for days: a setting made after it began, and a session a /clear started in it, are reached at the next
+    turn's end, and turning the fold off stops a session already running. At a compaction:
     the fold that stands in its place and the row from which the newest messages stay whole, or, of a summary
     computed ahead of time, that none is needed. Nothing when `compact = fold` is not set: the engine then compacts
     as it always did."""
@@ -1109,8 +1112,9 @@ def module_hook(event, now=None):
     sid = str(event.get("session_id") or os.path.basename(path)[:-len(".jsonl")])
     if not fold_compactions() or not sid:
         return None
-    if event.get("hook_event_name") == "session.start":
-        inplace_note(sid, ready=int(now))
+    if event.get("hook_event_name") in ("session.start", "turn.complete"):
+        if event.get("hook_event_name") == "session.start" or not inplace(sid).get("ready"):
+            inplace_note(sid, ready=int(now))
         return dict({"compact": "fold"}, **({"fold_at": fold_at()} if fold_at() else {}))
     if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
         return {"skip": "ctxtree folds this conversation in place of a summary, so none is computed ahead of time"}
@@ -2269,7 +2273,7 @@ def hook(event, now=None):
     earlier work is kept and how to search it. After a compaction: that every compacted turn still opens. After /clear
     on a big session: its folded map, for Claude to read if the work carries on. Otherwise nothing."""
     now = now or time.time()
-    if event.get("hook_event_name") in ("session.start", "session.compact"):  # from the plugin's hooks module
+    if event.get("hook_event_name") in ("session.start", "turn.complete", "session.compact"):  # from the hooks module
         return module_hook(event, now)
     if event.get("hook_event_name") == "UserPromptSubmit":
         out = fill_hook(event, now) or {}
@@ -3346,9 +3350,11 @@ def main(argv):
             if on else "Claude Code's summary, as it always did, and Claude is told the dropped turns still open",
             " (CTXTREE_COMPACT)" if os.environ.get("CTXTREE_COMPACT") else ""))
         if a.what == "fold" or (on and not a.what):
-            print("It works in sessions that start after this, where Claude Code runs the plugin's hooks module (it did "
-                  "on 2.1.327 and later; older ones compact as before). `%s status --json` says \"compact\": \"fold\" "
-                  "for a session it holds in. %s compact summary turns it off." % (YOU, YOU))
+            print("It works where Claude Code runs the plugin's hooks module (it did on 2.1.327 and later; older ones "
+                  "compact as before), and a session already running takes it up when its next turn ends. A Claude Code "
+                  "that began before ctxtree 0.2.19 holds the module that read this once, at its start: restart it once "
+                  "(/exit, then `%s resume`). `%s status --json` says \"compact\": \"fold\" for a session it holds in. "
+                  "%s compact summary turns it off." % (YOU, YOU, YOU))
             at = fold_at()
             print("A session also folds by itself once its window passes %dk tokens at the end of a turn%s. `%s compact "
                   "fold --at off` leaves that to when a compaction comes." % (
