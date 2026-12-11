@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.2.19 (unreleased)
+## 0.2.19 (2026-12-10)
 
 - **The size to fold at reaches a session that is already running.** `ctxtree compact fold --at 200k` has a session
   fold by itself once its window passes that size at a turn's end. The plugin's hooks module read the size once,
