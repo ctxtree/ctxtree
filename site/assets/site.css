@@ -355,6 +355,8 @@ footer.bottom a { color: var(--muted); }
 .free div { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; box-shadow: var(--shadow); }
 .free b { display: block; font: 400 1.6rem/1.1 "DM Serif Display", Georgia, serif; color: var(--accent); }
 .free span { display: block; font-size: 0.88rem; line-height: 1.5; color: var(--muted); }
+.free code { white-space: nowrap; }
+.free div:nth-child(n+3) { grid-column: 1 / -1; }
 
 /* new in 0.2 */
 .newin { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
@@ -379,5 +381,4 @@ footer.bottom a { color: var(--muted); }
   .chips { grid-template-columns: repeat(2, 1fr); transform: none; padding: 0; }
   .chip.hit { transform: translateY(-4px); }
   .free { grid-template-columns: 1fr 1fr; }
-  .free div:nth-child(n+3) { grid-column: 1 / -1; }
 }
