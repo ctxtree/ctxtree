@@ -3,6 +3,28 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.2.19 (unreleased)
+
+- **The size to fold at reaches a session that is already running.** `ctxtree compact fold --at 200k` has a session
+  fold by itself once its window passes that size at a turn's end. The plugin's hooks module read the size once,
+  when Claude Code started, and a Claude Code runs for days: `/clear` starts a session in the same one. So a size set
+  later never reached it. On the author's machine it had been set for a day, and none of seven running sessions,
+  each between 234k and 833k tokens, had folded. Now the module asks for the size as each turn ends:
+  - a size set, or changed, while a session runs holds from its next turn's end, also in a session a `/clear` started;
+  - turning the fold off (`compact summary`, or `--at off`) stops a session that is already running;
+  - a fold that could not bring one session under the size no longer ends the folding for later sessions in the same
+    Claude Code;
+  - `ctxtree status --json` says `"compact": "fold"` for a session a `/clear` started (it said nothing).
+  Tried live on Claude Code 2.1.340: no size when it began and no fold at 82k; the size set while it ran, and the
+  next turn's end folded it; a `/clear`, and the new session folded too; the fold turned off, and a turn ending at
+  114k left it alone. **A Claude Code that began before 0.2.19 still holds the older module: restart it once**
+  (`/exit`, then `ctxtree resume`); `ctxtree compact` says so.
+- **`erase` has runwatch forget the session too.** runwatch (an optional session watcher) keeps each turn's last
+  reply in its own event log, and an erase of the session's log did not reach it: in 0.2.18's trial the erased words
+  were still there. runwatch 1.6.4 has `runwatch forget <session>`, and `ctxtree erase ... --yes` now calls it once
+  the log is rewritten. What `erase` prints says that runwatch's record is cleared, or, with an older runwatch, that
+  it still holds the words and which command to run. Without runwatch nothing changes.
+
 ## 0.2.18 (2026-12-10)
 
 - **`erase` takes the turn's words and nothing else, and follows them where they went.** 0.2.17's erase had been

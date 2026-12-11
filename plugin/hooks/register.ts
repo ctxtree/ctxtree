@@ -12,7 +12,10 @@ import type { EngineInterface, Register } from 'claude-code'
 //
 // With a size set (`ctxtree compact fold --at 200k`) it also folds by itself: when a turn ends with the window past
 // that size, it asks the engine to compact, and answers that compaction as any other. Only in a session where this
-// module is loaded, so a session that couldn't fold is never compacted for it.
+// module is loaded, so a session that couldn't fold is never compacted for it. The size is asked for as each turn
+// ends, not once: a Claude Code runs for days, and a /clear starts a session in it with no start this module hears,
+// so a size read at the start never reached a session whose Claude Code began before it was set, and turning the
+// fold off did not stop one already running.
 //
 // On a terminal the fold's row is drawn as one line: its hundreds of lines are for the model to read, and the
 // transcript view (ctrl+o) still shows them all.
@@ -55,36 +58,43 @@ async function tell($: EngineInterface, event: Record<string, unknown>): Promise
 }
 
 export const register: Register = on => {
-  // The size, in tokens, past which this session folds by itself when a turn ends; 0: only when a compaction comes.
-  let foldAt = 0
-  // True from a fold of that kind until a turn ends under the size again.
-  let isJustFolded = false
+  // The session, and the size, a fold by itself was last asked for at: until a turn there ends under the size again.
+  let foldedAt = ''
+  // The session, and the size, where such a fold left it past the size: it can't get under it, so no turn's end
+  // folds there again. Another session in this Claude Code (a /clear), or another size, starts anew.
+  let endedAt = ''
 
   // ctxtree learns that this module is loaded in the session: `ctxtree status --json` then says a compaction folds.
-  // (A session that a /clear starts is told by the plugin's classic start hook, which knows the one it came from.)
   on('session.start', async ($, e, next) => {
     const out = await next(e)
-    const told = await tell($, { hook_event_name: 'session.start' }).catch((): Told => ({}))
-    foldAt = typeof told.fold_at === 'number' && told.fold_at > 0 ? told.fold_at : 0
+    await tell($, { hook_event_name: 'session.start' }).catch((): Told => ({}))
     return out
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
     const out = await next(e)
     // the main conversation's own turns, ended by an answer: not a subagent's, an interrupt, a refusal or an error
-    if (foldAt <= 0 || e.agentId !== undefined || e.isAborted || e.reason === 'error' || e.reason === 'refusal') return out
+    if (e.agentId !== undefined || e.isAborted || e.reason === 'error' || e.reason === 'refusal') return out
     try {
+      // the size as it is set now; 0: this session folds only when a compaction comes
+      const told = await tell($, { hook_event_name: 'turn.complete' })
+      const foldAt = typeof told.fold_at === 'number' && told.fold_at > 0 ? told.fold_at : 0
+      if (foldAt <= 0) return out
+      const here = `${(await $.session.info()).transcriptPath} at ${foldAt}`
       const tokens = (await $.session.usage()).context.tokens ?? 0
       if (tokens < foldAt) {
-        isJustFolded = false
-      } else if (isJustFolded) {
-        foldAt = 0 // a fold left it past the size: it can't get under it, so stop here and not fold at every turn
+        if (foldedAt === here) foldedAt = ''
+        if (endedAt === here) endedAt = ''
+      } else if (endedAt === here) {
+        // past the size, and a fold could not bring it under: left alone
+      } else if (foldedAt === here) {
+        endedAt = here // a fold left it past the size: stop here and not fold at every turn
       } else {
-        isJustFolded = true
+        foldedAt = here
         await $.session.compact()
       }
     } catch {
-      isJustFolded = false // a headless run can't compact from a hook: passed by, and tried at the next turn's end
+      foldedAt = '' // a headless run can't compact from a hook: passed by, and tried at the next turn's end
     }
     return out
   }).catch(($, e, next) => next(e))

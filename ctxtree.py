@@ -1100,8 +1100,11 @@ def inplace_note(sid, **what):
 
 def module_hook(event, now=None):
     """What the plugin's hooks module is told (hooks/register.ts: Claude Code runs it where it runs plugins' modules;
-    the classic hooks, which every version runs, are `hook`). At a session's start: whether compactions are folded,
-    and ctxtree learns that the module is loaded in that session (`status --json` then says so). At a compaction:
+    the classic hooks, which every version runs, are `hook`). At a session's start, and again as each of its turns
+    ends: whether compactions are folded and past what size it folds by itself, as they are set now; and ctxtree
+    learns that the module is loaded in that session (`status --json` then says so). Asked again because a Claude
+    Code runs for days: a setting made after it began, and a session a /clear started in it, are reached at the next
+    turn's end, and turning the fold off stops a session already running. At a compaction:
     the fold that stands in its place and the row from which the newest messages stay whole, or, of a summary
     computed ahead of time, that none is needed. Nothing when `compact = fold` is not set: the engine then compacts
     as it always did."""
@@ -1109,8 +1112,9 @@ def module_hook(event, now=None):
     sid = str(event.get("session_id") or os.path.basename(path)[:-len(".jsonl")])
     if not fold_compactions() or not sid:
         return None
-    if event.get("hook_event_name") == "session.start":
-        inplace_note(sid, ready=int(now))
+    if event.get("hook_event_name") in ("session.start", "turn.complete"):
+        if event.get("hook_event_name") == "session.start" or not inplace(sid).get("ready"):
+            inplace_note(sid, ready=int(now))
         return dict({"compact": "fold"}, **({"fold_at": fold_at()} if fold_at() else {}))
     if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
         return {"skip": "ctxtree folds this conversation in place of a summary, so none is computed ahead of time"}
@@ -1561,6 +1565,25 @@ def erase_write(path, lines, new):
             f.write(new[i])
 
 
+def runwatch_exe():
+    """The command of runwatch (an optional session watcher), or None without it"""
+    exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
+    return exe if os.path.isfile(exe) else None
+
+
+def runwatch_forget(sid):
+    """Have runwatch take a session's words out of its own records: it keeps each turn's last reply in its event log,
+    which an erase of the session's log does not reach. True when it did, False when it could not (one before 1.6.4
+    has no `forget`), None without runwatch."""
+    exe = runwatch_exe()
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, "forget", sid, "--quiet"], capture_output=True, text=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def erase_shape(s):
     """What must not change when words go: the turns, who began each and where, their tool calls, and the stretches
     of work"""
@@ -1714,7 +1737,7 @@ def erase(s, node, why="", yes=False, now=None):
     out = {"done": False, "session": s.id, "node": node, "first": first.node, "last": last.node, "why": why, "rows": rows,
            "copies": copies, "subagents": sum(1 for _, n, _ in logs.values() if n), "history": len(hist_new),
            "outputs": len(outputs), "chars": sum(len(x) for x in found), "also": also,
-           "later": [s.turns[n - 1].node for n in later]}
+           "later": [s.turns[n - 1].node for n in later], "watched": bool(runwatch_exe()), "runwatch": None}
     if not yes:
         return out
     erase_write(s.path, lines, new)
@@ -1765,7 +1788,7 @@ def erase(s, node, why="", yes=False, now=None):
     if os.path.exists(opening):
         fresh = Session(s.path)
         write_opening(fresh, budget(level_in_force(), fresh))
-    return dict(out, done=True)
+    return dict(out, done=True, runwatch=runwatch_forget(s.id))  # another tool's own record of the session, last
 
 
 def say_erase(r):
@@ -1784,6 +1807,12 @@ def say_erase(r):
             "background command ended): the rest of %s is its own to erase."
             % (" and ".join(filter(None, [", ".join(later[:-1]), later[-1]])), "that turn" if len(later) == 1 else
                "those turns") if later else "")
+    watch = ("" if not r.get("watched") else
+             "\nrunwatch's own record of the session would be cleared too (`runwatch forget`)." if not r["done"] else
+             "\nrunwatch's own record of the session is cleared too (`runwatch forget`): not what it had already sent "
+             "off this machine (an alert)." if r.get("runwatch") else
+             "\nrunwatch still holds its own record of the session (each turn's last reply): `runwatch forget %s` did "
+             "not go through (it needs runwatch 1.6.4 or later). Run it yourself." % r["session"])
     reach = ("\nNot reached: what a running session still holds in its window, summaries and titles made from the "
              "words, other sessions' logs, files the turn wrote, and what another tool recorded of the session (a hook "
              "that keeps what was said).")
@@ -1791,11 +1820,11 @@ def say_erase(r):
         return "Nothing left to erase at %s in %s: its words are already gone.%s" % (r["node"], r["session"][:8], also)
     if r["done"]:
         return ("Erased %s in %s: %s, about %s characters. In their place: %s\nEvery row keeps its place and its "
-                "ids, so the session reads as it did around it.%s%s%s" % (
-                    r["node"], r["session"][:8], what, format(r["chars"], ","), r["why"], back, also, reach))
+                "ids, so the session reads as it did around it.%s%s%s%s" % (
+                    r["node"], r["session"][:8], what, format(r["chars"], ","), r["why"], back, also, watch, reach))
     return ("This would erase %s (%s) in %s: %s, about %s characters. It cannot be undone: nothing is kept anywhere to "
-            "bring the words back.%s%s%s\nTo do it: %s erase %s %s \"%s\" --yes" % (
-                r["node"], one, r["session"][:8], what, format(r["chars"], ","), back, also, reach, YOU, r["session"][:8],
+            "bring the words back.%s%s%s%s\nTo do it: %s erase %s %s \"%s\" --yes" % (
+                r["node"], one, r["session"][:8], what, format(r["chars"], ","), back, also, watch, reach, YOU, r["session"][:8],
                 r["node"], r["why"]))
 
 
@@ -2244,7 +2273,7 @@ def hook(event, now=None):
     earlier work is kept and how to search it. After a compaction: that every compacted turn still opens. After /clear
     on a big session: its folded map, for Claude to read if the work carries on. Otherwise nothing."""
     now = now or time.time()
-    if event.get("hook_event_name") in ("session.start", "session.compact"):  # from the plugin's hooks module
+    if event.get("hook_event_name") in ("session.start", "turn.complete", "session.compact"):  # from the hooks module
         return module_hook(event, now)
     if event.get("hook_event_name") == "UserPromptSubmit":
         out = fill_hook(event, now) or {}
@@ -3321,9 +3350,11 @@ def main(argv):
             if on else "Claude Code's summary, as it always did, and Claude is told the dropped turns still open",
             " (CTXTREE_COMPACT)" if os.environ.get("CTXTREE_COMPACT") else ""))
         if a.what == "fold" or (on and not a.what):
-            print("It works in sessions that start after this, where Claude Code runs the plugin's hooks module (it did "
-                  "on 2.1.327 and later; older ones compact as before). `%s status --json` says \"compact\": \"fold\" "
-                  "for a session it holds in. %s compact summary turns it off." % (YOU, YOU))
+            print("It works where Claude Code runs the plugin's hooks module (it did on 2.1.327 and later; older ones "
+                  "compact as before), and a session already running takes it up when its next turn ends. A Claude Code "
+                  "that began before ctxtree 0.2.19 holds the module that read this once, at its start: restart it once "
+                  "(/exit, then `%s resume`). `%s status --json` says \"compact\": \"fold\" for a session it holds in. "
+                  "%s compact summary turns it off." % (YOU, YOU, YOU))
             at = fold_at()
             print("A session also folds by itself once its window passes %dk tokens at the end of a turn%s. `%s compact "
                   "fold --at off` leaves that to when a compaction comes." % (

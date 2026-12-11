@@ -737,7 +737,8 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertFalse(ctxtree.fold_compactions())
         said = run("fold")
         self.assertIn("A compaction leaves the session's fold, its newest messages whole after it", said)
-        self.assertIn("sessions that start after this", said)
+        self.assertIn("a session already running takes it up when its next turn ends", said)   # the module asks each time
+        self.assertIn("began before ctxtree 0.2.19", said)                 # one that holds the older module: restarted once
         self.assertTrue(ctxtree.fold_compactions())
         self.assertEqual(ctxtree.config_get("compact"), "fold")
         self.assertIn("the session's fold", run())
@@ -779,6 +780,26 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         run("summary")
         self.assertEqual(ctxtree.fold_at(), 0)  # compactions that don't fold: nothing folds by itself either
         self.assertIsNone(ctxtree.hook(start))
+
+    def test_the_module_asks_again_as_each_turn_ends_so_a_setting_reaches_a_session_already_running(self):
+        import contextlib, io
+        # Claude Code runs for days and a /clear starts a session with no start the module hears: asked once, at the
+        # start, the size never reached a session whose Claude Code began before it was set (2026-12-10: none of seven)
+        end = {"hook_event_name": "turn.complete", "transcript_path": self.path}
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["compact"])
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold"})           # no size yet: only when a compaction comes
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")   # and the session is known to fold
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["compact", "fold", "--at", "200k"])              # set while it runs
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 200000})
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["compact", "fold", "--at", "150k"])              # changed
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 150000})
+        os.environ.pop("CTXTREE_COMPACT")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["compact", "summary"])                           # turned off: the module is told nothing
+        self.assertIsNone(ctxtree.hook(end))
+        self.assertIsNone(ctxtree.status_of(self.path, "auto")["compact"])
 
     def test_a_session_started_by_a_clear_folds_too_when_the_one_cleared_did(self):
         # the module hears no start after a /clear; the classic start hook knows which session was cleared
@@ -1093,8 +1114,9 @@ class ThePluginsHooksModule(unittest.TestCase):
         self.assertIn("const FOLDED = '%s'" % ctxtree.FOLDED, src)
         # and it asks ctxtree.py beside the manifest, by the names module_hook answers to
         self.assertIn("`${$.plugin.root}/ctxtree.py`, 'hook'", src)
-        self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))), ["session.compact", "session.start"])
-        for name in ("session.start", "session.compact"):
+        self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))),
+                         ["session.compact", "session.start", "turn.complete"])
+        for name in ("session.start", "session.compact", "turn.complete"):
             self.assertIn('"%s"' % name, open(ctxtree.__file__, encoding="utf-8").read())
 
 
@@ -1771,6 +1793,9 @@ class Fill(unittest.TestCase):
         codex = mock.patch.object(ctxtree, "CODEX", os.path.join(self.dir.name, "no-codex"))  # never this machine's
         codex.start()
         self.addCleanup(codex.stop)
+        watcher = mock.patch.object(ctxtree, "runwatch_exe", return_value=None)                # nor its runwatch
+        watcher.start()
+        self.addCleanup(watcher.stop)
         self.where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(APP)))
         os.makedirs(self.where)
         key = "sk-ant-" + "q1W2e3R4t5" * 4
@@ -3530,6 +3555,48 @@ class EraseLive(unittest.TestCase):
         self.assertEqual([(t.n, t.who) for t in s.turns], [(1, "you"), (2, "you"), (3, "peer"), (4, "task"), (5, "you")])
         ctxtree.erase(s, "t3", "the reply to the hand-back", yes=True)
         self.assertEqual(Erase.everything(self).count(self.KEY.encode()), 0)
+
+    def test_runwatch_clears_its_own_record_of_the_session_with_it(self):
+        from unittest import mock
+        # runwatch (an optional session watcher) keeps each turn's last reply in its own event log: asked to forget
+        asked = []
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree, "runwatch_forget", side_effect=lambda sid: asked.append(sid) or True):
+            plan = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake")
+            self.assertEqual((asked, plan["watched"], plan["runwatch"]), ([], True, None))   # nothing without the yes
+            self.assertIn("runwatch's own record of the session would be cleared too", ctxtree.say_erase(plan))
+            done = ctxtree.erase(ctxtree.Session(self.path), "t1", "a password pasted by mistake", yes=True)
+        self.assertEqual((asked, done["runwatch"]), ([self.sid], True))
+        self.assertIn("runwatch's own record of the session is cleared too", ctxtree.say_erase(done))
+        # one that cannot (before 1.6.4 it has no `forget`): the person is told what still holds it, and the command
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree, "runwatch_forget", return_value=False):
+            done = ctxtree.erase(ctxtree.Session(self.path), "t3", "the reply to the hand-back", yes=True)
+        self.assertIs(done["runwatch"], False)
+        self.assertIn("runwatch forget %s" % self.sid, ctxtree.say_erase(done))
+        # and without runwatch, not a word of it
+        os.utime(self.path, (time.time() - 3600, time.time() - 3600))
+        done = ctxtree.erase(ctxtree.Session(self.path), "t5", "the last of it", yes=True)
+        self.assertEqual((done["watched"], done["runwatch"]), (False, None))
+        self.assertNotIn("runwatch", ctxtree.say_erase(done))
+
+    def test_asking_runwatch_to_forget(self):
+        from unittest import mock
+        ran = []
+
+        def run(args, **more):
+            ran.append(args)
+            return mock.Mock(returncode=0 if args[2] == self.sid else 2)   # 2: a command it does not know, a bad id
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree.subprocess, "run", side_effect=run):
+            self.assertIs(ctxtree.runwatch_forget(self.sid), True)
+            self.assertIs(ctxtree.runwatch_forget("another"), False)
+        self.assertEqual(ran[0], ["/opt/bin/runwatch", "forget", self.sid, "--quiet"])
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/opt/bin/runwatch"), \
+                mock.patch.object(ctxtree.subprocess, "run", side_effect=OSError("gone")):
+            self.assertIs(ctxtree.runwatch_forget(self.sid), False)
+        self.assertIsNone(ctxtree.runwatch_forget(self.sid))               # none installed: nothing is run
+        self.assertEqual(len(ran), 2)
 
     def test_only_its_own_line_of_the_prompt_history_goes(self):
         def shown():

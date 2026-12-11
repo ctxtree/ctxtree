@@ -10,7 +10,8 @@ A fresh session starts with /clear, and a fold makes that clear lossless.
 there is a shorter way, and you tell the user so: they type `/compact`, and this session goes on from its own fold,
 with its newest messages whole after it. No `/clear`, no new session, no note to write, and every turn still opens.
 Stop there unless they want a fresh session anyway. If it says `"compact": null`, a compaction would summarize: go on
-with the steps below. (`ctxtree compact fold` turns folding in place on for sessions that start after it.)
+with the steps below. (`ctxtree compact fold` turns folding in place on: a running session takes it up when its next turn ends, unless
+its Claude Code began before ctxtree 0.2.19 and has not been restarted since.)
 
 1. If the session holds a decision or a lead that must outlive the note below, pin its node (`ctxtree pin <node>`), or
    write it where the project keeps its notes.
