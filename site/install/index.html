@@ -218,9 +218,12 @@ Starting fresh: about 52k tokens, $0.42 at list price, against $4.90 to go back.
         <!-- claim-source: https://pipx.pypa.io/stable/how-to/manage-installed-apps.html "pipx uninstall" -->
         <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.config/ctxtree" -->
         <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.local/state/ctxtree" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.local/share/ctxtree" -->
         <!-- claim-source: gh:ctxtree/ctxtree/README.md "~/.cache/ctxtree" -->
-        <p><code>pipx uninstall ctxtree</code>, then delete <code>~/.config/ctxtree</code>, <code>~/.local/state/ctxtree</code> and
-          <code>~/.cache/ctxtree</code>.</p>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the sessions you keep" -->
+        <p>Uninstall it, then delete its folders. That deletes the sessions you keep, too.</p>
+        <div class="copy wrap"><code>pipx uninstall ctxtree</code><button type="button">Copy</button></div>
+        <div class="copy wrap"><code>rm -rf ~/.config/ctxtree ~/.local/state/ctxtree ~/.local/share/ctxtree ~/.cache/ctxtree</code><button type="button">Copy</button></div>
       </div>
     </div>
     <p class="needs-repo" style="margin:28px 0 64px">Something not working? <a href="https://github.com/ctxtree/ctxtree/issues">Tell us on GitHub</a>.

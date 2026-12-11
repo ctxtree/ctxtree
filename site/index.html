@@ -326,8 +326,21 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
       <div class="free">
         <div><b>0 tokens</b><span>to fold a session</span></div>
         <div><b>0 calls</b><span>to any server</span></div>
-        <div><b>Never</b><span>watches what you type</span></div>
-        <div><b>A few small files</b><span>it writes: your level, an opening, sizes, and titles if you ask</span></div>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "off by default" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree fill on" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "reads each message on your machine, to find the history it points at" -->
+        <!-- claim-source: none. Off unless set: fill_on() in ctxtree.py. With the fill off, the prompt hook looks only at
+             whether a message starts with a slash (fold_nudge and fold_waiting in ctxtree.py), and
+             plugin/hooks/register.ts at whether it starts with a fold. -->
+        <div><b>Off by default</b><span>the fill, which reads what you type. Turn it on with <code>ctxtree fill on</code>, and it reads each message on your machine, to find the history it points at. With it off, ctxtree only checks how a message starts.</span></div>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "titles if you ask" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the turns you set aside" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the sessions you keep" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "an index of the history it searches" -->
+        <!-- claim-source: none. The first message of a fresh start is the opening for resume and /clear. The small notes
+             are the sizes of fresh starts, the fold and nudge marks, the fill's log and the bench's files (state_dir() in
+             ctxtree.py). The index is written for the fill and for recall (cached_nodes in ctxtree.py). -->
+        <div><b>On your disk</b><span>it saves your settings, small notes, the first message of a fresh start, and titles if you ask. It also saves the turns you set aside, the sessions you keep, and an index of the history it searches.</span></div>
       </div>
     </div>
   </div>
