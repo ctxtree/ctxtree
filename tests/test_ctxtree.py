@@ -4350,3 +4350,260 @@ class ClearLeavesATrail(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             ctxtree.main(["folds", "--json"])
         self.assertTrue(json.loads(out.getvalue())[0]["went_on"])
+
+
+class Health(unittest.TestCase):
+    """`ctxtree health` says, for each session a Claude Code runs on this machine, whether ctxtree is hooked up in it:
+    which process runs it and whether that began before the hooks last changed, which hooks were seen there, which
+    ctxtree they call against the newest on the machine, and whether it folds in place. A check reads this, and not
+    ctxtree's state files."""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.claude = os.path.join(self.dir.name, "claude")
+        self.root = os.path.join(self.claude, "projects")
+        self.folder = os.path.join(self.root, ctxtree.folder_key(APP))
+        self.plugin = os.path.join(self.dir.name, "plugin")
+        os.makedirs(self.folder)
+        os.makedirs(os.path.join(self.plugin, "hooks"))
+        self.now = time.time()
+        for n in ("hooks.json", "register.ts"):
+            self.write(os.path.join(self.plugin, "hooks", n), "as first installed", self.now - 86400)
+        env = {k: os.path.join(self.dir.name, k) for k in ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")}
+        patches = [mock.patch.object(ctxtree, "ROOT", self.root),
+                   mock.patch.dict(os.environ, dict(env, CTXTREE_LEVEL="", CLAUDE_CODE_SESSION_ID="", CTXTREE_COMPACT="fold",
+                                                    CTXTREE_FOLD_AT="", CLAUDE_PLUGIN_ROOT=self.plugin,
+                                                    CTXTREE_NUDGE="off")),
+                   mock.patch.object(ctxtree.os, "getcwd", return_value=APP)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.dir.cleanup)
+        os.environ.pop("CLAUDE_PID", None)
+        known = mock.patch.object(ctxtree, "processes_known", lambda: True)  # as on Linux and macOS, on any system
+        known.start()
+        self.addCleanup(known.stop)
+        self.sid = "aaaa1111-0000-4000-8000-000000000001"
+        self.other = "bbbb2222-0000-4000-8000-000000000002"
+        self.path = os.path.join(self.folder, self.sid + ".jsonl")
+        write_session(self.path, [dict(human("make the dock badge count the agents", 0), cwd=APP),
+                                  says("m1", "padding " * 400, 1), says("m2", "Done.", 2)])
+
+    def write(self, path, text, at=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        if at:
+            os.utime(path, (at, at))
+
+    def began(self, **when):
+        """Claude Code processes as made up here: {pid: when each began}; any other pid is not running"""
+        from unittest import mock
+        p = mock.patch.object(ctxtree, "process_began", lambda pid: {str(k)[1:]: v for k, v in when.items()}.get(str(pid)))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def listed(self, pid, sid=None, began=None, version="2.1.340"):
+        """A session as Claude Code's own list of the running ones holds it (~/.claude/sessions/<pid>.json)"""
+        self.write(os.path.join(self.claude, "sessions", "%d.json" % pid), json.dumps(
+            {"pid": pid, "sessionId": sid or self.sid, "cwd": APP, "version": version, "kind": "interactive",
+             "startedAt": int((began or self.now - 3600) * 1000)}))
+
+    def hook(self, name, pid, sid=None, at=None, **more):
+        from unittest import mock
+        sid = sid or self.sid
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": str(pid)}):
+            return ctxtree.hook(dict({"hook_event_name": name, "session_id": sid, "cwd": APP,
+                                      "transcript_path": os.path.join(self.folder, sid + ".jsonl")}, **more),
+                                now=at or self.now) or {}
+
+    def installed(self, version, cached=(), listed=None, updated=None):
+        """ctxtree as a marketplace install: the version switched on, those downloaded, and the marketplace's own"""
+        plugins = os.path.join(self.claude, "plugins")
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(updated or self.now - 7 * 86400))
+        self.write(os.path.join(plugins, "installed_plugins.json"), json.dumps({"version": 2, "plugins": {
+            "sawbuck-reins@sawbuck": [{"scope": "user", "version": "9.9.9", "lastUpdated": stamp}],
+            "ctxtree@ctxtree": [{"scope": "user", "version": version, "lastUpdated": stamp,
+                                 "installPath": os.path.join(plugins, "cache", "ctxtree", "ctxtree", version)}]}}))
+        for v in (version,) + tuple(cached):
+            os.makedirs(os.path.join(plugins, "cache", "ctxtree", "ctxtree", v), exist_ok=True)
+        os.makedirs(os.path.join(plugins, "cache", "sawbuck", "sawbuck-reins", "9.9.9"), exist_ok=True)
+        for n in ("hooks.json", "register.ts"):  # the plugin itself, as that version has it
+            self.write(os.path.join(plugins, "cache", "ctxtree", "ctxtree", version, "hooks", n), "as first installed",
+                       self.now - 86400)
+        if listed:
+            self.write(os.path.join(plugins, "marketplaces", "ctxtree", ".claude-plugin", "marketplace.json"),
+                       json.dumps({"name": "ctxtree", "plugins": [{"name": "ctxtree", "version": listed}]}))
+        return os.path.join(plugins, "cache", "ctxtree", "ctxtree", version)
+
+    def test_a_live_session_says_what_runs_in_it(self):
+        self.began(p901=self.now - 3600)
+        self.listed(901)
+        self.hook("SessionStart", 901, source="startup", at=self.now - 3500)
+        self.hook("turn.complete", 901, at=self.now - 60)   # the hooks module, as a turn ends
+        self.hook("Stop", 901, at=self.now - 59)            # and the classic turn-end hook
+        rows = ctxtree.health(now=self.now)
+        self.assertEqual([r["session"] for r in rows], [self.sid])
+        r = rows[0]
+        self.assertEqual((r["pid"], r["cwd"], r["claude"]), (901, APP, "2.1.340"))
+        self.assertEqual((r["began"], r["hooks"]), (int(self.now - 3600), "current"))
+        self.assertEqual((r["start_hook"], r["module"], r["stop_hook"]),
+                         (int(self.now - 3500), int(self.now - 60), int(self.now - 59)))
+        self.assertEqual((r["runs"], r["version"]), (ctxtree.__version__, ctxtree.__version__))
+        self.assertEqual((r["compact"], r["compact_why"], r["config"]), ("fold", None, {"compact": "fold", "fold_at": None}))
+        self.assertEqual((r["installed"], r["newest"], r["update"]), (None, None, None))  # no marketplace install here
+        self.assertEqual((r["problems"], r["ok"]), ([], True))
+        self.assertEqual(r["window"], ctxtree.tail(self.path)["window"])  # as the end of its log has it
+
+    def test_an_old_claude_code_is_told_from_claude_codes_own_list_with_no_hook_ever_seen(self):
+        self.began(p902=self.now - 3600)
+        self.listed(902)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 600)
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["pid"], r["hooks"], r["hooks_changed"]), (902, "stale", int(self.now - 600)))
+        self.assertEqual((r["start_hook"], r["stop_hook"], r["module"], r["runs"]), (None, None, None, None))
+        self.assertEqual((r["compact"], r["compact_why"]), (None, "hooks-stale"))
+        self.assertEqual((r["problems"], r["ok"]), (["hooks-stale"], False))
+
+    def test_a_list_entry_whose_process_is_gone_or_was_given_to_another_is_not_a_live_session(self):
+        self.began(p904=self.now - 60)                      # the number 904 now belongs to a process begun since
+        self.listed(903)                                    # 903 is not running at all
+        self.listed(904, began=self.now - 7200)
+        self.assertEqual(ctxtree.health(now=self.now), [])
+        r = ctxtree.health([self.sid], now=self.now)[0]     # asked for by name, it says so
+        self.assertEqual((r["session"], r["pid"], r["problems"], r["ok"]), (self.sid, None, ["not-running"], False))
+
+    def test_where_the_system_cant_say_which_processes_run_claude_codes_list_is_taken_at_its_word(self):
+        from unittest import mock
+        self.began()                                        # no process can be asked about, as on Windows
+        self.listed(903, began=self.now - 7200)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 600)
+        with mock.patch.object(ctxtree, "processes_known", lambda: False):
+            r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["session"], r["pid"], r["began"]), (self.sid, 903, int(self.now - 7200)))
+        self.assertEqual((r["hooks"], r["problems"]), ("stale", ["hooks-stale"]))  # by when the list says it began
+        self.assertEqual(ctxtree.health(now=self.now), [])  # and where it can say: 903 is not running, so not listed
+
+    def test_without_claude_codes_list_the_hooks_own_note_of_the_process_is_used(self):
+        self.began(p901=self.now - 3600)
+        self.hook("SessionStart", 901, source="startup", at=self.now - 3500)
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["session"], r["pid"], r["claude"]), (self.sid, 901, None))
+        told = ctxtree.health([self.sid[:8]], pid=905, now=self.now)[0]  # the caller knows the process better
+        self.assertEqual((told["pid"], told["began"], told["start_hook"]), (905, None, None))
+
+    def test_the_module_is_noted_where_compactions_do_not_fold_too(self):
+        from unittest import mock
+        self.began(p901=self.now - 3600)
+        self.listed(901)
+        with mock.patch.dict(os.environ, {"CTXTREE_COMPACT": ""}):
+            self.assertEqual(self.hook("turn.complete", 901, at=self.now - 60), {})  # it is told nothing, as before
+            r = ctxtree.health(now=self.now)[0]
+            self.assertEqual((r["module"], r["compact"], r["compact_why"]), (int(self.now - 60), None, "config-off"))
+            self.assertEqual((r["config"], r["problems"]), ({"compact": None, "fold_at": None}, []))  # off by choice
+        self.assertEqual(ctxtree.health(now=self.now)[0]["compact"], "fold")  # switched on: it folds from here
+
+    def test_a_turn_that_ended_with_no_word_from_the_module_is_a_problem(self):
+        self.began(p901=self.now - 3600)
+        self.listed(901)
+        self.hook("SessionStart", 901, source="clear", at=self.now - 300)
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], [])  # no turn has ended yet: nothing to hear
+        self.hook("Stop", 901, at=self.now - 30)
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["module"], r["problems"], r["compact_why"]), (None, ["no-module"], "not-ready"))
+        self.hook("turn.complete", 901, at=self.now - 29)
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], [])
+        self.hook("Stop", 901, at=self.now + 900)   # a later turn the module stayed quiet at (an error ended it):
+        r = ctxtree.health(now=self.now + 901)[0]   # it is loaded for as long as the process runs
+        self.assertEqual((r["problems"], r["compact"]), ([], "fold"))
+
+    def test_the_newest_ctxtree_on_the_machine_is_read_from_the_plugin_manager(self):
+        self.assertEqual(ctxtree.plugin_installs(), {"name": None, "installed": None, "newest": None, "updated": None})
+        self.installed("0.3.9", cached=("0.2.9", "0.3.10", "not-a-version"), updated=self.now - 500)
+        self.assertEqual(ctxtree.plugin_installs(), {"name": "ctxtree@ctxtree", "installed": "0.3.9", "newest": "0.3.10",
+                                                     "updated": int(self.now - 500)})  # 0.3.10 is after 0.3.9
+        self.installed("0.3.9", listed="0.4.0")
+        self.assertEqual(ctxtree.plugin_installs()["newest"], "0.4.0")   # the marketplace's own clone lists a newer
+        self.write(os.path.join(self.claude, "plugins", "installed_plugins.json"), "{not json")
+        self.assertEqual(ctxtree.plugin_installs()["installed"], None)   # unreadable: nothing is claimed
+
+    def test_a_newer_version_downloaded_and_not_switched_on_is_a_problem_with_what_to_type(self):
+        self.began(p901=self.now - 3600)
+        self.listed(901)
+        self.installed("0.2.9", cached=("0.3.1",))
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["installed"], r["newest"]), ("0.2.9", "0.3.1"))
+        self.assertEqual((r["problems"], r["update"]), (["update-waiting"], "claude plugin update ctxtree@ctxtree"))
+
+    def test_a_claude_code_that_began_before_the_plugin_was_updated_runs_the_old_version(self):
+        from unittest import mock
+        self.began(p901=self.now - 3600, p902=self.now - 60)
+        self.listed(901)
+        self.listed(902, sid=self.other, began=self.now - 60)
+        write_session(os.path.join(self.folder, self.other + ".jsonl"),
+                      [dict(human("another", 0), cwd=APP), says("m1", "Done.", 1)])
+        self.installed("0.3.1", updated=self.now - 600)
+        old, new = sorted(ctxtree.health(now=self.now), key=lambda r: r["pid"])
+        self.assertEqual((old["runs"], old["problems"]), (None, ["old-version"]))  # told by when it began
+        self.assertEqual((new["problems"], new["update"]), ([], None))             # began since: it runs 0.3.1
+        with mock.patch.object(ctxtree, "__version__", "0.2.9"):                   # and by what its hooks say they are
+            self.hook("Stop", 902, sid=self.other, at=self.now - 10)
+        new = [r for r in ctxtree.health(now=self.now) if r["pid"] == 902][0]
+        self.assertEqual((new["runs"], new["problems"]), ("0.2.9", ["old-version"]))
+
+    def test_a_session_start_under_an_old_install_says_what_to_type_once_a_day(self):
+        from unittest import mock
+        root = self.installed("0.2.9", cached=("0.3.1",))
+        self.began(p901=self.now - 5, p903=self.now - 5, p904=self.now + 90000)
+        with mock.patch.object(ctxtree, "__version__", "0.2.9"), mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_ROOT": root}):
+            said = self.hook("SessionStart", 901, source="startup")
+            self.assertIn("ctxtree 0.3.1 is on this machine and not switched on", said["systemMessage"])
+            self.assertIn("runs 0.2.9", said["systemMessage"])
+            self.assertIn("`claude plugin update ctxtree@ctxtree`", said["systemMessage"])
+            self.assertIn("`claude --resume %s`" % self.sid, said["systemMessage"])  # the whole id, never `claude -c`
+            self.assertIn("claude plugin update ctxtree@ctxtree", said["hookSpecificOutput"]["additionalContext"])
+            again = self.hook("SessionStart", 903, source="startup", at=self.now + 3600)
+            self.assertNotIn("plugin update", json.dumps(again))             # once a day on a machine, not at each start
+            later = self.hook("SessionStart", 904, source="startup", at=self.now + 90000)
+            self.assertIn("claude plugin update ctxtree@ctxtree", later["systemMessage"])
+        with mock.patch.object(ctxtree, "__version__", "0.2.9"):                 # a checkout linked in is no install:
+            quiet = self.hook("SessionStart", 901, source="startup", at=self.now + 200000)  # nothing to update
+            self.assertNotIn("plugin update", json.dumps(quiet))
+
+    def test_a_session_resumed_in_a_claude_code_older_than_the_update_is_told_to_restart(self):
+        from unittest import mock
+        self.installed("0.3.1", updated=self.now - 600)
+        root = os.path.join(self.claude, "plugins", "cache", "ctxtree", "ctxtree", "0.2.9")
+        for n in ("hooks.json", "register.ts"):
+            self.write(os.path.join(root, "hooks", n), "as first installed", self.now - 86400)
+        self.began(p901=self.now - 3600, p902=self.now - 60)
+        with mock.patch.object(ctxtree, "__version__", "0.2.9"), mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_ROOT": root}):
+            said = self.hook("SessionStart", 901, source="resume")
+            self.assertIn("runs ctxtree 0.2.9", said["systemMessage"])
+            self.assertIn("0.3.1", said["systemMessage"])
+            self.assertIn("/exit, then `claude --resume %s`" % self.sid, said["systemMessage"])
+            self.assertNotIn("plugin update", json.dumps(said))                # it is switched on: a restart is all
+            self.assertNotIn("0.2.9", json.dumps(self.hook("SessionStart", 901, source="resume", at=self.now + 600)))
+            self.assertIn("0.2.9", json.dumps(self.hook("SessionStart", 901, source="resume", at=self.now + 7 * 3600)))
+
+    def test_the_command_prints_it_as_json_or_as_lines(self):
+        self.began(p901=self.now - 3600, p902=self.now - 3600)
+        self.listed(901)
+        self.hook("SessionStart", 901, source="startup", at=self.now - 3500)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["health", "--json"]), 0)
+        rows = json.loads(out.getvalue())
+        self.assertEqual([(r["session"], r["pid"], r["ok"]) for r in rows], [(self.sid, 901, True)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["health", self.sid[:8], "--pid", "902", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())[0]["pid"], 902)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 600)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["health"]), 1)                      # something is wrong: said, and exit 1
+        self.assertIn("aaaa1111", out.getvalue())
+        self.assertIn("began before ctxtree's hooks last changed", out.getvalue())
+        self.assertIn("claude --resume %s" % self.sid, out.getvalue())

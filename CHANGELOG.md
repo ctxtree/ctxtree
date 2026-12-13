@@ -56,6 +56,28 @@ heading, and posts that section as the GitHub release.
   - Tests: 5 added. Three existing checks changed, on purpose: each expected a `/clear` to say nothing (on a small
     session, on one long idle, and the clear after a fold was used). Each now asserts the fold is not brought in
     again and that only the pointer is given, with no line to the user.
+- **`ctxtree health`: is ctxtree hooked up in each session Claude Code runs here now.** A health check on the
+  author's machines had to read ctxtree's state files to tell, and got two of them wrong. Now ctxtree says it.
+  - One row for each running session, or each one named: the process and when it began, whether it runs today's
+    hooks, when the start hook, the turn-end hook and the hooks module were last seen there, which ctxtree they
+    call against the one switched on and the newest on the machine, what is set, what a compaction does there and
+    why, and its last fold in place. `--json` for a check to read: `"ok"` and `"problems"` (`hooks-stale`,
+    `update-waiting`, `old-version`, `no-module`, `not-running`). As lines, each problem comes with what to type,
+    and it exits 1 if there is one.
+  - The sessions come from Claude Code's own list of the ones it runs, so a Claude Code that has never run a hook
+    of ctxtree's is listed too. `--pid` takes the process from the caller.
+  - For it, the plugin's hooks now note that they ran and which ctxtree they called, and the hooks module's word
+    that it is loaded is noted where compactions don't fold too: `health` can then say whether turning the fold on
+    would hold, before anyone does.
+- **A marketplace install that sits on an old version says so.** One of the author's machines ran 0.2.9 for a week
+  with 0.3.1 downloaded beside it: no fold in place, and nothing said so.
+  - At a session's start, when a newer ctxtree is on the machine and not switched on: what to type
+    (`claude plugin update ctxtree@ctxtree`, then `/exit` and `claude --resume <id>`). At most once a day for the
+    machine.
+  - When a session is resumed, cleared or compacted in a Claude Code that began before the update: to restart. At
+    most once in six hours for a process, and not on top of the stale-hooks word.
+  - Nothing for a checkout linked in as the plugin, or for pip and npm alone: there is nothing to switch on.
+  - Tests: 12 added for both, none changed.
 
 ## 0.3.1 (2026-12-13)
 

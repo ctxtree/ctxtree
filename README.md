@@ -168,6 +168,7 @@ ctxtree erase t21 "..." --yes # take its words out of the log for good: a pasted
 ctxtree erase --text          # take one exact text (a key) out of every session, wherever it spread (see below)
 ctxtree standing             # what a compaction leaves in view: your latest words, the pins, the files edited
 ctxtree status --json        # warm or cold, and what each way back costs, read fast from the end of each log
+ctxtree health               # is ctxtree hooked up in each session Claude Code runs here now, and what to type if not
 ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
 ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds, subagents' too
 ctxtree keep --all           # keep this folder's sessions past the day Claude Code deletes their logs: they still open by id
@@ -237,6 +238,44 @@ Code, at most once in six hours, with what to type: `/exit`, then `claude --resu
 Claude Code that runs today's hooks. `ctxtree status` says it too. It knows by when the process began and when the
 text of the plugin's `hooks.json` or `register.ts` last changed on this machine; on Windows it can't read when a
 process began, and says nothing.
+
+**Is it hooked up?** `ctxtree health` answers for every session a Claude Code runs on the machine now, or for the
+ones you name: which process runs it and when that began, whether it runs today's hooks, when the start hook, the
+turn-end hook and the hooks module were last seen there, which ctxtree they call, and what a compaction does there.
+Under each session that has something wrong it says what, and what to type. It exits 1 if any has.
+
+```
+a85ddcb6  ctxtree           ok      folds in place past 200k
+          pid 4140201, began Dec 12 20:49, Claude Code 2.1.340  ·  hooks current  ·  start hook 2 hours ago, turn-end hook just now, module just now  ·  ctxtree 0.3.2
+e0301eb9  runwatch          NOT OK  a compaction summarizes (hooks-stale)
+          pid 5865, began Dec 05 06:49, Claude Code 2.1.337  ·  hooks stale  ·  start hook not seen, turn-end hook not seen, module not seen  ·  ctxtree ?
+          its Claude Code began before ctxtree's hooks last changed (Dec 12 20:27) and runs the ones it began with: /exit, then `claude --resume e0301eb9-…`
+```
+
+`--json` gives the same as one row a session, for a check or another tool to read in place of ctxtree's state
+files: `"ok"`, and `"problems"`, each one of
+- `hooks-stale`: its Claude Code began before the hooks last changed. Restart it.
+- `update-waiting`: a newer ctxtree is on the machine and not switched on. `"update"` holds what to type
+  (`claude plugin update ctxtree@ctxtree`); then restart each session.
+- `old-version`: its Claude Code began before the plugin was last updated, and runs the version before. Restart it.
+- `no-module`: a turn ended there and the hooks module has never spoken in that Claude Code, which runs today's
+  hooks: it doesn't run plugins' hooks modules, so a compaction there summarizes.
+- `not-running`: you named a session that no Claude Code is known to run.
+
+`compact = fold` not being set is not a problem, it's a choice: `"compact_why"` says `config-off`. The sessions
+come from Claude Code's own list of the ones it runs (`~/.claude/sessions`, as 2.1.337 to 2.1.340 keep it), so one
+whose Claude Code has never run a hook of ctxtree's is listed too; where that list is missing, from what ctxtree's
+hooks noted. `ctxtree health <session> --pid <pid>` takes the process from you, if you know it better. When the
+hooks ran and which ctxtree they called is noted from 0.3.2 on: under an older one they read "not seen" and "?".
+
+**A marketplace install that sits on an old version says so.** Claude Code downloads a plugin's new version and
+leaves the old one switched on, and a Claude Code that is running keeps the version it began with. So a machine can
+sit on an old ctxtree with nothing to show it (one of the author's ran 0.2.9 for a week, with no fold in place).
+At a session's start, when a newer ctxtree is on the machine and not switched on, ctxtree says so with what to
+type, at most once a day for the machine: `claude plugin update ctxtree@ctxtree`, then `/exit` and
+`claude --resume <id>`. And when a session is resumed, cleared or compacted in a Claude Code that began before
+the update, it says to restart, at most once in six hours. A checkout linked in as the plugin is not an install,
+and hears neither.
 
 **Keep a session past the day Claude Code deletes it.** Claude Code deletes a session's log 30 days after it was last
 written (`cleanupPeriodDays` in its settings), and its subagents' logs with it. `ctxtree keep` puts the newest session
