@@ -94,6 +94,8 @@ the turn ends, and when you resume it),
 and a new session in the folder says a fold is waiting, so you can tell Claude to pick it up there.
 `ctxtree folds` lists the folds still waiting on this machine (`--json` for other tools to show, as `status --json`
 does for one session under "fold").
+A session that then folds in place (a compaction that leaves the fold, below) has carried itself over: its fold
+stops waiting and is no longer said or listed, though a `/clear` there still brings it over, note and all.
 Once a session's window passes 700k tokens, the
 plugin says so once, as a turn ends, with what each message costs now and after a fold (`nudge = off` in
 `~/.config/ctxtree/config` turns that off).

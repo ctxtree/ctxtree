@@ -2085,6 +2085,39 @@ class Fold(unittest.TestCase):
                               "cwd": APP}, now=self.now + 9 * 3600 + 60)
         self.assertNotIn("A FOLDED SESSION IS WAITING", (again or {}).get("systemMessage", ""))  # once a session
 
+    def test_a_fold_stops_waiting_once_its_session_folds_in_place(self):
+        from unittest import mock
+        at = lambda m: ctxtree.when({"timestamp": ts(m)})  # the rows' own clock
+        s, me = ctxtree.Session(self.path), {"transcript_path": self.path, "session_id": "aaaa1111", "cwd": APP}
+        ended, resumed = dict(me, hook_event_name="Stop"), dict(me, hook_event_name="SessionStart", source="resume")
+        ctxtree.fold_for_clear(s, APP, now=at(6), note="NOW: finish the tray icon.")
+        with mock.patch.dict(os.environ, {"CTXTREE_COMPACT": "fold"}):  # it went on, and a compaction folded it in place
+            folded = ctxtree.hook(dict(me, hook_event_name="session.compact", trigger="auto", handles=[]), now=at(7))
+        self.assertTrue(folded["text"].startswith(ctxtree.FOLDED))
+        rows = self.rows + [human("ok one more thing", 8), says("m3", "Done.", 9)]
+        write_session(self.path, rows)
+        # it runs from its own fold now: the big window the fold was made to leave behind is gone, so nothing is said
+        self.assertIsNone(ctxtree.hook(ended, now=at(9) + 1))
+        self.assertNotIn("FOLDED AND WAITING", (ctxtree.hook(resumed, now=at(9) + 5) or {}).get("systemMessage", ""))
+        start = ctxtree.hook({"hook_event_name": "SessionStart", "source": "startup", "session_id": "new33333",
+                              "cwd": APP}, now=at(9) + 5)  # nor in a new session in the folder
+        self.assertNotIn("FOLDED SESSION IS WAITING", (start or {}).get("systemMessage", ""))
+        self.assertEqual(ctxtree.folds_waiting(now=at(9) + 5), [])  # nor is it listed for other tools as waiting
+        self.assertIsNone(ctxtree.status_of(self.path, "auto", now=at(9) + 5)["fold"])
+        self.assertTrue(os.path.exists(ctxtree.fold_file(APP)))  # kept all the same: a /clear there still uses it
+        out = self.clear_from("aaaa1111", now=at(9) + 60)
+        self.assertIn("folded aaaa1111", out["systemMessage"])
+        self.assertIn("NOW: finish the tray icon.", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_a_fold_made_after_a_fold_in_place_waits(self):
+        at = lambda m: ctxtree.when({"timestamp": ts(m)})
+        ctxtree.inplace_note("aaaa1111", folded=int(at(5)), tokens=20000)  # folded in place earlier in the session
+        ctxtree.fold_for_clear(ctxtree.Session(self.path), APP, now=at(6))  # then folded by hand, for a /clear
+        self.assertEqual([w["session"] for w in ctxtree.folds_waiting(now=at(6) + 5)], ["aaaa1111"])
+        write_session(self.path, self.rows + [human("ok one more thing", 8), says("m3", "Done.", 9)])
+        ended = {"hook_event_name": "Stop", "transcript_path": self.path, "session_id": "aaaa1111", "cwd": APP}
+        self.assertIn("THIS SESSION IS FOLDED AND WAITING", ctxtree.hook(ended, now=at(9) + 1)["systemMessage"])
+
     def test_other_tools_can_list_the_folds_waiting_for_their_clear(self):
         import contextlib, io
         s = ctxtree.Session(self.path)
@@ -2806,6 +2839,18 @@ class FoldNudge(unittest.TestCase):
         self.assertIsNone(self.ended(path, "cccc3333"))
         ctxtree.config_set("nudge", "on")
         self.assertIn("750k tokens", self.ended(path, "cccc3333")["systemMessage"])  # not told yet: it was quiet
+
+    def test_a_session_that_folded_in_place_and_grew_big_again_hears_it(self):
+        at = lambda m: ctxtree.when({"timestamp": ts(m)})
+        path = self.session("ffff6666", 750000)  # its last reply, at minute 2, counted 750k tokens
+        with open(ctxtree.fold_file(APP), "w") as f:  # folded for a /clear before that, and it went on in place
+            json.dump({"session": "ffff6666", "path": path, "at": at(0) + 10, "cwd": APP}, f)
+        ended = {"hook_event_name": "Stop", "transcript_path": path, "session_id": "ffff6666", "cwd": APP}
+        self.assertIsNone(ctxtree.hook(ended, now=at(2) + 5))  # folded and waiting: no call to fold it
+        ctxtree.inplace_note("ffff6666", folded=int(at(1)), tokens=20000)  # it folded in place, then grew again
+        said = ctxtree.hook(ended, now=at(2) + 5)["systemMessage"]  # the fold no longer waits, so it speaks for itself
+        self.assertIn("this session's window is 750k tokens", said)
+        self.assertNotIn("FOLDED AND WAITING", said)
 
     def test_a_big_session_resumed_hears_it_too_and_a_cold_one_hears_the_cheaper_way_back(self):
         path = self.session("dddd4444", 750000)

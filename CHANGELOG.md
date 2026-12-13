@@ -3,6 +3,18 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.1 (unreleased)
+
+- **A fold stops waiting once its session folds in place.** A session folded for a `/clear` that went on instead,
+  and then folded in place (a compaction answered with the fold, or past `fold_at`), was still called "folded and
+  waiting": after time away it was told again to `/clear`, for a window by then a few thousand tokens, and
+  `ctxtree folds` and `status --json` went on listing it for other tools to show. Found on the author's machine the
+  evening 0.3.0 came out: a session folded by hand at 450k tokens was restarted, and folded itself in place to 20k
+  as its next turn ended. Such a fold is no longer said (there, or in a new session in the folder) or listed. It is
+  kept: a `/clear` in that session still carries it over with its note. A fold made after the fold in place waits
+  as before. And since the waiting fold no longer speaks for that session, the tip to fold a window past 700k
+  tokens is said there again if it grows that big.
+
 ## 0.3.0 (2026-12-12)
 
 - **The fill is gone, and ctxtree never touches a message you send.** The fill (opt-in, `ctxtree fill on`) searched
