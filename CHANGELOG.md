@@ -3,6 +3,43 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.2 (unreleased)
+
+- **One rule for which session a command means.** Inside a Claude Code session there were two. `fold`, `aside` and
+  `erase` took the session they ran in; `status`, `show`, `open`, `search`, `pin`, `unpin`, `level`, `check`,
+  `standing`, `export`, `titles` and `keep` took the newest *other* session in the folder. So the fold skill read
+  the previous session's status, pinned in the previous session, and then folded the current one; and a turn found
+  with `show` could be set aside, or erased, in a different session than the one shown. Now every command that
+  shows or changes a session means the session it runs inside, known by the id Claude Code gives its commands, or
+  failing that by the Claude Code process (which ctxtree's hooks note).
+  - `--previous` asks for the newest other session here. `ctxtree` alone (the card, `/ctxtree:where`) and `resume`
+    are about the session to go back to, so inside a session they still mean that one; the card now says "the
+    session here before this one" and names the session in the commands it suggests.
+  - Inside a session, a command given no session says on stderr which it took and how it knew:
+    `session: a85ddcb6 (env: this session, by the id Claude Code gives its commands)`. Outside a session nothing
+    changes and nothing is said: the newest session in the folder, as before.
+  - A command that would change a session (`fold`, `pin`, `unpin`, `aside`, `erase`) stops if the session it runs
+    inside has no log yet. Before, `fold`, `aside` and `erase` then quietly took the newest other session.
+  - `ctxtree status` with no session, inside one, now reports that session: before, it left it out.
+  - Tests: 7 added, none changed.
+- **A Claude Code that began before the hooks changed is told, and `status` says why a session can't fold in
+  place.** Claude Code reads a plugin's hooks once, as it starts, and runs for days. On the author's machine 12 of
+  15 running Claude Codes had begun before ctxtree's hooks last changed: none of them could fold in place, their
+  sessions' `status` said only `"compact": null`, and nothing anywhere said that a restart was all it took.
+  - When a session is resumed, cleared or compacted in such a Claude Code, ctxtree says so, with what to type:
+    `/exit`, then `claude --resume <id>`. At most once in six hours for a process; never as a session starts in a
+    new one. It compares when the process began (`/proc`, or `ps` on macOS; not read on Windows, where nothing is
+    said) with when the text of the plugin's `hooks.json` or `register.ts` last changed on this machine. A plugin
+    installed again unchanged counts as no change.
+  - `ctxtree status --json` gains `"compact_why"` beside `"compact": null`: `hooks-stale`, `config-off` or
+    `not-ready`. The fold skill reads it, and offers the restart before the longer way.
+  - A session that folded in place under one Claude Code and was then taken up by another, where the hooks module
+    did not speak, no longer says `"compact": "fold"`: a `/compact` there would have left Claude Code's summary. The
+    module's word is now said anew at each turn's end, with its process where Claude Code names it.
+  - Nothing is read or written as a message is sent, for an older plugin's call either: an existing test caught
+    the first draft doing so, and holds it to that.
+  - Tests: 7 added, none changed.
+
 ## 0.3.1 (2026-12-13)
 
 - **Erase one exact text, wherever it spread: `ctxtree erase --text`.** `erase` takes a turn's words. But a key

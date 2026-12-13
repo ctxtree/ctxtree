@@ -6,12 +6,24 @@ allowed-tools: Bash(ctxtree *)
 
 A fresh session starts with /clear, and a fold makes that clear lossless.
 
+Every command here is about this session, and with no session named ctxtree takes this one: each says which it
+took (`session: <id> (env: ...)`, beside what it prints). If one names another session, or says it could not tell
+(`newest`), stop and name this session's id to it (`$CLAUDE_CODE_SESSION_ID`) before you go on.
+
 **First see whether this session can fold in place.** Run `ctxtree status --json`. If it says `"compact": "fold"`,
 there is a shorter way, and you tell the user so: they type `/compact`, and this session goes on from its own fold,
 with its newest messages whole after it. No `/clear`, no new session, no note to write, and every turn still opens.
-Stop there unless they want a fresh session anyway. If it says `"compact": null`, a compaction would summarize: go on
-with the steps below. (`ctxtree compact fold` turns folding in place on: a running session takes it up when its next turn ends, unless
-its Claude Code began before ctxtree 0.2.19 and has not been restarted since.)
+Stop there unless they want a fresh session anyway. If it says `"compact": null`, a compaction would summarize, and
+`"compact_why"` says what is in the way:
+
+- `"hooks-stale"`: this Claude Code began before ctxtree's hooks last changed and still runs the ones it began
+  with. Tell the user the better way first: `/exit`, then `claude --resume <this session's id>`. It is the same
+  session, in a Claude Code that folds in place and whose `/clear` knows what it cleared. If they would rather not
+  restart, go on with the steps below: the fold still carries over.
+- `"config-off"`: folding in place is not turned on (`ctxtree compact fold` turns it on; a running session takes it
+  up when its next turn ends). Go on with the steps below.
+- `"not-ready"`: the plugin's hooks module has not said it is loaded here (a Claude Code too old to run one, or a
+  session whose first turn has not ended). Go on with the steps below.
 
 1. If the session holds a decision or a lead that must outlive the note below, pin its node (`ctxtree pin <node>`), or
    write it where the project keeps its notes.

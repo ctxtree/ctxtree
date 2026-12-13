@@ -3963,3 +3963,271 @@ class Releasable(unittest.TestCase):
         beside = {d for d in os.listdir(self.ROOT) if os.path.isdir(os.path.join(self.ROOT, d))
                   and not d.startswith(".") and d not in ("__pycache__", "build", "dist") and not d.endswith(".egg-info")}
         self.assertEqual(beside - pruned, set(), "a folder that MANIFEST.in does not keep out of the PyPI package")
+
+
+class OneSession(unittest.TestCase):
+    """Which session a command means when none is named. Inside a Claude Code session it is that session, for every
+    command that shows or changes one; the one before it is asked for (--previous), or is what the card and resume are
+    about. So a skill that reads a session, pins in it and folds it is on one session throughout."""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.dir.name, "projects")
+        self.folder = os.path.join(self.root, ctxtree.folder_key(APP))
+        os.makedirs(self.folder)
+        env = {k: os.path.join(self.dir.name, k) for k in ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")}
+        patches = [mock.patch.object(ctxtree, "ROOT", self.root),
+                   mock.patch.dict(os.environ, dict(env, CTXTREE_LEVEL="", CLAUDE_CODE_SESSION_ID="")),
+                   mock.patch.object(ctxtree.os, "getcwd", return_value=APP)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.dir.cleanup)
+        os.environ.pop("CLAUDE_PID", None)
+        self.session("bbbb2222", 30, "make the dock badge count the agents")  # the session the command runs inside
+        self.session("aaaa1111", 5, "rename the settings pane")               # another, written since: the newest
+
+    def session(self, sid, minutes_ago, said):
+        t = time.time() - minutes_ago * 60
+        rows = [dict(human(said, 0), timestamp=iso(t - 60), cwd=APP, sessionId=sid),
+                dict(says("m-pad-" + sid, "padding " * 400, 0), timestamp=iso(t - 30)),
+                dict(says("m-" + sid, "Done.", 0), timestamp=iso(t))]
+        path = os.path.join(self.folder, sid + ".jsonl")
+        write_session(path, rows)
+        os.utime(path, (t, t))
+        return path
+
+    def run_(self, *argv, **env):
+        """A command's exit (or what it stopped with), what it printed, and what it said beside that"""
+        from unittest import mock
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch("sys.stdin", io.StringIO("NOW: carry on with the badge\n")):
+            try:
+                code = ctxtree.main(list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_inside_a_session_every_command_means_that_session(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "bbbb2222"}
+        code, out, err = self.run_("status", "--json", **me)
+        self.assertEqual([r["session"] for r in json.loads(out)], ["bbbb2222"])
+        self.assertIn("session: bbbb2222 (env", err)
+        for argv in (["show"], ["open", "t1"], ["standing"], ["search", "badge"], ["export"], ["show", "--opening"]):
+            code, out, err = self.run_(*argv, **me)
+            self.assertIn("dock badge", out, argv)
+            self.assertNotIn("settings pane", out, argv)
+            self.assertIn("session: bbbb2222 (env", err, argv)
+        self.assertEqual(self.run_("search", "settings", **me)[1].strip(), "nothing matches")
+        code, out, err = self.run_("pin", "t1", **me)
+        self.assertIn("Pinned t1 in bbbb2222", out)
+        self.assertEqual((ctxtree.load_pins("bbbb2222"), ctxtree.load_pins("aaaa1111")), (["t1"], []))
+        code, out, err = self.run_("fold", "--note", "-", **me)       # and the fold is of the session just read
+        self.assertIn("Folded bbbb2222", out)
+        self.assertIn("session: bbbb2222 (env", err)
+        code, out, err = self.run_("level", **me)
+        self.assertIn("(bbbb2222)", out)
+        code, out, err = self.run_("check", **me)
+        self.assertIn("session: bbbb2222 (env", err)
+
+    def test_the_session_before_it_is_asked_for(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "bbbb2222"}
+        for argv in (["show", "--previous"], ["open", "--previous", "t1"], ["search", "--previous", "settings"]):
+            code, out, err = self.run_(*argv, **me)
+            self.assertIn("settings pane", out, argv)
+            self.assertNotIn("dock badge", out, argv)
+            self.assertIn("session: aaaa1111 (previous", err, argv)
+        code, out, err = self.run_("status", "--previous", "--json", **me)
+        self.assertEqual([r["session"] for r in json.loads(out)], ["aaaa1111"])
+        self.run_("pin", "--previous", "t1", **me)
+        self.assertEqual((ctxtree.load_pins("bbbb2222"), ctxtree.load_pins("aaaa1111")), ([], ["t1"]))
+        os.remove(os.path.join(self.folder, "aaaa1111.jsonl"))       # and with none before it, that is said
+        code, out, err = self.run_("show", "--previous", **me)
+        self.assertIn("No other", str(code))
+
+    def test_the_card_and_resume_are_about_the_session_to_go_back_to(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "bbbb2222"}
+        code, out, err = self.run_(**me)
+        self.assertIn("(aaaa1111)", out)
+        self.assertIn("before this one", out)                         # it is not this session, and says so
+        self.assertNotIn("bbbb2222", out)
+        code, out, err = self.run_("resume", "--dry-run", **me)       # a session can't be started again from inside itself
+        self.assertTrue(os.path.exists(os.path.join(ctxtree.state_dir(), "opening-aaaa1111.md")))
+        self.assertFalse(os.path.exists(os.path.join(ctxtree.state_dir(), "opening-bbbb2222.md")))
+        code, out, err = self.run_()                                  # outside a session: the newest, in the old words
+        self.assertIn("your last session here (aaaa1111)", out)
+
+    def test_without_its_id_the_process_says_which_session_it_is(self):
+        with open(os.path.join(ctxtree.state_dir(), "ran-4242.json"), "w", encoding="utf-8") as f:
+            json.dump({"session": "bbbb2222", "at": int(time.time())}, f)
+        code, out, err = self.run_("status", "--json", CLAUDE_PID="4242")
+        self.assertEqual([r["session"] for r in json.loads(out)], ["bbbb2222"])
+        self.assertIn("session: bbbb2222 (pid", err)
+        code, out, err = self.run_("status", "--json", CLAUDE_PID="5151")  # a process nothing is noted of: the newest, and
+        self.assertEqual([r["session"] for r in json.loads(out)], ["aaaa1111"])  # it says that it could not tell
+        self.assertIn("session: aaaa1111 (newest", err)
+
+    def test_a_session_with_no_log_yet_is_never_swapped_for_another_when_writing(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "cccc3333"}                   # as a session is before its first row is written
+        for argv in (["pin", "t1"], ["fold"], ["aside", "t1", "they meant the tray"], ["erase", "t1", "a key"],
+                     ["unpin", "t1"]):
+            code, out, err = self.run_(*argv, **me)
+            self.assertIn("cccc3333", str(code), argv)                # it stops, naming the session it could not find
+            self.assertEqual(out, "", argv)
+        self.assertEqual((ctxtree.load_pins("aaaa1111"), ctxtree.load_aside("aaaa1111")), ([], []))
+        self.assertIsNone(ctxtree.fold_mark(APP))
+        code, out, err = self.run_("show", **me)                      # reading is no harm: the newest, and said so
+        self.assertIn("settings pane", out)
+        self.assertIn("session: aaaa1111 (newest", err)
+        self.assertIn("cccc3333", err)
+
+    def test_outside_a_session_it_is_the_newest_and_nothing_is_said_beside(self):
+        for argv in (["show"], ["status", "--json"], ["open", "t1"], ["pin", "t1"], ["fold"]):
+            code, out, err = self.run_(*argv)
+            self.assertEqual(err, "", argv)
+            self.assertIn("aaaa1111" if argv[0] in ("status", "pin", "fold") else "settings pane", out, argv)
+
+    def test_status_speaks_of_the_only_session_here_from_inside_it(self):
+        os.remove(os.path.join(self.folder, "aaaa1111.jsonl"))
+        code, out, err = self.run_("status", "--json", CLAUDE_CODE_SESSION_ID="bbbb2222")
+        self.assertEqual([r["session"] for r in json.loads(out)], ["bbbb2222"])
+
+
+class StaleHooks(unittest.TestCase):
+    """A Claude Code reads a plugin's hooks once, as it starts, and runs for days. One that began before ctxtree's
+    hooks last changed has no fold in place, and its /clear may not know what it cleared: that is said, where it can
+    be acted on, and `status` gives the reason a session can't fold in place."""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.dir.name, "projects")
+        self.folder = os.path.join(self.root, ctxtree.folder_key(APP))
+        self.plugin = os.path.join(self.dir.name, "plugin")
+        os.makedirs(self.folder)
+        os.makedirs(os.path.join(self.plugin, "hooks"))
+        self.now = time.time()
+        self.files = [os.path.join(self.plugin, "hooks", n) for n in ("hooks.json", "register.ts")]
+        for f in self.files:
+            self.write(f, "as first installed", self.now - 86400)
+        env = {k: os.path.join(self.dir.name, k) for k in ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")}
+        patches = [mock.patch.object(ctxtree, "ROOT", self.root),
+                   mock.patch.dict(os.environ, dict(env, CTXTREE_LEVEL="", CLAUDE_CODE_SESSION_ID="", CTXTREE_COMPACT="fold",
+                                                    CLAUDE_PLUGIN_ROOT=self.plugin, CTXTREE_NUDGE="off")),
+                   mock.patch.object(ctxtree.os, "getcwd", return_value=APP)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.dir.cleanup)
+        os.environ.pop("CLAUDE_PID", None)
+        self.path = os.path.join(self.folder, "aaaa1111.jsonl")
+        write_session(self.path, [dict(human("make the dock badge count the agents", 0), cwd=APP),
+                                  says("m1", "padding " * 400, 1), says("m2", "Done.", 2)])
+
+    def write(self, path, text, at):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.utime(path, (at, at))
+
+    def began(self, **when):
+        """Claude Code processes as made up here: {pid: when each began}; any other pid is not running"""
+        from unittest import mock
+        p = mock.patch.object(ctxtree, "process_began", lambda pid: {str(k)[1:]: v for k, v in when.items()}.get(str(pid)))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def start(self, source, pid, sid="aaaa1111", at=None):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": str(pid)}):
+            return ctxtree.hook({"hook_event_name": "SessionStart", "source": source, "session_id": sid, "cwd": APP,
+                                 "transcript_path": os.path.join(self.folder, sid + ".jsonl")}, now=at or self.now) or {}
+
+    def test_when_a_process_began_is_read_from_the_system(self):
+        began = ctxtree.process_began(os.getpid())
+        self.assertIsNone(ctxtree.process_began(2 ** 22 + 12345))     # no such process
+        self.assertIsNone(ctxtree.process_began("not a number"))
+        if os.name == "nt":
+            self.assertIsNone(began)                                  # not read on Windows: nothing is said there
+        else:
+            self.assertIsNotNone(began)                               # from /proc, or from ps
+            self.assertLess(abs(time.time() - began), 3600)           # this very test run
+            self.assertLessEqual(began, time.time() + 1)
+
+    def test_the_hooks_changed_when_their_text_did_not_when_a_file_was_touched(self):
+        first = ctxtree.hooks_changed()
+        self.assertAlmostEqual(first, self.now - 86400, delta=2)
+        for f in self.files:                                          # installed again, a checkout and back: same text
+            os.utime(f, (self.now - 60, self.now - 60))
+        self.assertEqual(ctxtree.hooks_changed(), first)
+        self.write(self.files[1], "the module learned something", self.now - 30)
+        self.assertAlmostEqual(ctxtree.hooks_changed(), self.now - 30, delta=2)
+        with open(os.path.join(ctxtree.state_dir(), "hooks.json"), encoding="utf-8") as f:
+            self.assertEqual(sorted(json.load(f)), ["at", "root", "sig"])
+        old = os.path.join(self.dir.name, "plugin-before")            # an older copy, still called by a Claude Code
+        os.makedirs(os.path.join(old, "hooks"))                       # that began under it: the newest is kept
+        self.write(os.path.join(old, "hooks", "hooks.json"), "as it was a week ago", self.now - 7 * 86400)
+        os.environ["CLAUDE_PLUGIN_ROOT"] = old
+        self.assertAlmostEqual(ctxtree.hooks_changed(), self.now - 30, delta=2)
+        os.environ.pop("CLAUDE_PLUGIN_ROOT")                          # a command, not a hook: what the hooks last saw
+        self.assertAlmostEqual(ctxtree.hooks_changed(), self.now - 30, delta=2)
+
+    def test_status_says_why_a_session_cannot_fold_in_place(self):
+        from unittest import mock
+        def why():
+            r = ctxtree.status_of(self.path, "auto")
+            return r["compact"], r["compact_why"]
+        with mock.patch.dict(os.environ, {"CTXTREE_COMPACT": ""}):
+            self.assertEqual(why(), (None, "config-off"))
+        self.assertEqual(why(), (None, "not-ready"))                  # the module has not said it is loaded there
+        self.began(p4242=self.now - 3 * 86400, p5151=self.now - 3600)  # one began before the hooks changed, one after
+        self.start("resume", 4242)
+        self.assertEqual(why(), (None, "hooks-stale"))
+        ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path}, now=self.now)
+        self.assertEqual(why(), ("fold", None))                       # the module spoke: it folds, whenever it began
+
+    def test_a_session_taken_up_by_a_process_without_the_module_does_not_say_it_folds(self):
+        self.began(p4242=self.now - 3 * 86400, p5151=self.now - 7200)
+        ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path}, now=self.now - 3600)
+        self.start("resume", 5151, at=self.now - 3600)                # where the module is loaded: both speak at the start
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")
+        self.start("resume", 4242, at=self.now - 600)                 # resumed later in an old Claude Code: only the hook
+        r = ctxtree.status_of(self.path, "auto")
+        self.assertEqual((r["compact"], r["compact_why"], r["fold_at"]), (None, "hooks-stale", None))
+        ctxtree.hook({"hook_event_name": "turn.complete", "transcript_path": self.path}, now=self.now - 300)
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")  # a turn ended and the module spoke
+
+    def test_the_module_says_it_is_loaded_at_each_turns_end_and_in_which_process(self):
+        from unittest import mock
+        ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path}, now=self.now - 500)
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "5151"}):
+            ctxtree.hook({"hook_event_name": "turn.complete", "transcript_path": self.path}, now=self.now - 100)
+        self.assertEqual(ctxtree.inplace("aaaa1111"), {"ready": int(self.now - 100), "pid": 5151})
+        self.began(p4242=self.now - 3 * 86400, p5151=self.now - 7200)
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")  # no telling where it runs: its word stands
+        self.start("resume", 5151, at=self.now - 90)                  # in the process the module spoke in
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")
+        self.start("resume", 4242, at=self.now - 80)                  # taken up by another, which the module is not in
+        self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], None)
+
+    def test_an_old_claude_code_is_told_at_a_resume_a_clear_and_a_compaction(self):
+        self.began(p4242=self.now - 3 * 86400, p5151=self.now - 3600)
+        out = self.start("resume", 4242)
+        self.assertIn("began", out["systemMessage"])
+        self.assertIn("/exit, then `claude --resume aaaa1111`", out["systemMessage"])
+        self.assertIn("claude --resume aaaa1111", out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertNotIn("began", json.dumps(self.start("resume", 4242, at=self.now + 600)))    # said, not said again
+        self.assertIn("began", self.start("clear", 4242, sid="bbbb2222", at=self.now + 7 * 3600)["systemMessage"])
+        self.assertNotIn("began", json.dumps(self.start("resume", 5151)))                       # one that began since
+        self.assertNotIn("began", json.dumps(self.start("startup", 4242, sid="cccc3333", at=self.now + 86400)))
+        self.assertNotIn("began", json.dumps(self.start("resume", 6262)))                       # one nothing is known of
+
+    def test_what_a_start_already_says_is_kept_beside_it(self):
+        self.began(p4242=self.now - 3 * 86400)
+        out = self.start("compact", 4242)
+        said = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("This session was just compacted", said)        # the compaction's own word, whole
+        self.assertIn("claude --resume aaaa1111", said)
+        self.assertIn("began", out["systemMessage"])

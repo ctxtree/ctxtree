@@ -15,6 +15,9 @@ turns (a prompt and what was done about it), and tool calls. Every node opens ba
    of work, which can be long).
 3. For a session's shape, its map and last turns: `ctxtree show <session>`.
 
+With no session named, `open`, `show`, `search '<regex>'`, `pin`, `aside` and `erase` mean the session you are in
+(each says which it took, beside what it prints); `--previous` means the newest other one in this folder.
+
 Then:
 
 - Say which node your answer rests on, so the user can check it.
