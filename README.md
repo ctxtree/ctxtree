@@ -95,12 +95,21 @@ Nothing is lost: every turn of the old one still opens word for word. The fold w
 session, overnight too (up to a week). Until it's picked up, the folded session says so when you go on in it (as
 the turn ends, and when you resume it),
 and a new session in the folder says a fold is waiting, so you can tell Claude to pick it up there.
+Each session has its own fold: two sessions in one folder can both be folded, and each waits for its own `/clear`.
 Which session a `/clear` cleared is told from the Claude Code process that ran it. Where that can't be told (the
-process has run no hook of ctxtree's before, or doesn't name itself), a fold made in the last two hours is taken
-for that clear's, and an older one is kept waiting: the fresh session says where it is, and "pick up the fold" has
-Claude read it.
+process has run no hook of ctxtree's before), the fold made in that same process is the clear's: a fold names the
+Claude Code it was made in. Failing that too (a fold made from a terminal, outside any session), one made in the
+last two hours is taken for that clear's, and an older one is kept waiting: the fresh session says where it is, and
+"pick up the fold" has Claude read it. A fold that another Claude Code made is never taken by this one's `/clear`.
+When a fold is taken, a receipt is kept (which session, into which, when, and how the clear was known to be its
+own), in `clears.jsonl` in ctxtree's state folder.
+And a `/clear` with no fold still leaves a trail: the fresh session is told which session came before it and how to
+open it (for a big one just cleared, its folded map), a few lines for Claude and nothing on your screen, so "carry
+on with that" always has somewhere to look.
 `ctxtree folds` lists the folds still waiting on this machine (`--json` for other tools to show, as `status --json`
-does for one session under "fold").
+does for one session under "fold"). Its `--json` says for each whether you typed into the session after it folded
+(`went_on`: the work has moved past the fold, so a tool should not offer to clear it unasked) and the process it
+was made in (`pid`).
 A session that then folds in place (a compaction that leaves the fold, below) has carried itself over: its fold
 stops waiting and is no longer said or listed, though a `/clear` there still brings it over, note and all.
 Once a session's window passes 700k tokens, the
