@@ -5,11 +5,13 @@ session logs on your own machine, folds them into a tree, and opens any part bac
 
 ## What it holds to
 
-- **Nothing leaves the machine,** except through a command that says so before it sends anything (`titles`,
-  `bench`), and then only through the person's own `claude` command.
+- **Nothing leaves the machine,** except through a command that says so before it sends anything (`titles`), and
+  then only through the person's own `claude` command.
+- **No message is touched:** no hook runs as a message is sent, and nothing is added to one. The plugin's hooks run
+  at a session's start and at a turn's end.
 - **Lossless:** every view opens back to exactly what the log holds. `ctxtree check` proves it for a session.
 - **Masked:** anything shaped like a key or token is masked in every view; `open` still gives the exact text.
-- **Measured:** a change to what the fill finds comes with a number (below).
+- **Measured:** a change to what `recall` finds comes with a number (below).
 - **Plain words** in everything it prints.
 
 ## Run the tests
@@ -21,21 +23,17 @@ ruff check .
 
 CI runs both, on Linux, macOS and Windows, from Python 3.8 to 3.13.
 
-## Improve what the fill finds
+## Improve what recall finds
 
-The fill is the part that puts the right history into a prompt (and `recall` gives it to agents as a tool). Three
-ways to tell whether a change helps:
+`recall` gives the history a question points at, to people as a command and to agents as a tool (`recall_from` is
+its search). To tell whether a change helps:
 
 - `python3 tests/project_fixture.py`: a made-up project's long session (public, in the repo), with 20 questions.
-  It shows which ones the fill reaches. The suite holds the fill to today's count (`ProjectFixture.REACHED`). If
+  It shows which ones the search reaches. The suite holds it to today's count (`ProjectFixture.REACHED`). If
   your change reaches more, raise it in the same pull request.
-- `ctxtree bench --reach`: the same check on your own sessions, free, with no model. It needs one `ctxtree bench`
-  first to write the questions.
-- `ctxtree bench`: your own sessions' questions answered with and without the fill, graded blind, through your own
-  `claude` command, for a few cents. Put its table in your pull request.
 
-Judge a change on graded answers, not on reach alone. Shorter excerpts, for one, reach more of the right places and
-cut off the answer.
+Reach alone is not the measure: shorter excerpts, for one, reach more of the right places and cut off the answer.
+So also try the questions by hand (`ctxtree recall "..."` on a session of your own) and say what you saw.
 
 ## Add an agent
 
@@ -64,10 +62,9 @@ turns, tool calls and results read right, that `ctxtree.check` finds nothing mis
 sessions, and that a run a program started is told apart.
 
 Agents people have asked about, by where their logs are worth checking first: Gemini CLI, OpenCode, GitHub Copilot
-CLI, Aider, Cursor's CLI, Qwen Code. If the agent has a prompt hook that can add context (as Claude Code's
-`UserPromptSubmit` does), say so in the pull request: the fill can run there too.
+CLI, Aider, Cursor's CLI, Qwen Code.
 
 ## Pull requests
 
-Small and focused, with the tests that show it works. Say what you measured, if your change touches what the fill
+Small and focused, with the tests that show it works. Say what you measured, if your change touches what `recall`
 finds. Releases are cut by the maintainer, from a version tag.

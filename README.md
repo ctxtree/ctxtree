@@ -27,7 +27,7 @@ pipx install ctxtree       # recommended
 npx ctxtree                # nothing to install; needs Node, and Python 3.8 or newer (on Windows, use pipx)
 ```
 
-If you use uv, `uvx ctxtree` runs it without installing it. In Claude Code 2.1.275 or newer, the plugin adds the history skill, `/ctxtree:where` and the start-up hook, and
+If you use uv, `uvx ctxtree` runs it without installing it. In Claude Code 2.1.275 or newer, the plugin adds the history skill, `/ctxtree:where` and two hooks (when a session starts, and when a turn ends), and
 brings its own copy of ctxtree for Claude:
 
 ```
@@ -58,25 +58,26 @@ Going back instead reopens its whole window cold: 612k tokens, about $4.90 at li
 `ctxtree resume` starts Claude Code there, told to read the folded view first (`--upto t21` starts again from before
 turn 21). Every command works on the newest session in the folder you're in, unless you give a session id (or its
 first 6 characters); `ctxtree <id>` shows that session's summary. To see what reopening cold sessions cost you lately, what the
-size of your windows costs at every reply, whether your agents look back at earlier work at all, and how often the
-fill (below) spoke:
+size of your windows costs at every reply, and whether your agents look back at earlier work at all:
 
 ```
 ctxtree report
 ```
 
-After a compaction, Claude sees a summary and its recent turns. With the fill on, a message that asks about or refers
-back to earlier work also gets the history it points at, from before the compaction and from earlier sessions in the
-folder (a session picked up with `ctxtree resume`, or folded and cleared, always searches the one it came from), in
-about 1.5k tokens at most:
+After a compaction, Claude sees a summary and its recent turns. The history is still there, a question away, for you
+and for Claude: what this folder's sessions say about it, from before the compaction and from earlier sessions, in
+about 1.5k tokens at most, each excerpt naming the node that opens to the exact words:
 
 ```
-ctxtree fill on                                     # off by default; the plugin's prompt hook does the rest
-ctxtree fill "what did we decide about the cache?"  # what it would add to that message
+ctxtree recall "what did we decide about the cache?"
 ```
 
+Claude runs it, and `search` and `open`, when a question turns on earlier work: the plugin's history skill tells it
+how. ctxtree adds nothing to your messages, and nothing of it runs as you send one. (Until 0.3.0 an opt-in switch,
+the fill, searched as each message was sent and added what it found. It is gone, and the hook it ran from with it.)
 In a test on 50 questions about older work, asked after a compaction, Claude answered none right from what it could
-still see, and 27 with the fill, with one wrong answer; it spoke on 12% of 569 real messages.
+still see, and 27 with the excerpts this search found put in front of it, with one wrong answer.
+[Other agents](#other-agents) has what agents did when they called `recall` themselves.
 
 When a session has grown so large that every turn is costly, fold it before you clear it:
 
@@ -88,36 +89,20 @@ The fresh session starts with the old one's own note (with `/ctxtree:fold`, Clau
 your rules, what's open), what the old one stands on (your latest words, Claude's last words before and after them,
 commands still running, pins, files edited) and its newest stretches of work, and the whole folded view a read away.
 Nothing is lost: every turn of the old one still opens word for word. The fold waits for `/clear` in that very
-session, overnight too (up to a week). Until it's picked up, the folded session says so when you come back to it,
+session, overnight too (up to a week). Until it's picked up, the folded session says so when you go on in it (as
+the turn ends, and when you resume it),
 and a new session in the folder says a fold is waiting, so you can tell Claude to pick it up there.
 `ctxtree folds` lists the folds still waiting on this machine (`--json` for other tools to show, as `status --json`
 does for one session under "fold").
 Once a session's window passes 700k tokens, the
-plugin says so once, with what each message costs now and after a fold (`nudge = off` in `~/.config/ctxtree/config`
-turns that off).
-
-To see what the fill does on your own sessions, rather than take our numbers for it:
-
-```
-ctxtree bench              # questions about your sessions' earlier work, with and without the fill, graded blind
-ctxtree bench --reach      # free: how often the fill reaches the right stretch, no model involved
-ctxtree bench --yours      # only your own questions: the messages where you asked about earlier work
-```
-
-It shows what it will send (excerpts of your sessions, masked, through your own claude command) and about what it
-will cost, well under a dollar, before it asks to go ahead. Its questions are of two kinds: written from excerpts of
-your sessions, and your own, the messages where you asked about earlier work, each with the answer the agent gave
-you then, asked again where you asked it. It asks each question where a compaction would leave Claude (its recent
-turns) and where a fold and `/clear` would (the fold), each with and without the fill. Claude
-Haiku answers and Claude Sonnet grades, blind. It reports how much the fill adds in each case, with a standard error
-and whether that is beyond noise. It also writes 20 of its grades to a file, to check by hand. `--rounds 2` asks
-every question twice, for a close comparison.
+plugin says so once, as a turn ends, with what each message costs now and after a fold (`nudge = off` in
+`~/.config/ctxtree/config` turns that off).
 
 ## Other agents
 
 ctxtree reads Codex CLI sessions too, and a folder's history includes both: a question in one agent can be answered
-from the other's work. An agent with no prompt hook (Codex, Cursor, Gemini CLI) reaches the history through
-`recall`, as an MCP tool or a command:
+from the other's work. Any agent (Codex, Cursor, Gemini CLI) reaches the history through `recall`, as an MCP tool
+or a command:
 
 ```
 ctxtree init               # what to set up for each agent here; --write makes the Codex and AGENTS.md changes
@@ -126,8 +111,8 @@ ctxtree recall "why did we drop the retry queue?"
 
 `ctxtree init --write` adds ctxtree's MCP server to Codex's config and one line to the project's AGENTS.md saying
 when to call `recall`. That line is what makes it work. In a test on 50 questions after a compaction, agents with
-the line called `recall` on 47 and answered 27 right, as well as with the fill put into the prompt (28). Without the
-line, they called it on 31 and answered 20.
+the line called `recall` on 47 and answered 27 right, as well as with the same excerpts put into the prompt for them
+(28). Without the line, they called it on 31 and answered 20.
 
 To gather what's lying around in this project and clear it in one pass:
 
@@ -263,7 +248,7 @@ ctxtree aside --back t21      # carry it as it was again
 ```
 
 From then on the map says the turn is set aside, the folded view and the block put back after a compaction give
-your words where the turn was, the fill and `recall` give them to a question that points there (and none of what
+your words where the turn was, `recall` gives them to a question that points there (and none of what
 the turn ran), and `search` marks every hit inside it. `ctxtree open t21` still has every word. It is kept by where
 the turn is in the log, so it holds when turns are counted differently later.
 
@@ -290,7 +275,8 @@ out another shape without the words, nothing is written. With the rows go the co
 - what came back from the turn after it ended: a subagent's hand-back, the notice that a subagent or a background
   command of the turn's ended, and the file that command printed to. These land in later turns, which are named;
 - Claude Code's prompt history for that prompt, and what was pasted with it;
-- ctxtree's own index, titles, benchmark questions, archive and opening;
+- ctxtree's own index, titles, archive and opening (and what a version before 0.3.0 kept of the session: the
+  fill's index and the bench's questions);
 - runwatch's own record of the session, where runwatch is installed (an optional session watcher: it keeps each
   turn's last reply). `erase` asks it to forget the session (`runwatch forget`, runwatch 1.6.4 or later), and says so
   when it could not.
@@ -320,17 +306,18 @@ whole, and a fold and `/clear` starts from the correction.
   turn's words out of the log, its subagents' logs and Claude Code's prompt history (above). It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
   work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command.
 - **It writes** a few small things:
-  - the level and the switches you save (the fill, folding compactions), in `~/.config/ctxtree/config`
+  - the level and the switches you save (folding compactions, the fold tip), in `~/.config/ctxtree/config`
   - the opening message for `resume` and `/clear`, and the turns you set aside with your words about them, in
     `~/.local/state/ctxtree/`, readable by you only
   - the sessions you keep (`ctxtree keep`), in `~/.local/share/ctxtree/kept/`, readable by you only. An archive holds
     the log itself, so nothing in it is masked. One you open is taken out into `~/.cache/ctxtree/kept/`
-  - the sizes of fresh starts, titles if you ask for them, and with the fill on, an index of the history it searches, in
-    `~/.cache/ctxtree/`, readable by you only
+  - the sizes of fresh starts, titles if you ask for them, and an index of the history it searches (made when
+    `recall` first reads a session), in `~/.cache/ctxtree/`, readable by you only
 - **It masks** anything shaped like a key or token in the views it prints or writes; `open` still gives the exact text.
-- **It doesn't read what you type,** unless you turn the fill on (`ctxtree fill on`). Then the plugin's prompt hook reads
-  each message on your machine, to find the history it points at; nothing is sent anywhere but to Claude, with the
-  message. `ctxtree fill off` stops it.
+- **It never touches a message you send.** No hook runs as you send a message: ctxtree sees none on its way to
+  Claude, and adds nothing to one. The plugin's two hooks run when a session starts and when a turn ends. What you
+  typed is in the session's log with the rest of the conversation, and ctxtree reads that log, on your machine, at
+  those two moments and when you or Claude ask it to (a fold, a search, `recall`).
 - **Limits:** it knows Claude Code's and Codex CLI's log formats. Prices are list prices for current Claude models.
 
 ## License

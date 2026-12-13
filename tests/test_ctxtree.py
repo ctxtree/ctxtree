@@ -11,6 +11,21 @@ WORK_APP = os.path.abspath("/home/me/work.app")
 BIG = "x" * 20000
 
 
+def setUpModule():
+    """Settings, state and cache in a folder of the suite's own. A test that sets none up for itself would read and
+    write this machine's, and the first ctxtree without the fill to run there tidies what the fill left (fill_gone)."""
+    home = tempfile.TemporaryDirectory()
+    names = ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")
+    was = {k: os.environ.get(k) for k in names}
+    os.environ.update({k: os.path.join(home.name, k) for k in names})
+
+    def back():
+        for k, v in was.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        home.cleanup()
+    unittest.addModuleCleanup(back)
+
+
 def plain_environment(test):
     """For a test that reloads ctxtree: start without the variables npx and the plugin's launcher set, so the suite
     passes however it was started (npx sets npm_lifecycle_event for everything it runs)"""
@@ -1102,7 +1117,12 @@ class ThePluginsHooksModule(unittest.TestCase):
         with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
             listed = json.load(f)
         self.assertEqual(listed["modules"], ["./register.ts"])
-        self.assertEqual(sorted(listed["hooks"]), ["SessionStart", "UserPromptSubmit"])  # the classic hooks stay
+        # the classic hooks stay: at a session's start and at a turn's end, and none on a message as it is sent
+        self.assertEqual(sorted(listed["hooks"]), ["SessionStart", "Stop"])
+        with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
+            self.assertNotIn("UserPromptSubmit", f.read())
+        self.assertEqual({h["command"] for on in listed["hooks"].values() for m in on for h in m["hooks"]},
+                         {'"${CLAUDE_PLUGIN_ROOT}/bin/ctxtree" hook 2>/dev/null || true'})
         with open(os.path.join(root, "hooks", "register.ts"), encoding="utf-8") as f:
             src = f.read()
         # an event a Claude Code doesn't know keeps the whole module from loading there (session.load did, on 2.1.275)
@@ -1589,35 +1609,16 @@ class Report(unittest.TestCase):
             os.environ.update(CTXTREE_COMPACT="fold", CTXTREE_FOLD_AT="300k")
             self.assertIn("compact fold --at 200k` (it is on, at 300k).", ctxtree.say_report(r))
 
-    def test_it_counts_how_often_the_fill_spoke(self):
-        from unittest import mock
-        with tempfile.TemporaryDirectory() as state, tempfile.TemporaryDirectory() as root:
-            mock.patch.dict(os.environ, {"XDG_STATE_HOME": state, "CTXTREE_FILL": "on"}).start()
-            self.addCleanup(mock.patch.stopall)
-            now = 1796760000
+    def test_it_says_nothing_of_the_fill(self):
+        with tempfile.TemporaryDirectory() as root:
             folder = os.path.join(root, "-home-me-app")
             os.makedirs(folder)
-            open(os.path.join(folder, "aaaa1111-0000.jsonl"), "w").close()
-            rows = [{"t": now - 8 * 86400, "session": "aaaa1111", "excerpts": 9, "chars": 9000},  # before the week
-                    {"t": now - 3600, "session": "aaaa1111", "excerpts": 5, "chars": 5130},
-                    {"t": now - 60, "session": "aaaa1111", "excerpts": 3, "chars": 2000},
-                    {"t": now - 30, "session": "bbbb2222", "excerpts": 8, "chars": 6154}]
-            os.makedirs(os.path.join(state, "ctxtree"))
-            with open(os.path.join(state, "ctxtree", "fill.log"), "w") as f:
-                f.write("\n".join(json.dumps(x) for x in rows) + "\nnot json\n")
-            self.assertEqual(ctxtree.fill_count(now - 7 * 86400, now),
-                             {"on": True, "spoke": 3, "sessions": 2, "excerpts": 16, "tokens": 1282 + 500 + 1538})
-            self.assertEqual(ctxtree.fill_count(now - 7 * 86400, now, only=folder)["spoke"], 2)  # one folder's
-            r = {"days": 7, "spend_usd": 10.0, "lapses": 0, "lapse_usd": 0, "biggest": [],
-                 "fill": ctxtree.fill_count(now - 7 * 86400, now)}
-            self.assertIn("The fill spoke on 3 messages in 2 sessions, adding about 3k tokens of history the agent "
-                          "could no longer see (16 excerpts).", ctxtree.say_report(r))
-            os.environ["CTXTREE_FILL"] = "off"
-            r["fill"] = ctxtree.fill_count(now - 60, now - 50)
-            self.assertIn("The fill, off now, spoke on 1 message in 1 session, adding about 500 tokens",
-                          ctxtree.say_report(r))
-            r["fill"] = ctxtree.fill_count(now - 50, now - 40)
-            self.assertIn("The fill is off: `", ctxtree.say_report(r))
+            write_session(os.path.join(folder, "s1.jsonl"), [dict(self.reply("a", 0, 0, 400000), cwd=APP)])
+            with open(os.path.join(ctxtree.state_dir(), "fill.log"), "w") as f:  # left by a version before 0.3.0
+                f.write(json.dumps({"t": 1796083200, "session": "s1", "excerpts": 5, "chars": 5130}) + "\n")
+            r = ctxtree.report(7, root=root, now=1796083200 + 60)
+        self.assertNotIn("fill", r)
+        self.assertNotIn("fill", ctxtree.say_report(r).lower())
 
 
 class Standing(unittest.TestCase):
@@ -1772,9 +1773,9 @@ class Standing(unittest.TestCase):
         self.assertNotIn("The user's latest words", opening)  # its last turns already hold them
 
 
-class Fill(unittest.TestCase):
-    """The history a message points at, from what the agent can no longer see, added only when the fill is on and the
-    message asks or refers back"""
+class Recall(unittest.TestCase):
+    """The history a question points at, searched when it is asked for (`ctxtree recall`, the MCP tool) and never as a
+    message is sent: ctxtree has no hook there, and adds nothing to a message"""
 
     def setUp(self):
         from unittest import mock
@@ -1784,7 +1785,6 @@ class Fill(unittest.TestCase):
                                            ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")})
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop("CTXTREE_FILL", None)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         self.root = os.path.join(self.dir.name, "projects")
         root = mock.patch.object(ctxtree, "ROOT", self.root)
@@ -1816,52 +1816,60 @@ class Fill(unittest.TestCase):
         return {"hook_event_name": "UserPromptSubmit", "prompt": prompt, "transcript_path": self.path, "cwd": APP,
                 "session_id": "aaaa1111"}
 
-    def test_it_reads_only_what_the_agent_cannot_see_and_labels_earlier_sessions(self):
-        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
-        labels = [n for n, _ in nodes]
-        self.assertIn("t1", labels)          # before the compaction
-        self.assertIn("t1.1", labels)
-        self.assertNotIn("t2", labels)       # after it: the agent still sees it
-        self.assertIn("bbbb2222 t1", labels)  # an earlier session in the folder, by its id
-        self.assertEqual(where, ["this session, before its compaction", "1 earlier session in this folder"])
+    def test_a_message_as_it_is_sent_is_never_read(self):
+        from unittest import mock
+        # a plugin older than 0.3.0, or a session that began under one, still calls as each message is sent
+        ctxtree.config_set("fill", "on")                                   # as an install that had the fill on
+        ctxtree.fold_for_clear(ctxtree.Session(self.path), APP, now=self.now)  # and a fold waiting, to speak of
+        nothing = AssertionError("looked something up for a message")
+        with mock.patch.dict(os.environ, {"CTXTREE_FILL": "on"}), mock.patch.object(ctxtree, "Session", side_effect=nothing), \
+                mock.patch.object(ctxtree, "tail", side_effect=nothing), mock.patch.object(ctxtree, "fold_mark", side_effect=nothing), \
+                mock.patch.object(ctxtree, "session_nodes", side_effect=nothing), mock.patch("builtins.open", side_effect=nothing):
+            for prompt in ("what was behind the E401 before?", "remind me what the CNAME was set to?", "ok one more thing"):
+                self.assertIsNone(ctxtree.hook(self.event(prompt), now=self.now + 60))
+        self.assertFalse(os.path.exists(os.path.join(ctxtree.state_dir(), "fill.log")))
+        with open(ctxtree.__file__, encoding="utf-8") as f:  # and nothing in ctxtree asks an event for its message
+            self.assertNotIn("prompt", re.findall(r"event\.get\(\"(\w+)\"", f.read()))
 
-    def test_the_first_message_after_a_compaction_already_finds_what_came_before(self):
-        write_session(self.path, self.rows[:5])  # the compaction is the log's last line: no turn after it yet
-        nodes, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
-        self.assertIn("t1", [n for n, _ in nodes])
+    def test_the_fill_is_gone_and_the_command_says_so(self):
+        for args, code in ((["fill"], 0), (["fill", "off"], 0), (["fill", "on"], 1), (["fill", "what did we decide?"], 1),
+                           (["bench"], 1), (["bench", "--reach"], 1)):  # the bench measured the fill: gone with it
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ctxtree.main(args), code)
+            self.assertIn("The fill was taken out in ctxtree 0.3.0, and the bench that measured it: nothing is added to a "
+                          "message", out.getvalue())
+            self.assertIn('recall "<the question>"', out.getvalue())
+        self.assertIsNone(ctxtree.config_get("fill"))                      # and it sets nothing
+        for gone in ("fill_hook", "fill_on", "fill_sources", "fill_count", "bench", "FILL_CUE"):
+            self.assertFalse(hasattr(ctxtree, gone), gone)
 
-    def test_a_session_never_compacted_adds_nothing_of_its_own(self):
-        write_session(self.path, [r for r in self.rows if r.get("subtype") != "compact_boundary"])
-        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
-        self.assertFalse([n for n, _ in nodes if not n.startswith("bbbb2222")])
-        self.assertEqual(where, ["1 earlier session in this folder"])
-
-    def test_a_resumed_session_always_searches_the_one_it_came_from(self):
-        resumed = os.path.join(self.where, "cccc3333.jsonl")
-        for k in range(5):  # five newer sessions in the folder: the source is not among the newest four
-            write_session(os.path.join(self.where, "dddd%04d.jsonl" % k), [human("other work %d" % k, 0), says("m1", BIG, 1)])
-        write_session(resumed, [human("Read /x/opening-aaaa1111.md first, all of it: it is a folded view of an earlier "
-                                      "session in this folder (aaaa1111), whose work you are picking up.", 0),
-                                says("m1", "It left off at the tray icon.", 1)])
-        nodes, where = ctxtree.fill_sources(resumed, APP, "cccc3333", self.now)
-        self.assertIn("aaaa1111 t1", [n for n, _ in nodes])  # the source, though four newer ones came first by date
-        self.assertEqual(where[0], "the session this one was picked up from (aaaa1111)")
-        self.assertEqual(where[1], "4 other earlier sessions in this folder")
-        self.assertIsNone(ctxtree.resumed_from(self.path))  # a session not picked up that way has no source
-
-    def test_a_session_folded_and_cleared_always_searches_the_one_it_continues(self):
-        cleared = os.path.join(self.where, "cccc3333.jsonl")
-        for k in range(5):  # five newer sessions in the folder: the folded one is not among the newest four
-            write_session(os.path.join(self.where, "dddd%04d.jsonl" % k), [human("other work %d" % k, 0), says("m1", BIG, 1)])
-        # what Claude Code keeps in the new session's log: the SessionStart hook's words at the /clear
-        handed = {"type": "attachment", "timestamp": ts(0), "attachment": {
-            "type": "hook_additional_context", "hookEvent": "SessionStart", "content": [
-                "This session continues session aaaa1111 (~/app), folded by ctxtree when the user cleared it."]}}
-        write_session(cleared, [handed, human("carry on", 1), says("m1", "Back on the tray icon.", 2)])
-        self.assertEqual(ctxtree.came_from(cleared), "aaaa1111")
-        nodes, where = ctxtree.fill_sources(cleared, APP, "cccc3333", self.now)
-        self.assertIn("aaaa1111 t1", [n for n, _ in nodes])  # the session it continues, though four newer ones came first
-        self.assertEqual(where[0], "the session this one was picked up from (aaaa1111)")
+    def test_what_the_fill_left_on_a_machine_is_tidied_the_first_time_it_runs(self):
+        old = ctxtree.recall_cache("aaaa1111", "fill")                      # where versions before 0.3.0 kept the index
+        os.makedirs(os.path.dirname(old))
+        with open(old, "w") as f:
+            json.dump({"key": "size:1", "nodes": [["t1", "the E401 came from a stale token"]]}, f)
+        log = os.path.join(ctxtree.state_dir(), "fill.log")
+        with open(log, "w") as f:
+            f.write(json.dumps({"t": 1, "session": "aaaa1111", "excerpts": 1, "chars": 9}) + "\n")
+        ctxtree.config_set("level", "high")
+        ctxtree.config_set("fill", "on", "ctxtree: fill = on adds the history a message points at to it, from what "
+                                         "the agent can no longer see (the plugin's prompt hook).")
+        ctxtree.config_set("nudge", "off")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["folds"])                                        # any command at all
+        self.assertFalse(os.path.exists(os.path.dirname(old)))             # the index is recall's, as it always also was
+        self.assertTrue(os.path.exists(ctxtree.recall_cache("aaaa1111")))
+        self.assertFalse(os.path.exists(log))
+        with open(ctxtree.config_path(), encoding="utf-8") as f:
+            self.assertNotIn("fill", f.read())                             # the setting and its note
+        self.assertEqual((ctxtree.config_get("level"), ctxtree.config_get("nudge")), ("high", "off"))  # the others stay
+        os.makedirs(os.path.dirname(old))                                  # an older ctxtree ran again beside this one
+        with open(old, "w") as f:
+            f.write("{}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["folds"])
+        self.assertFalse(os.path.exists(os.path.dirname(old)))
+        self.assertTrue(os.path.exists(ctxtree.recall_cache("aaaa1111")))   # recall's own is left as it is
 
     def test_show_names_the_thread_a_session_sits_in(self):
         cleared = os.path.join(self.where, "cccc3333.jsonl")
@@ -1879,58 +1887,39 @@ class Fill(unittest.TestCase):
         alone = ctxtree.fold(ctxtree.Session(os.path.join(self.where, "bbbb2222.jsonl")), 2000)[0]
         self.assertNotIn("One thread", alone)  # a session no other carries on, and that carries on none
 
-    def test_the_nodes_are_kept_between_messages(self):
+    def test_the_nodes_are_kept_between_calls(self):
         from unittest import mock
-        first, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+        first = ctxtree.session_nodes([self.path])
         with mock.patch.object(ctxtree, "Session", side_effect=AssertionError("parsed again")):
-            again, _ = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
+            again = ctxtree.session_nodes([self.path])
         self.assertEqual(first, again)
         if os.name == "posix":
-            cached = ctxtree.fill_cache("aaaa1111")
+            cached = ctxtree.recall_cache("aaaa1111")
             self.assertEqual(os.stat(cached).st_mode & 0o777, 0o600)
 
-    def test_it_speaks_only_when_on_and_the_message_refers_back(self):
-        from unittest import mock
-        self.assertIsNone(ctxtree.hook(self.event("what was behind the E401 before?")))  # off: nothing
-        ctxtree.config_set("fill", "on")
-        out = ctxtree.hook(self.event("what was behind the E401 before?"))
-        text = out["hookSpecificOutput"]["additionalContext"]
-        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
-        self.assertIn("[t1] ", text)
+    def test_recall_finds_what_a_compaction_hid_and_what_an_earlier_session_did(self):
+        text = ctxtree.recall(APP, "what was behind the E401 before?", now=self.now)
+        self.assertIn("[aaaa1111 t1] ", text)                # this session's work from before its compaction
         self.assertIn("stale token", text)
-        self.assertNotIn(self.key, text)  # masked
-        self.assertIn("from this session, before its compaction and 1 earlier session in this folder", text)
-        self.assertIn("bbbb2222 t1", ctxtree.hook(self.event("remind me what the CNAME was set to?"))["hookSpecificOutput"]
-                      ["additionalContext"])
-        with mock.patch.object(ctxtree, "fill_sources", side_effect=AssertionError("read history")):
-            self.assertIsNone(ctxtree.hook(self.event("fix the E401 in the loader now")))  # no question, no looking back
-            self.assertIsNone(ctxtree.hook(self.event("/ctxtree:sweep")))
-        self.assertIsNone(ctxtree.hook(self.event("what does the weather look like?")))  # refers back, matches nothing
-        with open(os.path.join(ctxtree.state_dir(), "fill.log")) as f:
-            self.assertEqual(len(f.read().splitlines()), 2)
+        self.assertNotIn(self.key, text)                     # masked
+        self.assertIn("[bbbb2222 t1] ", ctxtree.recall(APP, "remind me what the CNAME was set to?", now=self.now))
+        self.assertIn("Nothing in this folder's sessions", ctxtree.recall(APP, "what does the weather look like?", now=self.now))
 
-    def test_a_programs_run_is_never_touched_and_never_searched(self):
-        from unittest import mock
-        ctxtree.config_set("fill", "on")
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}), \
-                mock.patch.object(ctxtree, "fill_sources", side_effect=AssertionError("read history")):
-            self.assertIsNone(ctxtree.hook(self.event("what was behind the E401 before?")))  # claude -p: never
+    def test_a_programs_run_is_not_history(self):
         e = dict(human("classify these panes: which is waiting? the CNAME one?", 0), cwd=APP, entrypoint="sdk-cli")
         write_session(os.path.join(self.where, "eeee5555.jsonl"), [e, says("m1", "CNAME waiting. " + BIG, 1)])
-        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
-        self.assertFalse([n for n, _ in nodes if n.startswith("eeee5555")])  # a program's earlier run is not history
-        self.assertEqual(where[-1], "1 earlier session in this folder")
+        self.assertNotIn("eeee5555", ctxtree.recall(APP, "which pane is waiting on the CNAME?", now=self.now))
 
-    def test_the_setting_lives_beside_the_level_and_neither_wipes_the_other(self):
+    def test_a_setting_lives_beside_the_level_and_neither_wipes_the_other(self):
         import contextlib, io
         with contextlib.redirect_stdout(io.StringIO()):
-            ctxtree.main(["fill", "on"])
+            ctxtree.main(["compact", "fold"])
             ctxtree.main(["level", "high"])
-        self.assertEqual((ctxtree.config_get("fill"), ctxtree.config_get("level")), ("on", "high"))
-        self.assertTrue(ctxtree.fill_on())
+        self.assertEqual((ctxtree.config_get("compact"), ctxtree.config_get("level")), ("fold", "high"))
+        self.assertTrue(ctxtree.fold_compactions())
         with contextlib.redirect_stdout(io.StringIO()):
-            ctxtree.main(["fill", "off"])
-        self.assertEqual((ctxtree.config_get("fill"), ctxtree.level_in_force()), ("off", "high"))
+            ctxtree.main(["compact", "summary"])
+        self.assertEqual((ctxtree.fold_compactions(), ctxtree.level_in_force()), (False, "high"))
 
     def test_a_word_counts_by_its_share_of_a_big_history_and_a_small_one_is_unchanged(self):
         from unittest import mock
@@ -1939,27 +1928,27 @@ class Fill(unittest.TestCase):
                 ("token rotated " if k % 40 == 7 else "") + BIG[:200]) for k in range(12000)]
         big.append(("t12000", "the measurement settled on the classic token: fine-grained ones can't read check runs"))
         q = "what did the measurement decide about the token for check runs?"
-        blocks, _ = ctxtree.fill_from(big, q)
+        blocks, _ = ctxtree.recall_from(big, q)
         self.assertTrue(blocks and blocks[0].startswith("[t12000]"))  # in proportion, measurement and token tell
-        with mock.patch.object(ctxtree, "FILL_NODES", 10 ** 12):  # counted as before: every word weighs too little
-            self.assertEqual(ctxtree.fill_from(big, q)[0], [])
+        with mock.patch.object(ctxtree, "RECALL_NODES", 10 ** 12):  # counted as before: every word weighs too little
+            self.assertEqual(ctxtree.recall_from(big, q)[0], [])
         small = big[-1000:]
-        with mock.patch.object(ctxtree, "FILL_NODES", 10 ** 12):
-            before = ctxtree.fill_from(small, q)
-        self.assertEqual(ctxtree.fill_from(small, q), before)  # a history under 1,500 nodes is weighed as it was
+        with mock.patch.object(ctxtree, "RECALL_NODES", 10 ** 12):
+            before = ctxtree.recall_from(small, q)
+        self.assertEqual(ctxtree.recall_from(small, q), before)  # a history under 1,500 nodes is weighed as it was
 
     def test_the_words_it_points_with(self):
-        self.assertEqual(ctxtree.fill_terms("Why was the plugin's MCP server limited to session ids?"),
+        self.assertEqual(ctxtree.recall_terms("Why was the plugin's MCP server limited to session ids?"),
                          ["MCP", "plugin", "server", "limited", "ids"])
-        self.assertEqual(ctxtree.fill_terms("yes, go on, thanks"), [])
-        self.assertIn("E401", ctxtree.fill_terms("what did the E401 from npm mean?"))
+        self.assertEqual(ctxtree.recall_terms("yes, go on, thanks"), [])
+        self.assertIn("E401", ctxtree.recall_terms("what did the E401 from npm mean?"))
 
 
 class Fold(unittest.TestCase):
     """A session folded before /clear comes over whole: inline what a hook can hold, the rest a read away"""
 
     def setUp(self):
-        Fill.setUp(self)  # the same folder of sessions, settings and state
+        Recall.setUp(self)  # the same folder of sessions, settings and state
 
     def cleared(self, now=None):
         return ctxtree.hook({"source": "clear", "session_id": "new99999", "cwd": APP}, now=now or self.now + 60)
@@ -2059,16 +2048,32 @@ class Fold(unittest.TestCase):
         self.assertNotIn("folded aaaa1111", (late or {}).get("systemMessage", ""))  # a week on: forgotten
 
     def test_a_fold_not_picked_up_says_so_in_its_session_and_in_a_new_one(self):
-        s = ctxtree.Session(self.path)
-        ctxtree.fold_for_clear(s, APP, now=self.now, note="NOW: finish the tray icon.\nOPEN: none")
-        prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "ok one more thing", "transcript_path": self.path,
-                  "session_id": "aaaa1111", "cwd": APP}
-        said = ctxtree.hook(prompt, now=self.now + 60)["systemMessage"]
+        at = lambda m: ctxtree.when({"timestamp": ts(m)})  # the rows' own clock: the fold comes after the last of them
+        s, folded = ctxtree.Session(self.path), at(6)
+        ctxtree.fold_for_clear(s, APP, now=folded, note="NOW: finish the tray icon.\nOPEN: none")
+        ended = {"hook_event_name": "Stop", "transcript_path": self.path, "session_id": "aaaa1111", "cwd": APP}
+        self.assertIsNone(ctxtree.hook(ended, now=folded + 5))  # the turn that folded it ends: nothing typed since
+        write_session(self.path, self.rows + [dict(human("<command-name>/compact</command-name>", 7))])
+        self.assertIsNone(ctxtree.hook(ended, now=at(7) + 5))   # nor is a command a message typed
+        rows = self.rows + [human("ok one more thing", 8), says("m3", "Done.", 9)]
+        write_session(self.path, rows)
+        self.assertIsNone(ctxtree.hook(dict(ended, session_id="bbbb2222"), now=at(9) + 1))  # another session's turn
+        said = ctxtree.hook(ended, now=at(9) + 1)["systemMessage"]  # typed in place of /clear: said as that turn ends
         self.assertIn("THIS SESSION IS FOLDED AND WAITING", said)
         self.assertIn("Type /clear to carry it over", said)
-        self.assertNotIn("systemMessage", ctxtree.hook(prompt, now=self.now + 120) or {})  # not on every message
-        later = ctxtree.hook(prompt, now=self.now + 120 + ctxtree.FOLD_AGAIN + 3600)  # back after time away
+        rows += [human("and another", 10), says("m4", "Done.", 11)]
+        write_session(self.path, rows)
+        self.assertIsNone(ctxtree.hook(ended, now=at(11) + 1))  # not at every turn's end
+        self.assertIsNone(ctxtree.hook(ended, now=at(12)))      # nor twice for one message
+        away = 12 + ctxtree.FOLD_AGAIN // 60 + 60
+        rows += [human("back again", away), says("m5", "Done.", away + 1)]
+        write_session(self.path, rows)
+        later = ctxtree.hook(ended, now=at(away + 1) + 1)       # back after time away
         self.assertIn("FOLDED AND WAITING", later["systemMessage"])
+        resumed = ctxtree.hook({"hook_event_name": "SessionStart", "source": "resume", "transcript_path": self.path,
+                                "session_id": "aaaa1111", "cwd": APP}, now=at(away + 5))
+        self.assertIn("THIS SESSION IS FOLDED AND WAITING", resumed["systemMessage"])  # and when it is resumed
+        self.now = folded
         start = ctxtree.hook({"hook_event_name": "SessionStart", "source": "startup", "session_id": "new33333",
                               "cwd": APP}, now=self.now + 9 * 3600)  # the next morning, a new terminal
         self.assertIn("A FOLDED SESSION IS WAITING HERE: aaaa1111", start["systemMessage"])
@@ -2671,11 +2676,11 @@ def codex_log(path, sid, cwd, said, did, source="cli"):
 
 
 class Agents(unittest.TestCase):
-    """One folder's history across agents: its Codex CLI sessions beside its Claude Code ones, for search, the fill
-    and recall; the card, resume and the hooks keep to Claude Code's"""
+    """One folder's history across agents: its Codex CLI sessions beside its Claude Code ones, for search and
+    recall; the card, resume and the hooks keep to Claude Code's"""
 
     def setUp(self):
-        Fill.setUp(self)  # Claude Code's sessions for APP, and private state and cache folders
+        Recall.setUp(self)  # Claude Code's sessions for APP, and private state and cache folders
         from unittest import mock
         self.codex = os.path.join(self.dir.name, "codex")
         patch = mock.patch.object(ctxtree, "CODEX", self.codex)
@@ -2695,7 +2700,7 @@ class Agents(unittest.TestCase):
     def test_a_folder_finds_its_own_codex_sessions_and_only_when_asked(self):
         both = ctxtree.here(APP, ctxtree.AGENTS)
         self.assertIn(self.mine, both)
-        self.assertIn(self.exec_, both)                   # found (search may want it); recall and the fill leave it out
+        self.assertIn(self.exec_, both)                   # found (search may want it); recall leaves it out
         self.assertNotIn("019fffff", " ".join(both))      # another folder's
         self.assertTrue(all(ctxtree.agent_of(p) == "claude" for p in ctxtree.here(APP)))  # the default: Claude Code's
         self.assertEqual((ctxtree.agent_of(self.mine), ctxtree.sid_of(self.mine)[:8]), ("codex", "019abcde"))
@@ -2711,16 +2716,16 @@ class Agents(unittest.TestCase):
         codex_log(new, "019ddddd-0000-0000-0000-000000000000", APP, "a new one", "New.")
         self.assertIn(new, ctxtree.codex_index())           # a new log is read once it appears
 
-    def test_recall_and_the_fill_reach_a_codex_sessions_work_but_not_a_programs(self):
+    def test_recall_reaches_a_codex_sessions_work_but_not_a_programs(self):
         text = ctxtree.recall(APP, "what was the visibility timeout behind the retry storm?")
         self.assertIn("019abcde t", text)                    # the excerpt names the Codex session and node
         self.assertIn("visibility timeout of 30 seconds", text)
         self.assertIn("(1 of them Codex's)", text)
         self.assertNotIn("019eeeee", text)                   # a program's run is not history
         self.assertNotIn("unrelated", text)                  # nor another folder's
-        nodes, where = ctxtree.fill_sources(self.path, APP, "aaaa1111", self.now)
-        self.assertTrue(any(n.startswith("019abcde ") for n, _ in nodes))
-        self.assertIn("Codex's", " ".join(where))
+        nodes = ctxtree.session_nodes([p for p in ctxtree.here(APP, ctxtree.AGENTS) if not ctxtree.run_by_program(p)])
+        self.assertTrue(any(n.startswith("019abcde ") for n, _ in nodes))  # what recall searches: the Codex session's too
+        self.assertFalse(any(n.startswith("019eeeee ") for n, _ in nodes))
         self.assertIn("Nothing in this folder's sessions", ctxtree.recall(APP, "zebra quokka marmalade"))
 
     def test_search_labels_codex_hits_with_their_id_and_open_finds_them(self):
@@ -2740,22 +2745,22 @@ class Agents(unittest.TestCase):
 
 
 class ProjectFixture(unittest.TestCase):
-    """What the fill reaches in a made-up project's long session, public (tests/project_fixture.py): held to what it
-    reaches today. A change to the ranking that reaches more raises REACHED; one that reaches fewer fails here."""
+    """What recall's search reaches in a made-up project's long session, public (tests/project_fixture.py): held to
+    what it reaches today. A change to the ranking that reaches more raises REACHED; one that reaches fewer fails here."""
     REACHED = 19  # of 20, Dec 2026: BM25's order (today's weights summed reached 11; the weights before 0.2.11, 8)
 
-    def test_the_fill_reaches_at_least_what_it_did(self):
+    def test_the_search_reaches_at_least_what_it_did(self):
         import project_fixture
         with tempfile.TemporaryDirectory() as d:
             s, at = project_fixture.session(os.path.join(d, "fixture.jsonl"))
             got = project_fixture.reach(s, at)
-        self.assertGreater(len(ctxtree.fill_nodes(s.turns)), 5000)  # a big history, past FILL_NODES
+        self.assertGreater(len(ctxtree.recall_nodes(s.turns)), 5000)  # a big history, past RECALL_NODES
         self.assertGreaterEqual(sum(hit for hit, _ in got), self.REACHED,
-                                "the fill reached fewer of the fixture's questions: python3 tests/project_fixture.py")
+                                "the search reached fewer of the fixture's questions: python3 tests/project_fixture.py")
 
 
 class FoldNudge(unittest.TestCase):
-    """Past FOLD_NUDGE tokens, the prompt hook tells the user once that a fold and /clear carry the session over"""
+    """Past FOLD_NUDGE tokens the user hears once, as a turn ends, that a fold and /clear carry the session over"""
 
     def setUp(self):
         from unittest import mock
@@ -2765,7 +2770,7 @@ class FoldNudge(unittest.TestCase):
                                            "XDG_CONFIG_HOME": os.path.join(self.dir.name, "config")})
         env.start()
         self.addCleanup(env.stop)
-        for k in ("CTXTREE_FILL", "CTXTREE_NUDGE", "CLAUDE_CODE_ENTRYPOINT"):
+        for k in ("CTXTREE_NUDGE", "CLAUDE_CODE_ENTRYPOINT"):
             os.environ.pop(k, None)
 
     def session(self, sid, window):
@@ -2776,237 +2781,52 @@ class FoldNudge(unittest.TestCase):
         write_session(path, [human("go on", 0), says("m1", "x" * 1100000, 1), reply])  # a log as big as the window
         return path
 
-    def prompt(self, path, sid, text="keep going"):
-        return ctxtree.hook({"hook_event_name": "UserPromptSubmit", "prompt": text, "transcript_path": path,
-                             "session_id": sid, "cwd": APP})
+    def ended(self, path, sid):
+        return ctxtree.hook({"hook_event_name": "Stop", "transcript_path": path, "session_id": sid, "cwd": APP})
 
     def test_a_big_window_hears_once_what_a_fold_saves(self):
         path = self.session("aaaa1111", 750000)
-        said = self.prompt(path, "aaaa1111")["systemMessage"]
+        said = self.ended(path, "aaaa1111")["systemMessage"]
         self.assertIn("this session's window is 750k tokens, and every message re-reads it (about $0.15", said)
         self.assertIn("/ctxtree:fold, then /clear", said)
         self.assertIn("a fresh session of about 32k tokens (about $0.01", said)  # Claude Code's start and the fold
-        self.assertIsNone(self.prompt(path, "aaaa1111"))  # once a session
+        self.assertIsNone(self.ended(path, "aaaa1111"))  # once a session
 
-    def test_it_stays_quiet_below_the_line_for_programs_for_commands_and_when_turned_off(self):
-        self.assertIsNone(self.prompt(self.session("bbbb2222", 600000), "bbbb2222"))
+    def test_it_stays_quiet_below_the_line_for_programs_once_folded_and_when_turned_off(self):
+        self.assertIsNone(self.ended(self.session("bbbb2222", 600000), "bbbb2222"))
         path = self.session("cccc3333", 750000)
-        self.assertIsNone(self.prompt(path, "cccc3333", "/ctxtree:fold"))
+        with open(ctxtree.fold_file(APP), "w") as f:  # folded, and waiting for its /clear: no call to fold it
+            json.dump({"session": "cccc3333", "path": path, "at": time.time(), "cwd": APP}, f)
+        self.assertIsNone(self.ended(path, "cccc3333"))
+        os.remove(ctxtree.fold_file(APP))
         os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
-        self.assertIsNone(self.prompt(path, "cccc3333"))
+        self.assertIsNone(self.ended(path, "cccc3333"))
         del os.environ["CLAUDE_CODE_ENTRYPOINT"]
         ctxtree.config_set("nudge", "off")
-        self.assertIsNone(self.prompt(path, "cccc3333"))
+        self.assertIsNone(self.ended(path, "cccc3333"))
         ctxtree.config_set("nudge", "on")
-        self.assertIn("750k tokens", self.prompt(path, "cccc3333")["systemMessage"])  # not told yet: it was quiet
+        self.assertIn("750k tokens", self.ended(path, "cccc3333")["systemMessage"])  # not told yet: it was quiet
 
-
-class Bench(unittest.TestCase):
-    """ctxtree bench: questions about a session's earlier work, answered from the recent turns alone and with the fill,
-    graded blind; through a stand-in for the claude command here"""
-
-    def setUp(self):
-        Fill.setUp(self)
-        rows = []
-        for n in range(1, 41):  # forty small turns of history, each with a fact of its own
-            rows += [human("step %d: the codeword for this step is quokka%dx, keep it" % (n, n), n),
-                     says("m%d" % n, "Noted quokka%dx." % n, n)]
-        rows += [human("now the long part", 50), says("m50", BIG[:3000], 50), human("the next long part", 51),
-                 says("m51", BIG[:3000], 51), human("the last long part", 52), says("m52", BIG[:3000], 52)]  # recent
-        self.path = os.path.join(self.where, "cccc3333.jsonl")
-        write_session(self.path, rows)
-        self.calls = []
-        from unittest import mock
-        ten = mock.patch.object(ctxtree, "BENCH_QUESTIONS", 10)  # the session above is sized for ten questions
-        ten.start()
-        self.addCleanup(ten.stop)
-
-    def fake(self, text):
-        """Claude as the bench uses it: writes questions, answers, grades"""
-        self.calls.append(text)
-        if "Write 10 questions" in text:
-            firsts = re.findall(r"## Excerpt (\d+)\n\n### t(\d+)", text)
-            return json.dumps([{"k": int(k), "q": "what was the codeword quokka%sx for?" % n, "a": "step %s" % n}
-                               for k, n in firsts]), 0.002
-        if text.startswith("Grade"):  # every answer side by side, each under a letter
-            return json.dumps({k: 1 if "step" in a else 0 for k, a in re.findall(r"\n([WXYZ]): (.*)", text)}), 0.001
-        term = re.search(r"quokka\d+x", text.rsplit("The person now asks:", 1)[1]).group()
-        return ("It was step %s." % term[6:-1] if text.count(term) > 1 else "don't know"), 0.001
-
-    def test_the_fill_is_measured_on_your_own_session_and_the_questions_are_kept(self):
-        out = ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
-        self.assertIn("1 session here, 10 questions", out)
-        self.assertRegex(out, r"recent turns only\s+0\s+0\s+10\s+0")   # it can't see them: don't know
-        self.assertRegex(out, r"\+ ctxtree's fill\s+10\s+0\s+0\s+0")
-        self.assertIn("reached the stretch a question came from for 10 of 10", out)
-        self.assertEqual(sum("Write 10 questions" in c for c in self.calls), 1)
-        self.assertTrue(os.path.exists(ctxtree.bench_file(ctxtree.Session(self.path))))
-        self.calls.clear()
-        ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
-        self.assertEqual(sum("Write 10 questions" in c for c in self.calls), 0)  # kept: the same questions again
-
-    def test_rounds_say_how_far_the_fill_is_beyond_noise(self):
-        seen, right_again = {}, set()
-
-        def varies(text):  # the fill's answers change between rounds, as a model's do: round 2 gets only four right
-            out = self.fake(text)
-            if "The person now asks:" in text and out[0].startswith("It was") and "This session continues" not in text:
-                term = re.search(r"quokka\d+x", text.rsplit("The person now asks:", 1)[1]).group()
-                seen[term] = seen.get(term, 0) + 1
-                if seen[term] == 1 and len(right_again) < 4:
-                    right_again.add(term)
-                if seen[term] == 2 and term not in right_again:
-                    return "don't know", 0.001
-            return out
-        out = ctxtree.bench(APP, yes=True, run=varies, workers=1, rounds=2)
-        self.assertIn("2 rounds, each row a round's average", out)
-        self.assertRegex(out, r"\+ ctxtree's fill\s+7\s+0\s+3\s+0")  # 10 right, then 4: 7 a round
-        self.assertIn("After a compaction, the fill adds +7.0 of 10 (right 1, partly 0.5), standard error 0.8: beyond "
-                      "noise", out)
-        self.assertIn("By round: +10.0, +4.0.", out)
-        self.assertEqual(sum("The person now asks:" in c for c in self.calls), 80)  # 10 questions, 4 setups, 2 rounds
-        once = ctxtree.bench(APP, yes=True, run=self.fake, workers=1, rounds=1)
-        self.assertIn("After a compaction, the fill adds +10.0 of 10", once)
-        self.assertNotIn("By round", once)
-        self.assertIn("within noise", ctxtree.bench_noise({"a": {0: 1, 1: -1}, "b": {0: 0.5, 1: 0}}, 2))
-
-    def test_after_a_fold_too_graded_by_a_stronger_model_with_grades_to_check_by_hand(self):
-        from unittest import mock
-        models = []
-
-        def claude(text, model=ctxtree.BENCH_MODEL):  # the claude command itself, as bench calls it by default
-            models.append((model, text.startswith("Grade")))
-            return self.fake(text)
-        with mock.patch.object(ctxtree, "claude_run", claude), mock.patch.object(ctxtree.shutil, "which", return_value="claude"):
-            out = ctxtree.bench(APP, yes=True, workers=1)
-        self.assertIn("claude-haiku-5-5 answered, claude-sonnet-5-5 graded", out)
-        self.assertEqual({m for m, grading in models if grading}, {"claude-sonnet-5-5"})
-        self.assertEqual({m for m, grading in models if not grading}, {"claude-haiku-5-5"})
-        self.assertIn("After a fold and /clear", out)
-        self.assertRegex(out, r"the fold only\s+\d")
-        self.assertIn("After a fold, the fill adds", out)
-        self.assertIn("for 10 of 10 after a compaction, 10 after a fold", out)  # the fill reaches them from the whole too
-        folded = [c for c in self.calls if "The person now asks:" in c and "This session continues session cccc3333" in c]
-        self.assertEqual(len(folded), 20)  # each question, in the fold only and the fold + the fill
-        check = re.search(r"10 of its grades are in (\S+\.md), to check by hand", out).group(1)
-        with open(check, encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("## 1. what was the codeword", text)
-        self.assertIn("Known answer: step", text)
-        self.assertIn("**the fold + the fill** (graded 1)", text)
-
-    def test_your_own_questions_are_picked_from_your_messages_and_asked_where_you_asked_them(self):
-        with open(self.path, encoding="utf-8") as f:
-            rows = [json.loads(line) for line in f]
-        rows += [human("which step had the codeword quokka3x?", 60), says("m60", "Step 3 had quokka3x.", 60),
-                 human("go on", 61), says("m61", BIG[:3000], 61), human("and on", 62), says("m62", BIG[:3000], 62),
-                 human("and on again", 63), says("m63", BIG[:3000], 63)]
-        write_session(self.path, rows)
-
-        def claude(text):
-            if text.startswith("Below are messages a person typed"):  # the grader picks from your messages
-                self.calls.append(text)
-                return json.dumps([{"i": 1, "q": "which step had the codeword quokka3x?", "a": "step 3"}]), 0.002
-            return self.fake(text)
-        out = ctxtree.bench(APP, yes=True, run=claude, workers=1)
-        picks = [c for c in self.calls if c.startswith("Below are messages a person typed")]
-        self.assertEqual(len(picks), 1)
-        self.assertIn("The person: which step had the codeword quokka3x?", picks[0])
-        self.assertIn("The agent's reply: Step 3 had quokka3x.", picks[0])
-        self.assertIn("10 questions written about their earlier work and 1 of your own", out)
-        mine = out.split("Your own questions (1), each asked where you asked it:", 1)[1]
-        self.assertRegex(mine, r"recent turns only\s+0\s+0\s+1\s+0")  # the turns just before it don't hold it
-        self.assertRegex(mine, r"\+ ctxtree's fill\s+1\s+0\s+0\s+0")  # the fill does, from what came before
-        asked = [c for c in self.calls if c.endswith(ctxtree.BENCH_ASK) and "quokka3x?" in c.rsplit("now asks:", 1)[1]]
-        self.assertEqual(len(asked), 4)  # in each setup, as the session stood when you asked
-        self.assertFalse(any("Step 3 had quokka3x." in c for c in asked))  # nothing from your turn or after it
-        with open(ctxtree.bench_file(ctxtree.Session(self.path)), encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["yours"][0]["at"], 44)
-        self.calls.clear()
-        ctxtree.bench(APP, yes=True, run=claude, workers=1)
-        self.assertFalse([c for c in self.calls if c.startswith("Below are messages a person typed")])  # kept
-        # kept by where it is in the log too: with a turn number left over from another count of turns (0.2.15 counted
-        # them anew), it is still asked where you asked it, with nothing from your turn or after it
-        s = ctxtree.Session(self.path)
-        with open(ctxtree.bench_file(s), encoding="utf-8") as f:
-            got = json.load(f)
-        self.assertEqual(got["yours"][0]["line"], s.turns[43].line)
-        got["yours"][0]["at"] = 400
-        ctxtree.bench_save(s, got["questions"], got["yours"])
-        self.calls.clear()
-        out = ctxtree.bench(APP, yes=True, run=claude, workers=1)
-        asked = [c for c in self.calls if c.endswith(ctxtree.BENCH_ASK) and "quokka3x?" in c.rsplit("now asks:", 1)[1]]
-        self.assertEqual(len(asked), 4)
-        self.assertFalse(any("Step 3 had quokka3x." in c for c in asked))
-        self.assertRegex(out.split("Your own questions (1)", 1)[1], r"\+ ctxtree's fill\s+1\s+0\s+0\s+0")
-
-    def test_a_kept_question_points_at_its_stretch_by_log_line_so_turns_counted_anew_do_not_move_it(self):
-        # 0.2.15 counts turns anew (a message typed mid-turn starts one), and questions kept by turn number then pointed
-        # elsewhere: on the author's machine the fill's reach read 27 of 40 where it was, and still is, 35
-        ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
-        s = ctxtree.Session(self.path)
-        with open(ctxtree.bench_file(s), encoding="utf-8") as f:
-            got = json.load(f)
-        for q in got["questions"]:  # from the stretch's first turn to where the turn after its last begins
-            a, b = q["turns"]
-            self.assertEqual(q["lines"], [s.turns[a - 1].line, s.turns[b].line])
-        for q in got["questions"]:  # the numbers as another count of turns would leave them: pointing elsewhere
-            q["turns"] = [q["turns"][0] + 500, q["turns"][1] + 500]
-        ctxtree.bench_save(s, got["questions"], got["yours"])
-        out = ctxtree.bench(APP, reach_only=True)
-        self.assertIn("for 10 of 10 questions", out)
-        self.assertNotIn("turn number", out)
-        self.assertEqual(ctxtree.bench_reach(s, ctxtree.bench_view(s)[1], got["questions"], whole=True), [True] * 10)
-        # three kept before 0.2.17, by number alone: read as they are, and the reader is told what that can mean
-        for q in got["questions"][:3]:
-            del q["lines"]
-        ctxtree.bench_save(s, got["questions"], got["yours"])
-        out = ctxtree.bench(APP, reach_only=True)
-        self.assertIn("for 7 of 10 questions", out)
-        self.assertIn("3 of them were kept by turn number (before 0.2.17)", out)
-        self.assertIn("bench --new", out)
-        graded = ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
-        self.assertIn("for 7 of 10 after a compaction, 7 after a fold", graded)
-        self.assertIn("3 of them were kept by turn number (before 0.2.17)", graded)
-
-    def test_yours_only_asks_your_own_questions_alone(self):
-        with open(self.path, encoding="utf-8") as f:
-            rows = [json.loads(line) for line in f]
-        rows += [human("which step had the codeword quokka3x?", 60), says("m60", "Step 3 had quokka3x.", 60),
-                 human("go on", 61), says("m61", BIG[:3000], 61), human("and on", 62), says("m62", BIG[:3000], 62)]
-        write_session(self.path, rows)
-
-        def claude(text):
-            if text.startswith("Below are messages a person typed"):  # the stand-in below records the rest itself
-                self.calls.append(text)
-                return json.dumps([{"i": 1, "q": "which step had the codeword quokka3x?", "a": "step 3"}]), 0.002
-            return self.fake(text)
-        out = ctxtree.bench(APP, yes=True, run=claude, workers=1, yours_only=True)
-        self.assertIn("1 session here, 1 of your own questions about their earlier work, each asked where you asked it", out)
-        self.assertNotIn("Written questions", out)
-        self.assertFalse([c for c in self.calls if "Write 10 questions" in c])  # none written
-        self.assertEqual(sum(c.endswith(ctxtree.BENCH_ASK) for c in self.calls), 4)  # yours, in four setups
-        self.assertRegex(out, r"\+ ctxtree's fill\s+1\s+0\s+0\s+0")
-
-    def test_reach_is_free_and_nothing_is_sent_without_a_yes(self):
-        ctxtree.bench(APP, yes=True, run=self.fake, workers=1)
-        self.calls.clear()
-        self.assertIn("for 10 of 10 questions (no model used)", ctxtree.bench(APP, reach_only=True, run=self.fake))
-        self.assertIn("Nothing was sent.", ctxtree.bench(APP, run=self.fake, ask=lambda: False))
-        plan = ctxtree.bench(APP, run=self.fake)        # no terminal to ask at, no --yes: the plan, and how to go on
-        self.assertIn("bench --yes", plan)
-        self.assertIn("about $", plan)
-        self.assertEqual(self.calls, [])
+    def test_a_big_session_resumed_hears_it_too_and_a_cold_one_hears_the_cheaper_way_back(self):
+        path = self.session("dddd4444", 750000)
+        resume = {"hook_event_name": "SessionStart", "source": "resume", "transcript_path": path,
+                  "session_id": "dddd4444", "cwd": APP}
+        cold = ctxtree.hook(dict(resume, prompt_cache_likely_expired=True, context_tokens=750000))
+        self.assertIn("This session is cold: 750k tokens", cold["systemMessage"])  # as before: the way back comes first
+        self.assertIn("/ctxtree:fold, then /clear", ctxtree.hook(resume)["systemMessage"])
+        self.assertIsNone(ctxtree.hook(resume))  # once a session
+        small = self.session("eeee5555", 90000)
+        self.assertIsNone(ctxtree.hook(dict(resume, transcript_path=small, session_id="eeee5555")))
 
 
 class Aside(unittest.TestCase):
-    """A wrong turn is set aside, not pruned: the fold, the fill, search and recall give the person's correction in its
+    """A wrong turn is set aside, not pruned: the fold, search and recall give the person's correction in its
     place, and every word of it still opens"""
 
     WHY = 'lockdown was the wrong idea: "we just did not want to release until 3pm"'
 
     def setUp(self):
-        Fill.setUp(self)
+        Recall.setUp(self)
         self.rows = [
             human("set up the release for the widget library", 1), says("m1", "The release path is set up.", 1),
             human("read on lockdown how does that impact us", 60),
@@ -3080,14 +2900,14 @@ class Aside(unittest.TestCase):
         with self.assertRaises(ValueError):
             ctxtree.set_aside(self.session(), "t2", "  ")                    # it needs what is right instead
 
-    def test_the_fill_search_and_recall_give_the_correction_not_the_wrong_turn(self):
+    def test_search_and_recall_give_the_correction_not_the_wrong_turn(self):
         ask = "what did we find out about lockdown and pull_request_target?"
-        stale = ctxtree.session_nodes([self.path])                     # kept between messages, before it is set aside
-        self.assertIn("I took lockdown to mean", "\n".join(ctxtree.fill_from(stale, ask)[0]))
+        stale = ctxtree.session_nodes([self.path])                     # kept between calls, before it is set aside
+        self.assertIn("I took lockdown to mean", "\n".join(ctxtree.recall_from(stale, ask)[0]))
         ctxtree.set_aside(self.session(), "t2", self.WHY, now=1796800000)
         nodes = ctxtree.session_nodes([self.path])
         self.assertEqual([n for n, _ in nodes], ["dddd4444 t1", "dddd4444 t2", "dddd4444 t3", "dddd4444 t4"])  # no t2.1
-        blocks = ctxtree.fill_from(nodes, ask)[0]
+        blocks = ctxtree.recall_from(nodes, ask)[0]
         mine = [b for b in blocks if b.startswith("[dddd4444 t2] ...set aside")]   # the correction, where the turn was
         self.assertEqual(len(mine), 1)
         self.assertIn(self.WHY, mine[0])
@@ -3144,7 +2964,7 @@ class Erase(unittest.TestCase):
     LONG = "The staging database password is " + KEY + ", and it was pasted here by mistake."
 
     def setUp(self):
-        Fill.setUp(self)
+        Recall.setUp(self)
         sid = "eeee5555-0000-4000-8000-000000000000"
         self.sid, self.path = sid, os.path.join(self.where, sid + ".jsonl")
 
@@ -3254,10 +3074,15 @@ class Erase(unittest.TestCase):
         self.assertNotIn(self.KEY, said)
 
     def test_the_words_are_gone_from_every_place_and_the_session_reads_as_it_did_around_them(self):
-        ctxtree.session_nodes([self.path])                                    # the fill's index holds the words too
-        s = ctxtree.Session(self.path)
-        ctxtree.bench_save(s, [{"q": "which token?", "a": self.KEY, "turns": [2, 2], "lines": [s.turns[1].line, s.turns[2].line]},
-                               {"q": "what was set up?", "a": "the release", "turns": [1, 1], "lines": [1, s.turns[1].line]}], [])
+        ctxtree.session_nodes([self.path])                                    # recall's index holds the words too
+        # and so does what a version before 0.3.0 left of the session: the fill's index, the questions its bench kept
+        index = ctxtree.recall_cache(self.sid)
+        older = [ctxtree.recall_cache(self.sid, "fill"), os.path.join(ctxtree.state_dir(), "bench", self.sid[:8] + ".json")]
+        for path in older:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump({"session": self.sid, "questions": [{"q": "which token?", "a": self.KEY}]}, f)
+        self.assertTrue(os.path.exists(index))
         self.assertGreater(self.everything().count(self.KEY.encode()), 15)
         shape, size = self.shape(), os.path.getsize(self.path)
         with open(self.path, "rb") as f:
@@ -3312,9 +3137,9 @@ class Erase(unittest.TestCase):
         self.assertEqual(hist[2]["display"], "use this for staging: something else")
         self.assertFalse(os.path.exists(self.paste))
         self.assertEqual((os.path.exists(self.output), os.path.exists(self.other_output), done["outputs"]), (False, True, 1))
-        # ctxtree's own: the question written from it is gone, the other stays; the views say erased
-        with open(ctxtree.bench_file(ctxtree.Session(self.path)), encoding="utf-8") as f:
-            self.assertEqual([q["q"] for q in json.load(f)["questions"]], ["what was set up?"])
+        # ctxtree's own: recall's index is gone (it is made again from what is left), and so is what an older version
+        # kept of the session, which nothing reads now; the views say erased
+        self.assertEqual([os.path.exists(path) for path in [index] + older], [False, False, False])
         s = ctxtree.Session(self.path)
         self.assertEqual(s.turns[1].aside, {"why": "a password pasted by mistake", "at": 1796800000, "erased": 1796800000})
         text = ctxtree.fold(s, None)[0]
@@ -3386,7 +3211,7 @@ class EraseLive(unittest.TestCase):
     REPORT = "[Subagent hand-back] The report follows:\n I ran the check. It printed:\n \n " + KEY + "\n"
 
     def setUp(self):
-        Fill.setUp(self)
+        Recall.setUp(self)
         sid = "ffff6666-0000-4000-8000-000000000000"
         self.sid, self.path = sid, os.path.join(self.where, sid + ".jsonl")
         self.late = os.path.join(self.dir.name, "claude-1000", "app", sid, "tasks", "bg77.output")   # under the temp folder
