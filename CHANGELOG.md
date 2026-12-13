@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.1 (unreleased)
+## 0.3.1 (2026-12-13)
 
 - **Erase one exact text, wherever it spread: `ctxtree erase --text`.** `erase` takes a turn's words. But a key
   pasted in one turn doesn't stay there: a command prints it again, a subagent is handed it, another session reads
