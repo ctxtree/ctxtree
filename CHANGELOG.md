@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.2 (unreleased)
+## 0.3.2 (2026-12-13)
 
 - **One rule for which session a command means.** Inside a Claude Code session there were two. `fold`, `aside` and
   `erase` took the session they ran in; `status`, `show`, `open`, `search`, `pin`, `unpin`, `level`, `check`,
@@ -27,10 +27,10 @@ heading, and posts that section as the GitHub release.
   15 running Claude Codes had begun before ctxtree's hooks last changed: none of them could fold in place, their
   sessions' `status` said only `"compact": null`, and nothing anywhere said that a restart was all it took.
   - When a session is resumed, cleared or compacted in such a Claude Code, ctxtree says so, with what to type:
-    `/exit`, then `claude --resume <id>`. At most once in six hours for a process; never as a session starts in a
-    new one. It compares when the process began (`/proc`, or `ps` on macOS; not read on Windows, where nothing is
-    said) with when the text of the plugin's `hooks.json` or `register.ts` last changed on this machine. A plugin
-    installed again unchanged counts as no change.
+    `/restart` (see below). At most once in six hours for a process; never as a session starts in a new one. It
+    compares when the Claude Code last started (its process's start, from `/proc`, or `ps` on macOS; not read on
+    Windows, where nothing is said) with when the text of the plugin's `hooks.json` or `register.ts` last changed
+    on this machine. A plugin installed again unchanged counts as no change.
   - `ctxtree status --json` gains `"compact_why"` beside `"compact": null`: `hooks-stale`, `config-off` or
     `not-ready`. The fold skill reads it, and offers the restart before the longer way.
   - A session that folded in place under one Claude Code and was then taken up by another, where the hooks module
@@ -72,24 +72,23 @@ heading, and posts that section as the GitHub release.
 - **A marketplace install that sits on an old version says so.** One of the author's machines ran 0.2.9 for a week
   with 0.3.1 downloaded beside it: no fold in place, and nothing said so.
   - At a session's start, when a newer ctxtree is on the machine and not switched on: what to type
-    (`claude plugin update ctxtree@ctxtree`, then `/exit` and `claude --resume <id>`). At most once a day for the
+    (`claude plugin update ctxtree@ctxtree`, then `/restart` in each session). At most once a day for the
     machine.
-  - When a session is resumed, cleared or compacted in a Claude Code that began before the update: to restart. At
-    most once in six hours for a process, and not on top of the stale-hooks word.
+  - When a session is resumed, cleared or compacted in a Claude Code that last started before the update: to
+    restart. At most once in six hours for a process, and not on top of the stale-hooks word.
   - Nothing for a checkout linked in as the plugin, or for pip and npm alone: there is nothing to switch on.
   - Tests: 12 added for both, none changed.
-- **A Claude Code restarted in place is no longer taken for an old one, and the restart is one word.** Claude
-  Code's `/restart` runs it again in the same process and keeps the session: it reads today's hooks, and the
-  system's start time for the process stays where it was. ctxtree told an old Claude Code by that time alone, so a
-  session restarted that way stayed `hooks-stale` for good and went on being told to restart. Found before any
-  release held it.
-  - When a Claude Code read its hooks is now the later of when its process began and when it last started, which
-    Claude Code's own record of the session holds. Tried on 2.1.340: after `/restart` the session, the process and
-    its start time are the same, and the record holds the restart's time by the time the start hook runs. A `/clear`
-    leaves it where it was, so an old Claude Code is still told from one that isn't.
-  - `health` gains `"started"`, and judges `hooks-stale` and `old-version` by it.
-  - Every restart line now says `/restart` first, to wait until nothing is running there (it stops commands and
-    agents), and `/exit`, then `claude --resume <id>` for a Claude Code without it.
+- **The restart is one word, and ctxtree knows when it has happened.** Claude Code's `/restart` runs it again in
+  the same process and keeps the session: it reads today's hooks and plugins, with no id to copy.
+  - Every restart line ctxtree says is `/restart`, once nothing is running there (it stops commands and agents).
+    For a Claude Code without it: `/exit`, then `claude --resume <id>`, never `claude -c`, which takes the
+    folder's newest conversation.
+  - After a `/restart` the system's start time for the process stays where it was. So when a Claude Code read
+    its hooks is the later of when its process began and when it last started, which Claude Code's own record of
+    the session holds. Tried on 2.1.340: after `/restart` the session, the process and its start time are the
+    same, and the record holds the restart's time by the time the start hook runs. A `/clear` leaves it where it
+    was, so an old Claude Code is still told from one that isn't.
+  - `health` has `"started"` beside `"began"`, and judges `hooks-stale` and `old-version` by it.
   - Tests: 3 added, none changed.
 
 ## 0.3.1 (2026-12-13)
