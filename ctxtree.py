@@ -6,13 +6,12 @@ For you:
   ctxtree resume [--upto tN]    start a new Claude Code session from the folded view (or from before turn N)
   ctxtree level [L]             how much the folded view holds: see what each level would hold, or save one
   ctxtree sweep                 this project's loose ends, yours and the agent's; `sweep clear 2 3` lets them go
-  ctxtree fill on|off           add the history a message points at to it (opt-in); `fill "<message>"` to see
   ctxtree fold                  fold this session for the /clear that follows: it comes over whole, nothing lost
   ctxtree fold --note -         and carry the session's own note over (now, decisions, rules, open), from stdin
   ctxtree compact fold|summary  what a compaction leaves: this session's fold with its newest messages whole, or
                                 Claude Code's summary (the default); the plugin answers the compaction
   ctxtree keep [--all] [--list] keep a session past the day Claude Code deletes its log: it still opens by its id
-  ctxtree report [--days N]     how often you went back to a cold session lately, what that cost, how often the fill spoke
+  ctxtree report [--days N]     how often you went back to a cold session lately, and what that cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
 For Claude and other tools:
@@ -22,17 +21,17 @@ For Claude and other tools:
   ctxtree export [--full]       the session's tree as JSON under its node ids, for other tools to build on
   ctxtree recall QUESTION       what this folder's sessions (Claude Code's and Codex's) say about a question
   ctxtree init [--write]        set ctxtree up for each agent here (Claude Code, Codex, any MCP client)
-  ctxtree bench [--reach]       how much the fill helps on your own sessions, graded blind (--reach: free)
   ctxtree standing              what is put back after a compaction: your latest words, the pins, the files edited
   ctxtree pin NODE              keep a node in that block and in every opening (unpin NODE takes it out)
   ctxtree aside NODE WHY        set a wrong turn aside (t12, t12-t14, a stretch e3) with what is right instead: the
-                                fold, the fill, search and recall give your words in its place, and it still opens
+                                fold, search and recall give your words in its place, and it still opens
                                 word for word; `aside` lists them, `aside --back NODE` takes one back
   ctxtree erase NODE WHY --yes  take a turn's words out of the log itself, for good (a pasted secret, private data):
                                 each row keeps its place and its skeleton, and the copies ctxtree can reach go too;
                                 without --yes it says what it would do
   ctxtree status [--json]       warm or cold, and what each way back costs, read fast
-  ctxtree hook                  for the Claude Code plugin's SessionStart hook (reads its JSON on stdin)
+  ctxtree hook                  for the Claude Code plugin's hooks, at a session's start and a turn's end (reads
+                                the event's JSON on stdin; no hook runs as you send a message)
   ctxtree statusline            a line for Claude Code's status line: the cache's minutes left, then both prices
   ctxtree mcp                   recall, search, open, show and report as an MCP server on stdio, for any MCP client
   ctxtree check [--all]         prove nothing is lost: every tool call and result opens to exactly what the log holds
@@ -1263,11 +1262,11 @@ def aside_span(s, node):
 
 def set_aside(s, node, why, now=None):
     """Set a turn, a run of turns or a stretch of work aside as a wrong turn, with what is right instead (`why`, the
-    person's own words where they gave them). Nothing is removed: the fold, the fill, search and recall then give
+    person's own words where they gave them). Nothing is removed: the fold, search and recall then give
     `why` in its place, and `open` still has every word. Returns the first and last turn set aside."""
     why = " ".join(str(why or "").split())
     if not why:
-        raise ValueError("say what is right instead: the fold and the fill give those words in the wrong turn's place")
+        raise ValueError("say what is right instead: the fold and recall give those words in the wrong turn's place")
     first, last = aside_span(s, node)
     if last.n < len(s.turns):
         before = s.turns[last.n].line       # where the turn after it begins
@@ -1303,7 +1302,7 @@ def aside_command(args, back=None):
                     "Nothing was set aside at %s in %s." % (back, s.id[:8]))
         if args:
             first, last = set_aside(s, args[0], " ".join(args[1:]))
-            return ("Set aside %s in %s: %s\nThe fold, the fill, search and recall now give those words in its place. "
+            return ("Set aside %s in %s: %s\nThe fold, search and recall now give those words in its place. "
                     "Nothing is removed: `%s open %s %s` still has every word. To take it back: %s aside %s --back %s"
                     % (args[0], s.id[:8], " ".join(" ".join(args[1:]).split()), ME, s.id[:8], first.node, YOU, s.id[:8],
                        args[0]))
@@ -1601,8 +1600,9 @@ def erase(s, node, why="", yes=False, now=None):
     go their copies: in the log's own rows about the conversation (the last prompt, queued messages, the requests'
     record of each message), the turn's subagents' logs, what came back from the turn after it ended (a subagent's
     hand-back, the notice that a subagent or a background command of its own ended, what that command printed),
-    Claude Code's prompt history and what was pasted with the prompt, and ctxtree's own (the fill's index, titles,
-    questions the bench wrote from it, the opening). Without `yes` nothing is written: it returns what it would do.
+    Claude Code's prompt history and what was pasted with the prompt, and ctxtree's own (recall's index, titles, the
+    opening, and the questions a bench older than 0.3.0 kept of the session). Without `yes` nothing is written: it
+    returns what it would do.
     Returns the count of each; `later`: the turns that what came back landed in; and `also`: other turns that will
     still hold a piece of it, each its own to erase."""
     import tempfile
@@ -1753,11 +1753,14 @@ def erase(s, node, why="", yes=False, now=None):
             os.remove(gone)
         except OSError:
             pass
-    # ctxtree's own copies: the fill's index, the titles, the bench's questions written from these turns, the opening
-    try:
-        os.remove(fill_cache(os.path.basename(s.path)[:-len(".jsonl")]))
-    except OSError:
-        pass
+    # ctxtree's own copies: recall's index, the titles, the opening. And what a version before 0.3.0 kept of the
+    # session, which nothing reads now: the fill's index, and the questions its bench wrote from the session
+    sid = os.path.basename(s.path)[:-len(".jsonl")]
+    for gone in (recall_cache(sid), recall_cache(sid, "fill"), os.path.join(state_dir(), "bench", "%s.json" % s.id[:8])):
+        try:
+            os.remove(gone)
+        except OSError:
+            pass
     try:
         with open(titles_file(), encoding="utf-8") as f:
             titles = json.load(f)
@@ -1765,21 +1768,6 @@ def erase(s, node, why="", yes=False, now=None):
             with open(titles_file(), "w", encoding="utf-8") as f:
                 json.dump(titles, f)
     except (OSError, ValueError, AttributeError):
-        pass
-    try:
-        with open(bench_file(s), encoding="utf-8") as f:
-            kept = json.load(f)
-
-        def here_(q):  # written from, or asked in, one of these turns
-            if q.get("lines"):
-                return q["lines"][0] < before and (q["lines"][1] or before + 1) > start
-            if q.get("line"):
-                return start <= q["line"] < before
-            a, b = q["turns"] if q.get("turns") else (q.get("at", 0), q.get("at", 0))
-            return a <= last.n and b >= first.n
-        bench_save(s, [q for q in kept.get("questions") or [] if not here_(q)],
-                   None if kept.get("yours") is None else [q for q in kept["yours"] if not here_(q)])
-    except (OSError, ValueError, KeyError, TypeError):
         pass
     save_aside(s.id, load_aside(s.id) + [{"lines": [start, before], "why": why, "at": now, "node": node, "erased": now}])
     if kept_find(os.path.basename(s.path)[:-len(".jsonl")]):  # ctxtree's own archive of it: made again from what is left
@@ -2268,22 +2256,31 @@ def status_of(path, level, now=None):
 
 
 def hook(event, now=None):
-    """What the plugin's SessionStart hook says, if anything. Resuming a big session whose cache has cooled: a word to
-    you about the cheaper way back. Starting a new session where the last one has cooled: a note for Claude that the
-    earlier work is kept and how to search it. After a compaction: that every compacted turn still opens. After /clear
-    on a big session: its folded map, for Claude to read if the work carries on. Otherwise nothing."""
+    """What the plugin's hooks say, if anything. At a session's start. Resuming a big session whose cache has cooled:
+    a word to you about the cheaper way back. Starting a new session where the last one has cooled: a note for Claude
+    that the earlier work is kept and how to search it. After a compaction: that every compacted turn still opens.
+    After /clear on a big session: its folded map, for Claude to read if the work carries on. And as a turn ends: a
+    word to you about folding, when the session has grown very big or is folded and waiting for its /clear.
+    Otherwise nothing. No hook runs as a message is sent: ctxtree reads none on its way, and adds nothing to one."""
     now = now or time.time()
     if event.get("hook_event_name") in ("session.start", "turn.complete", "session.compact"):  # from the hooks module
         return module_hook(event, now)
     if event.get("hook_event_name") == "UserPromptSubmit":
-        out = fill_hook(event, now) or {}
-        try:  # a word to you, beside what the fill adds for Claude; it never gets in the message's way
-            out.update(fold_nudge(event, now) or {})
-            out.update(fold_waiting(event, now) or {})  # a fold not picked up comes first
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        return out or None
+        # a plugin older than 0.3.0, or a session that began under one, still calls as each message is sent. There is
+        # no hook there now: the message is not read, and nothing is added to it or said about it
+        return None
+    if event.get("hook_event_name") == "Stop":
+        try:
+            return fold_tip(event, now)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
     if event.get("source") == "resume":
+        try:  # resumed where it was folded: the fold is the cheaper way on, and comes first
+            waiting = fold_waiting(event, now)
+        except (OSError, ValueError, KeyError, TypeError):
+            waiting = None
+        if waiting:
+            return waiting
         tokens, path = event.get("context_tokens") or 0, event.get("transcript_path") or ""
         if event.get("prompt_cache_likely_expired") and tokens >= 100000 and os.path.exists(path):
             fresh, usd = opening_tokens(path, level_in_force()), event.get("estimated_cache_write_usd")
@@ -2291,7 +2288,10 @@ def hook(event, now=None):
                                      "history instead (about %dk tokens, every word still reachable), quit and run: "
                                      "%s resume %s" % (tokens // 1000, ", about $%.2f" % usd if usd else "",
                                                        fresh // 1000, YOU, os.path.basename(path)[:8])}
-        return None
+        try:
+            return fold_nudge(event, now)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
     if event.get("source") == "compact":
         sid = (event.get("session_id") or os.path.basename(event.get("transcript_path") or "")[:-len(".jsonl")])[:8]
         if not sid:
@@ -2392,17 +2392,24 @@ FOLD_NUDGE = 700000  # tokens: a window past this hears once that a fold and /cl
 FOLD_NUDGE_LOG = 1000000  # bytes: a log smaller than this can't hold such a window, and is passed with one stat
 
 
+def fold_tip(event, now):
+    """A word to the user about folding, as a turn ends: the session has grown very big, or it is folded and waiting
+    for its /clear and went on instead. Read from the session's log and ctxtree's own marks: nothing is asked of the
+    event but which session's turn ended, and in which folder."""
+    out = fold_nudge(event, now) or {}
+    out.update(fold_waiting(event, now) or {})  # a fold not picked up comes first
+    return out or None
+
+
 def fold_nudge(event, now):
     """Once a session's window passes FOLD_NUDGE, a word to the user, once a session: every message re-reads the whole
-    window, and /ctxtree:fold then /clear carries it over into a fresh session for a fraction of that. Off with
-    `nudge = off` in ctxtree's config (or CTXTREE_NUDGE=off), and never in a program's run."""
+    window, and /ctxtree:fold then /clear carries it over into a fresh session for a fraction of that. Said as a turn
+    ends, or as the session is resumed, from the size of its log and the tokens its last reply counted. Not in a
+    session that is folded and waiting for its /clear: that is said in its place. Off with `nudge = off` in ctxtree's
+    config (or CTXTREE_NUDGE=off), and never in a program's run."""
     path, sid = str(event.get("transcript_path") or ""), str(event.get("session_id") or "")
     if (os.environ.get("CTXTREE_NUDGE") or config_get("nudge") or "on").lower() == "off" or machine_run() or not sid \
-            or str(event.get("prompt") or "").lstrip().startswith("/") or not os.path.exists(path) \
-            or os.path.getsize(path) < FOLD_NUDGE_LOG:
-        return None
-    i = tail(path)
-    if i["window"] < FOLD_NUDGE:
+            or not os.path.exists(path) or os.path.getsize(path) < FOLD_NUDGE_LOG:
         return None
     mark = os.path.join(state_dir(), "nudged.json")
     try:
@@ -2410,7 +2417,12 @@ def fold_nudge(event, now):
             told = json.load(f)
     except (OSError, ValueError):
         told = {}
-    if sid in told:
+    told = told if isinstance(told, dict) else {}
+    folded = fold_mark(event.get("cwd")) or {}
+    if sid in told or (str(folded.get("session") or "")[:8] == sid[:8] and now - folded.get("at", 0) <= FOLD_DAYS * 86400):
+        return None
+    i = tail(path)
+    if i["window"] < FOLD_NUDGE:
         return None
     told = {k: t for k, t in told.items() if isinstance(t, (int, float)) and t >= now - 30 * 86400}
     told[sid] = int(now)
@@ -2512,24 +2524,54 @@ def cleared_from(path, size=16384):
     return None
 
 
-FOLD_AGAIN = 1800  # seconds: in the folded session, a prompt after this long away hears again that the fold waits
+FOLD_AGAIN = 1800  # seconds: in the folded session, a message after this long away hears again that the fold waits
+
+
+def typed_since(path, since, size=1 << 20):
+    """The newest message a person typed into a session after `since`, from the rows at the end of its log: (when it
+    was typed, when the row before it was written), or None when there is none. A command's turn is not one (/compact,
+    the fold run again), nor a message from a program, a task or another session."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        end = f.tell()
+        f.seek(max(0, end - size))
+        lines = f.read().decode("utf-8", "replace").splitlines()
+    found, before = None, None
+    for line in lines[1:] if end > size else lines:  # the first line of a cut chunk is half a line
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain") or when(e) is None:
+            continue
+        if when(e) > since and ((e.get("type") == "user" and starter(e) == "you") or (queued(e) or ("",))[0] == "you"):
+            found = (when(e), before)
+        before = when(e)
+    return found
 
 
 def fold_waiting(event, now):
-    """A fold not picked up, said plainly. In the folded session (a prompt typed instead of /clear): the first time,
-    and again after time away. In a new session in its folder: once, with where the fold is, so Claude can pick it up
-    if the user carries on that work. None otherwise."""
+    """A fold not picked up, said plainly. In the folded session, when it goes on in place of the /clear: as it is
+    resumed, and as a turn ends that a message typed after the fold began (the first time, and again after time
+    away). That is read from the log's rows and their times once the turn is over, never from a message as it is
+    sent. In a new session in its folder: once, with where the fold is, so Claude can pick it up if the user carries
+    on that work. None otherwise."""
     mark = fold_mark(event.get("cwd"))
     if not mark or now - mark.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(mark.get("path", "")):
         return None
     sid, folded = str(event.get("session_id") or ""), str(mark.get("session") or "")
-    when = "%s, %s" % (time.strftime("%H:%M", time.localtime(mark["at"])), ago(now - mark["at"]))
-    if event.get("hook_event_name") == "UserPromptSubmit":
-        if not sid or sid[:8] != folded[:8] or str(event.get("prompt") or "").lstrip().startswith("/"):
-            return None
+    when_ = "%s, %s" % (time.strftime("%H:%M", time.localtime(mark["at"])), ago(now - mark["at"]))
+    ended = event.get("hook_event_name") == "Stop"
+    if sid and sid[:8] == folded[:8] and (ended or event.get("source") == "resume"):
+        if ended:
+            typed = typed_since(mark["path"], mark["at"])
+            if not typed:  # the turn that folded it, or a command's: the person has typed nothing here since the fold
+                return None
+            at, before = typed
+            told = mark.get("told") or 0
+            if told and (at <= told or at - max(told, before or 0) < FOLD_AGAIN):
+                return None  # said already, and they have not been away since
         last = tail(mark["path"])
-        if mark.get("told") and now - max(mark["told"], last["last"] or 0) < FOLD_AGAIN:
-            return None
         mark["told"] = int(now)
         with open(fold_file(event.get("cwd")) + ".new", "w", encoding="utf-8") as f:
             json.dump(mark, f)
@@ -2538,7 +2580,7 @@ def fold_waiting(event, now):
         cost = " (about $%.2f at list price)" % (last["window"] * read / 1e6) if read and last["window"] else ""
         return {"systemMessage": "ctxtree: THIS SESSION IS FOLDED AND WAITING (folded %s). Type /clear to carry it over "
                                  "into a fresh session. Every message here re-reads its %dk tokens%s; anything said "
-                                 "here after the fold comes over too." % (when, last["window"] // 1000, cost)}
+                                 "here after the fold comes over too." % (when_, last["window"] // 1000, cost)}
     if event.get("source") == "startup" and sid[:8] != folded[:8] and mark.get("told_new") != sid:
         mark["told_new"] = sid
         with open(fold_file(event.get("cwd")) + ".new", "w", encoding="utf-8") as f:
@@ -2547,12 +2589,12 @@ def fold_waiting(event, now):
         note = fold_note(mark.get("note"))
         now_line = next((ln for ln in note.splitlines() if ln.startswith("NOW:")), "")
         return {"systemMessage": "ctxtree: A FOLDED SESSION IS WAITING HERE: %s, folded %s, was never picked up. Say "
-                                 "\"pick up the fold\" and Claude reads it, or /clear in that session." % (folded[:8], when),
+                                 "\"pick up the fold\" and Claude reads it, or /clear in that session." % (folded[:8], when_),
                 "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
                     "Session %s in this folder was folded %s, to be carried on after a /clear, and was never picked up. "
                     "If the user wants to carry on that work (they may say \"pick up the fold\"), read %s first: its "
                     "note, its last turns and a map of the rest, with how to open any part word for word. Otherwise "
-                    "leave it.%s" % (folded[:8], when, mark.get("opening", ""), "\n\n" + now_line if now_line else ""))}}
+                    "leave it.%s" % (folded[:8], when_, mark.get("opening", ""), "\n\n" + now_line if now_line else ""))}}
     return None
 
 
@@ -3068,6 +3110,15 @@ def recent_paths(days, project=None):
 
 
 def main(argv):
+    try:
+        fill_gone()
+    except OSError:
+        pass
+    if argv[:1] in (["fill"], ["bench"]):  # taken out in 0.3.0: said to whoever still types one, or has it in a script
+        print("The fill was taken out in ctxtree 0.3.0, and the bench that measured it: nothing is added to a message, "
+              "and nothing of ctxtree's runs as you send one. The history a question points at is a command away, for "
+              "you and for Claude: %s recall \"<the question>\"." % YOU)
+        return 0 if argv in (["fill"], ["fill", "off"]) else 1
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__.strip())
         return 0
@@ -3118,13 +3169,6 @@ def main(argv):
     sub.add_parser("statusline")
     sub.add_parser("mcp")
     sub.add_parser("init").add_argument("--write", action="store_true")
-    p = sub.add_parser("bench")
-    p.add_argument("--sessions", type=int, default=3)
-    p.add_argument("--reach", action="store_true", help="only whether the fill reaches each question's stretch: free")
-    p.add_argument("--new", action="store_true", help="write the questions afresh")
-    p.add_argument("--yes", action="store_true", help="go ahead without asking")
-    p.add_argument("--rounds", type=int, default=BENCH_ROUNDS, help="ask each question this many times a setup (noise)")
-    p.add_argument("--yours", action="store_true", help="only your own questions: the messages where you asked about earlier work")
     p = sub.add_parser("recall")
     p.add_argument("question", nargs="+")
     p.add_argument("--days", type=int, default=30)
@@ -3133,7 +3177,6 @@ def main(argv):
     p = sub.add_parser("report")
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
-    sub.add_parser("fill").add_argument("args", nargs="*", metavar="on | off | MESSAGE")
     p = sub.add_parser("compact")
     p.add_argument("what", nargs="?", choices=("fold", "summary"))
     p.add_argument("--at", metavar="SIZE", help="with fold: fold by itself once a session's window passes this at a "
@@ -3249,9 +3292,6 @@ def main(argv):
     if a.verb == "mcp":
         mcp(sys.stdin, sys.stdout)
         return 0
-    if a.verb == "bench":
-        print(bench(os.getcwd(), a.sessions, a.yes, a.reach, a.new, rounds=a.rounds, yours_only=a.yours))
-        return 0
     if a.verb == "init":
         print(init(os.getcwd(), a.write))
         return 0
@@ -3364,34 +3404,6 @@ def main(argv):
                   "end)." % YOU)
         elif not a.what:
             print("%s compact fold changes that." % YOU)
-        return 0
-    if a.verb == "fill":
-        if a.args in (["on"], ["off"]):
-            config_set("fill", a.args[0], "ctxtree: fill = on adds the history a message points at to it, from what "
-                                          "the agent can no longer see (the plugin's prompt hook).")
-            print("The fill is %s. %s" % (a.args[0], "It works in sessions that start after this (the plugin's prompt hook)."
-                                          if a.args[0] == "on" else "Messages go to Claude as typed."))
-            return 0
-        if not a.args:
-            print("The fill is %s%s. %s fill on|off changes it; %s fill \"<a message>\" shows what it would add to one."
-                  % ("on" if fill_on() else "off", " (CTXTREE_FILL)" if os.environ.get("CTXTREE_FILL") else "", YOU, YOU))
-            return 0
-        found = here()
-        if not found:
-            sys.exit("No Claude Code sessions for this folder yet.")
-        text = " ".join(a.args)
-        nodes, where = fill_sources(found[0], os.getcwd(), os.path.basename(found[0])[:-len(".jsonl")], time.time())
-        blocks, best = fill_from(nodes, text)
-        print("Looked in: %s (%d nodes). Words: %s" % (" and ".join(where) or "nothing the agent can't already see",
-                                                      len(nodes), ", ".join(fill_terms(text)) or "none"))
-        if not FILL_CUE.search(text):
-            print("It would add nothing: the message doesn't ask or refer back (a question, \"before\", \"last time\", "
-                  "\"did we\", \"that bug\"...). Its best match would have been %.2f." % best)
-        elif blocks:
-            print("It would add %d excerpt%s (best match %.2f):\n\n%s" % (len(blocks), "" if len(blocks) == 1 else "s",
-                                                                       best, "\n\n".join(blocks)))
-        else:
-            print("It would add nothing (best match %.2f; it speaks at %.2f or more)." % (best, FILL_MIN))
         return 0
     if a.verb == "sweep":
         if a.args:
@@ -3524,401 +3536,6 @@ def search_here(cwd, pattern, days=30):
                   if hits else "nothing matches")
 
 
-BENCH_QUESTIONS = 20   # a session's questions, one from each of twenty stretches of its earlier history
-BENCH_RECENT = 8000    # characters of recent turns: about where a compaction leaves the agent
-BENCH_MODEL = "claude-haiku-5-5"
-# each question asked this many times a setup. A round of 80 varied by about 7 (Dec 2026), but another question buys
-# more than asking one again: it averages out which questions were asked as well as how the model happened to answer
-BENCH_ROUNDS = 1
-BENCH_GRADER = "claude-sonnet-5-5"  # grades the answers: a stronger model than the one answering
-# what Claude sees after a compaction (its recent turns), and after a fold and /clear (the fold's inline part); each
-# alone, and with the fill
-BENCH_SETUPS = ("recent", "fill", "fold", "fold+fill")
-# what a call costs, $ on Claude Haiku 5.5 (scaled by each model's input price), from two real runs (Dec 2026: $0.09
-# and $0.20): an answer, a grading of a question's answers side by side, a session's questions written
-# and a session's messages read for your own questions (by the grader)
-BENCH_COST = {"answer": 0.0006, "grade": 0.00023, "write": 0.016, "pick": 0.0025}
-BENCH_ASK = ("\n\nAnswer in one or two sentences from what you can see. If what you can see does not say, answer "
-             "exactly: don't know.")
-
-
-def claude_run(text, model=BENCH_MODEL):
-    """One prompt to Claude through your own claude command, with no tools, MCP servers or settings: (reply, cost)"""
-    out = subprocess.run(["claude", "-p", "--model", model, "--no-session-persistence", "--tools", "", "--strict-mcp-config",
-                          "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--system-prompt",
-                          "You answer from what you are shown, briefly.", "--output-format", "json"],
-                         input=text, capture_output=True, text=True, timeout=600, cwd=os.path.expanduser("~")).stdout
-    d = json.loads(out)
-    return d.get("result") or "", float(d.get("total_cost_usd") or 0)
-
-
-def bench_view(s):
-    """Where a compaction leaves the agent: its recent turns (up to BENCH_RECENT characters), and how many turns came
-    before them (the history only the fill can reach)"""
-    parts, size, cut = [], 0, len(s.turns)
-    for t in reversed(s.turns):
-        x = masked(render_turn(t))[:3000]
-        if parts and size + len(x) > BENCH_RECENT:
-            break
-        parts.append(x)
-        size += len(x)
-        cut = t.n - 1
-    return "\n\n".join(reversed(parts)), cut
-
-
-def bench_file(s):
-    return os.path.join(state_dir(), "bench", "%s.json" % s.id[:8])
-
-
-def bench_questions_prompt(s, cut):
-    """The prompt that has Claude write a session's questions, and the turns each excerpt covers"""
-    ex = []
-    for k in range(BENCH_QUESTIONS):
-        a = int(cut * 0.95 * (k + 0.1) / BENCH_QUESTIONS)
-        text, b = "", a
-        while b < cut and len(text) < 4000:
-            text += masked(render_turn(s.turns[b]))[:2000] + "\n\n"
-            b += 1
-        ex.append(((a + 1, b), text))
-    body = "\n\n".join("## Excerpt %d\n\n%s" % (k, text) for k, (_, text) in enumerate(ex, 1))
-    return ("Below are %d excerpts from a long coding session between a person and an AI agent. Write %d questions a "
-            "person might later ask about this earlier work, one from each excerpt, each answerable from its excerpt "
-            "alone: a decision and its reason, a number from a command's output, a file or name, what failed and why. "
-            "Write each question in your own words: do not copy distinctive phrases from the excerpt, so that it cannot "
-            "be found by searching for its own wording. Give each its short answer, as the excerpt states it.\n\nReply "
-            "with JSON only: [{\"k\": <excerpt number>, \"q\": \"...\", \"a\": \"...\"}, ...]\n\n%s"
-            % (BENCH_QUESTIONS, BENCH_QUESTIONS, body)), [span_ for span_, _ in ex]
-
-
-def bench_turn(s, line):
-    """The number of the turn a line of the session's log is in: a log only grows, so a line stays where it is when
-    turns come to be counted differently, and a turn's number does not (0.2.15 counted them anew)"""
-    import bisect
-    return max(1, bisect.bisect_right([t.line for t in s.turns], line))
-
-
-def bench_span(s, q):
-    """The turns a kept question was written from, first and last, as turns are numbered now: from the log lines
-    its stretch began at and ended before, or (kept before 0.2.17) the numbers it was kept with"""
-    if not q.get("lines"):
-        return tuple(q["turns"])
-    start, end = q["lines"]
-    a = bench_turn(s, start)
-    return a, max(a, bench_turn(s, end - 1) if end else len(s.turns))
-
-
-def bench_at(s, q):
-    """The turn one of your own questions was asked in, as turns are numbered now"""
-    return bench_turn(s, q["line"]) if q.get("line") else q["at"]
-
-
-def bench_by_number(questions):
-    """A sentence for questions kept by turn number alone, whose reach can read low; "" when none is"""
-    n = sum(1 for q in questions or [] if not q.get("lines"))
-    return (" %d of them were kept by turn number (before 0.2.17), which points elsewhere in a session whose turns "
-            "0.2.15 counts anew, so their reach can read low: `%s bench --new` writes them afresh." % (n, YOU)) if n else ""
-
-
-def bench_reach(s, cut, questions, whole=False):
-    """For each question, whether the fill reaches the stretch it was written from (no model needed): from the
-    history before the recent turns (after a compaction), or from the whole session (after a fold, `whole`)"""
-    nodes = fill_nodes(s.turns if whole else s.turns[:cut])
-    out = []
-    for q in questions:
-        blocks, _ = fill_from(nodes, q["q"])
-        turns = [int(m.group(1)) for m in (re.match(r"\[t(\d+)", b) for b in blocks) if m]
-        a, b = bench_span(s, q)
-        out.append(any(a - 1 <= n <= b + 1 for n in turns))
-    return out
-
-
-def bench_noise(gain, rounds, what="The fill"):
-    """How much the fill adds (right 1, partly 0.5) and how sure that is: each question's gain averaged over its
-    rounds, summed, with its standard error across the questions; and each round's own total, to show the spread"""
-    per = [sum(g.values()) / len(g) for g in gain.values() if g]
-    if not per:
-        return "No answer could be graded."
-    total, k = sum(per), len(per)
-    se = (sum((x - total / k) ** 2 for x in per) / (k - 1)) ** 0.5 * k ** 0.5 if k > 1 else 0.0
-    line = "%s adds %+.1f of %d (right 1, partly 0.5), standard error %.1f: %s." % (
-        what, total, k, se, "beyond noise, more than twice its standard error" if abs(total) > 2 * se else
-        "within noise, no more than twice its standard error")
-    if rounds > 1:
-        line += " By round: %s." % ", ".join("%+.1f" % sum(g[r] for g in gain.values() if r in g) for r in range(rounds))
-    return line
-
-
-def bench_check(checks, path, stamp, k=20):
-    """Some of a run's grades, picked at random, written out to be checked by hand: (how many, where), or None"""
-    if not checks:
-        return None
-    # a spread of them that doesn't lean on the order they were graded in: by a hash of the run and the question
-    picked = sorted(checks, key=lambda c: hashlib.sha256((stamp + "|" + c[0]["q"]["q"] + "|%d" % c[0]["r"]).encode())
-                    .hexdigest())[:k]
-    names = {"recent": "recent turns only", "fill": "recent turns + the fill", "fold": "the fold only",
-             "fold+fill": "the fold + the fill"}
-    out = ["# ctxtree bench: %d grades to check by hand (%s)" % (len(picked), stamp), "",
-           "Graded blind, side by side. For each: is each grade right (1 right, 0.5 partly, 0 wrong or don't know)?", ""]
-    for i, (d, score) in enumerate(picked, 1):
-        out += ["## %d. %s" % (i, d["q"]["q"]), "", "Known answer: %s" % d["q"]["a"], ""]
-        out += ["- **%s** (graded %s): %s" % (names[v], ("%g" % score[v]), one_line(d[v], 400)) for v in BENCH_SETUPS]
-        out.append("")
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        f.write(masked("\n".join(out)))  # from your sessions: for you only
-    return len(picked), path
-
-
-BENCH_YOURS = 40  # a session's messages that refer back, at most, for the grader to pick your own questions from
-
-
-def bench_candidates(s, least=30):
-    """Your messages in a session that refer back (the fill's own cue), far enough in to have history behind them, each
-    with the agent's reply: [(turn number, your words, the reply)]"""
-    out = []
-    for t in s.turns:
-        w = (t.words or "").strip()
-        if t.who != "you" or t.n <= least or len(w) < 12 or w.startswith(("/", "!", "<")) or not FILL_CUE.search(w):
-            continue
-        reply = "\n".join(x for k, x in t.items if k == "text").strip()
-        if reply:
-            out.append((t.n, w, reply))
-    return out[-BENCH_YOURS:]
-
-
-def bench_yours_prompt(cands):
-    """The prompt that has the grader pick, from your messages, the ones that ask about earlier work for a fact the
-    reply gives, with that answer"""
-    body = "\n\n".join("## Message %d\n\nThe person: %s\n\nThe agent's reply: %s" % (i, masked(w[:600]), masked(r[:1500]))
-                       for i, (_, w, r) in enumerate(cands, 1))
-    return ("Below are messages a person typed in a long coding session with an AI agent, each with the agent's reply. "
-            "Keep only the messages that ask about earlier work in this session for something specific that the reply "
-            "states and that the earlier conversation itself would tell, not something the agent had to look up or run "
-            "anew: a decision and its reason, a number, a name or a command, whether something was done, what failed and "
-            "why. Skip requests, plans, opinions and everything else. For each one kept, give the question as the person "
-            "asked it (fix only typos) and the short answer the reply gives.\n\nReply with JSON only: [{\"i\": <message "
-            "number>, \"q\": \"...\", \"a\": \"...\"}, ...], or [] if none qualifies.\n\n" + body)
-
-
-def bench_save(s, written, yours):
-    os.makedirs(os.path.dirname(bench_file(s)), mode=0o700, exist_ok=True)
-    with os.fdopen(os.open(bench_file(s), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump({"session": s.id, "questions": written, "yours": yours}, f)  # written from your sessions: for you only
-
-
-def json_list(text):
-    try:
-        got = json.loads(text[text.index("["):text.rindex("]") + 1])
-    except ValueError:
-        return []
-    return [x for x in got if isinstance(x, dict)] if isinstance(got, list) else []
-
-
-def bench(cwd, sessions=3, yes=False, reach_only=False, new=False, run=None, ask=None, workers=4, rounds=BENCH_ROUNDS,
-          yours_only=False):
-    """How much the fill helps on your own sessions. Two kinds of question about their earlier work: written from
-    excerpts of them, and your own (messages of yours that asked about earlier work, answered there), each asked where
-    you asked it. Asked where a compaction or a fold and /clear would leave Claude, each with and without the fill,
-    graded blind, `rounds` times over, with how far each difference is beyond noise. Through your own claude command
-    (Haiku answers, Sonnet grades); the questions are kept, so a later run (or `--reach`, free) compares like with like.
-    `yours_only` asks your own questions alone. Returns what to print."""
-    import copy
-    rounds = max(1, int(rounds))
-    run = run or claude_run
-    found = []
-    for p in here(cwd, AGENTS):
-        if len(found) >= sessions:
-            break
-        if run_by_program(p):
-            continue
-        s = Session(p)
-        recent, cut = bench_view(s)
-        if cut >= 3 * BENCH_QUESTIONS:  # enough history before the recent turns to ask about
-            found.append((s, recent, cut))
-    if not found:
-        return "No session here has enough history to ask about (%d turns before its recent ones)." % (3 * BENCH_QUESTIONS)
-    kept, yours = {}, {}
-    for s, _, _ in found:
-        try:
-            with open(bench_file(s), encoding="utf-8") as f:
-                got = json.load(f)
-        except (OSError, ValueError):
-            got = {}
-        kept[s.id] = None if new else got.get("questions")
-        yours[s.id] = None if new else got.get("yours")
-    if reach_only:
-        lines, hit, n = [], 0, 0
-        for s, _, cut in found:
-            if not kept[s.id]:
-                lines.append("  %s: no questions yet (`%s bench` writes them)" % (s.id[:8], YOU))
-                continue
-            got = bench_reach(s, cut, kept[s.id])
-            hit, n = hit + sum(got), n + len(got)
-            lines.append("  %s: %d of %d" % (s.id[:8], sum(got), len(got)))
-        by_number = bench_by_number([q for s, _, _ in found for q in kept[s.id] or []]).strip()
-        return "The fill reached the stretch a question came from for %d of %d questions (no model used):\n%s%s" % (
-            hit, n, "\n".join(lines), "\n\n" + by_number if by_number else "")
-    to_write = [] if yours_only else [s for s, _, _ in found if not kept[s.id]]
-    cands = {s.id: bench_candidates(s) for s, _, _ in found if yours[s.id] is None}
-    to_pick = [sid for sid, c in cands.items() if c]
-    n_q = 0 if yours_only else sum(len(kept[s.id]) if kept[s.id] else BENCH_QUESTIONS for s, _, _ in found)
-    # your own: as kept, or (not picked yet) about one in fifteen of the messages that refer back (ripcut, Dec 2026:
-    # 10 of about 150, most of them asking for a judgment or a status, not a fact said earlier)
-    n_y = sum(len(yours[s.id]) if yours[s.id] is not None else round(len(cands[s.id]) / 15) for s, _, _ in found)
-    grade, grader_name = (run, BENCH_MODEL) if run is not claude_run else \
-        (lambda text: claude_run(text, BENCH_GRADER), BENCH_GRADER)
-
-    def per(model):  # a model's price against Haiku's, which the costs were measured on
-        return (prices(model) or (0.10,))[0] / 0.10
-    asks = (n_q + n_y) * rounds
-    usd_ = (asks * len(BENCH_SETUPS) * BENCH_COST["answer"] * per(BENCH_MODEL) + asks * BENCH_COST["grade"] * per(grader_name)
-            + len(to_write) * BENCH_COST["write"] * per(BENCH_MODEL) + len(to_pick) * BENCH_COST["pick"] * per(grader_name))
-    plan = ("ctxtree bench: %d session%s here, %d questions written about their earlier work (%d sessions' to write "
-            "first) and about %d of your own (%d sessions' to pick from your messages first), each asked %d time%s in %d "
-            "setups. About %d calls through your own claude command (%s answers, %s grades), about $%.2f at list price. "
-            "It sends excerpts of these sessions, masked, as your sessions do; nothing goes anywhere else."
-            % (len(found), "s"[:len(found) != 1], n_q, len(to_write), n_y, len(to_pick), rounds, "s"[:rounds != 1],
-               len(BENCH_SETUPS), len(to_write) + len(to_pick) + asks * (len(BENCH_SETUPS) + 1), BENCH_MODEL,
-               grader_name, usd_))
-    if not shutil.which("claude") and run is claude_run:
-        return plan + "\n\nIt needs Claude Code's claude command on your PATH."
-    if not yes:
-        if ask is None:
-            if not sys.stdin.isatty():
-                return plan + "\n\nRun `%s bench --yes` to go ahead." % YOU
-            ask = lambda: input(plan + "\n\nRun it? [y/N] ").strip().lower() in ("y", "yes")
-        if not ask():
-            return "Nothing was sent."
-    cost = 0.0
-    for s, _, cut in found:
-        changed = False
-        if not kept[s.id] and not yours_only:
-            prompt, spans = bench_questions_prompt(s, cut)
-            text, c = run(prompt)
-            cost += c
-            # the stretch by its turns' numbers, and by the log lines it begins at and ends before (None: the log's end)
-            kept[s.id] = [{"q": str(q["q"]), "a": str(q["a"]), "turns": list(spans[int(q["k"]) - 1]),
-                           "lines": [s.turns[a - 1].line, s.turns[b].line if b < len(s.turns) else None]}
-                          for q in json_list(text) if q.get("q") and q.get("a") and 1 <= int(q.get("k") or 0) <= len(spans)
-                          for a, b in [spans[int(q["k"]) - 1]]]
-            changed = True
-        if yours[s.id] is None:
-            picked = []
-            if cands[s.id]:
-                text, c = grade(bench_yours_prompt(cands[s.id]))
-                cost += c
-                picked = [{"q": str(q["q"]), "a": str(q["a"]), "at": at, "line": s.turns[at - 1].line}
-                          for q in json_list(text) if q.get("q") and q.get("a") and 1 <= int(q.get("i") or 0) <= len(cands[s.id])
-                          for at in [cands[s.id][int(q["i"]) - 1][0]]]
-            yours[s.id], changed = picked, True
-        if changed:
-            bench_save(s, kept[s.id], yours[s.id])
-    head = "You are an AI agent continuing a long coding session. This is all you can see of it:\n\n"
-
-    def turn_of(node):
-        return int(re.match(r"t(\d+)", node[0]).group(1))
-    jobs = []
-    for s, recent, cut in found:
-        whole = fill_nodes(s.turns)
-        # where each question is asked: after the session's last turn (written ones), or where you asked it (yours);
-        # what Claude sees there after a compaction (recent turns) and after a fold and /clear (the fold's inline part)
-        views = {None: (recent, cut, fold_block(s, "a file (not shown here)"), whole)}
-        written = [] if yours_only else kept[s.id]
-        for src, q, at in [("written", q, None) for q in written] + [("yours", q, bench_at(s, q)) for q in yours[s.id]]:
-            if at not in views:
-                sq = copy.copy(s)
-                sq.turns = s.turns[:at - 1]
-                r_, c_ = bench_view(sq)
-                views[at] = (r_, c_, fold_block(sq, "a file (not shown here)"), [x for x in whole if turn_of(x) < at])
-            rec, c_, folded, before = views[at]
-            seen = {"recent": head + rec, "fold": head + folded}
-            for v, base, nodes in (("fill", "recent", [x for x in before if turn_of(x) <= c_]), ("fold+fill", "fold", before)):
-                filled = "\n\n".join(fill_from(nodes, q["q"])[0])
-                seen[v] = seen[base] + ("\n\n---\n\n" + filled if filled else "")
-            for r in range(rounds):  # the same prompt again: the model's answers vary, and that is the noise measured
-                for v in BENCH_SETUPS:
-                    jobs.append((s, src, q, r, v, seen[v] + "\n\n---\n\nThe person now asks: " + q["q"] + BENCH_ASK))
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(workers) as pool:
-        answers = list(pool.map(lambda j: run(j[5]), jobs))
-    cost += sum(c for _, c in answers)
-    by = {}  # one entry a question and round: its answers in every setup, graded side by side
-    for (s, src, q, r, v, _), (text, _) in zip(jobs, answers):
-        by.setdefault((s.id, src, q["q"], r), {"q": q, "s": s, "r": r, "src": src})[v] = text.strip() or "don't know"
-    grades = []
-    for d in by.values():  # the order the answers are listed in: blind, fixed for a question and round
-        order = sorted(BENCH_SETUPS, key=lambda v: hashlib.sha256(("%s|%d|%s" % (d["q"]["q"], d["r"], v)).encode()).hexdigest())
-        grades.append((d, order, "Grade each answer against the known answer: 1 if it is right, 0.5 if it is partly "
-                       "right, 0 if it is wrong or says it doesn't know.\n\nQuestion: %s\nKnown answer: %s\n\n%s\n\n"
-                       "Reply with JSON only, a number for each letter, like {\"W\": 1, \"X\": 0.5, \"Y\": 0, \"Z\": 1}."
-                       % (d["q"]["q"], d["q"]["a"], "\n".join("%s: %s" % (lab, d[v]) for lab, v in zip("WXYZ", order)))))
-    with ThreadPoolExecutor(workers) as pool:
-        graded = list(pool.map(lambda g: grade(g[2]), grades))
-    cost += sum(c for _, c in graded)
-    table = {src: {v: [0, 0, 0, 0] for v in BENCH_SETUPS} for src in ("written", "yours")}  # right, partly, ?, wrong
-    gains = {src: {"compaction": {}, "fold": {}} for src in ("written", "yours")}  # what the fill adds, by question
-    checks = []
-    for (d, order, _), (text, _) in zip(grades, graded):
-        try:
-            g = json.loads(text[text.index("{"):text.rindex("}") + 1])
-        except ValueError:
-            continue
-        score = {}
-        for label, v in zip("WXYZ", order):
-            score[v] = float(g.get(label, 0) or 0)
-            dunno = bool(re.search(r"don.?t know", d[v], re.I))
-            table[d["src"]][v][0 if score[v] >= 1 else 1 if score[v] > 0 else 2 if dunno else 3] += 1
-        key = (d["s"].id, d["q"]["q"])
-        gains[d["src"]]["compaction"].setdefault(key, {})[d["r"]] = score["fill"] - score["recent"]
-        gains[d["src"]]["fold"].setdefault(key, {})[d["r"]] = score["fold+fill"] - score["fold"]
-        checks.append((d, score))
-    reach = 0 if yours_only else sum(sum(bench_reach(s, cut, kept[s.id])) for s, _, cut in found)
-    reach_fold = 0 if yours_only else sum(sum(bench_reach(s, cut, kept[s.id], whole=True)) for s, _, cut in found)
-    count = {src: len({(sid, q) for sid, sr, q, _ in by if sr == src}) for src in ("written", "yours")}
-
-    def num(x):  # a round's average: whole when it is
-        return "%d" % x if x == int(x) else "%.1f" % x
-
-    def block(src):
-        rows = ["%-30s %5s %7s %11s %6s" % ("", "right", "partly", "don't know", "wrong")]
-        for title, pair in (("After a compaction", (("recent", "recent turns only"), ("fill", "+ ctxtree's fill"))),
-                            ("After a fold and /clear", (("fold", "the fold only"), ("fold+fill", "+ ctxtree's fill")))):
-            rows.append("  " + title)
-            for v, name in pair:
-                rows.append("    %-26s %5s %7s %11s %6s" % (name, *(num(x / rounds) for x in table[src][v])))
-        return "\n".join(rows) + "\n\n" + bench_noise(gains[src]["compaction"], rounds, "After a compaction, the fill") + \
-            "\n" + bench_noise(gains[src]["fold"], rounds, "After a fold, the fill")
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    check = bench_check(checks, os.path.join(state_dir(), "bench", "check-%s.md" % stamp), stamp)
-    mine = ("Your own questions (%d), each asked where you asked it:\n\n%s" % (count["yours"], block("yours"))
-            if count["yours"] else "None of your messages here asks about earlier work for an answer the bench can grade.")
-    if yours_only:
-        result = ("%d session%s here, %d of your own questions about their earlier work, each asked where you asked it, "
-                  "and where a compaction or a fold would leave Claude (%s answered, %s graded, blind%s).\n\n%s\n\n%s"
-                  "Cost: $%.2f at list price."
-                  % (len(found), "s"[:len(found) != 1], count["yours"], BENCH_MODEL, grader_name,
-                     ", %d rounds, each row a round's average" % rounds if rounds > 1 else "",
-                     block("yours") if count["yours"] else mine, "%d of its grades are in %s, to check by hand. " % check
-                     if check else "", cost))
-        with os.fdopen(os.open(os.path.join(state_dir(), "bench", "results-%s.txt" % stamp),
-                               os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            f.write(result + "\n")
-        return result
-    result = ("%d session%s here, %d questions written about their earlier work and %d of your own, asked where a "
-              "compaction or a fold would leave Claude (%s answered, %s graded, blind%s).\n\nWritten questions (%d):\n\n"
-              "%s\n\n%s\n\nThe fill reached the stretch a question came from for %d of %d after a compaction, %d after a "
-              "fold, of the written ones (`%s bench --reach` checks that again, free).%s %sCost: $%.2f at list price."
-              % (len(found), "s"[:len(found) != 1], count["written"], count["yours"], BENCH_MODEL, grader_name,
-                 ", %d rounds, each row a round's average" % rounds if rounds > 1 else "", count["written"],
-                 block("written"), mine, reach, count["written"], reach_fold, YOU,
-                 bench_by_number([q for s, _, _ in found for q in kept[s.id] or []]),
-                 "%d of its grades are in %s, to check by hand. " % check if check else "", cost))
-    with os.fdopen(os.open(os.path.join(state_dir(), "bench", "results-%s.txt" % stamp),
-                           os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        f.write(result + "\n")
-    return result
-
-
 AGENTS_LINE = ("When asked about earlier work in this project that you can't see (a decision and its reason, what "
                "failed and why, a number, a file or a name), call ctxtree's recall tool with the question, or run "
                "`ctxtree recall \"<the question>\"`, before answering; open a node it names for the exact words.")
@@ -3939,9 +3556,9 @@ def init(cwd, write=False):
         else ["npx", "-y", "ctxtree", "mcp"]
     out = []
     if shutil.which("claude") or os.path.isdir(os.path.dirname(ROOT)):
-        out.append("Claude Code: the plugin brings the fold, the fill and the hooks (history put into a message that "
-                   "refers back, and carried over a /clear or a compaction):\n  /plugin install ctxtree --marketplace "
-                   "ctxtree/ctxtree\n  %s fill on" % YOU)
+        out.append("Claude Code: the plugin brings the fold, the skills and the hooks (a session carried over a /clear "
+                   "or a compaction, with its history a search away):\n  /plugin install ctxtree --marketplace "
+                   "ctxtree/ctxtree")
     codex_home = os.path.dirname(CODEX)
     if shutil.which("codex") or os.path.isdir(codex_home):
         config = os.path.join(codex_home, "config.toml")
@@ -3973,17 +3590,17 @@ def init(cwd, write=False):
     return "\n\n".join(out)
 
 
-RECALL_SESSIONS = 30  # a tool call can wait longer than a prompt hook: up to this many sessions, newest first
+RECALL_SESSIONS = 30  # up to this many sessions, newest first: a tool call can wait a moment
 
 
 def recall(cwd, question, days=30, now=None):
     """The history a question points at, from a folder's sessions of every agent in the last `days` (not the ones a
-    program ran): the fill's excerpts, each naming its session and node. For agents with no prompt hook, through
-    the MCP tool or `ctxtree recall`."""
+    program ran): the best-matching excerpts, each naming its session and node. For any agent, through the MCP tool
+    or `ctxtree recall`."""
     now = now or time.time()
     paths = [p for p in here(cwd, AGENTS) if os.path.getmtime(p) >= now - days * 86400
              and not run_by_program(p)][:RECALL_SESSIONS]
-    blocks, _ = fill_from(session_nodes(paths), question)
+    blocks, _ = recall_from(session_nodes(paths), question)
     if not blocks:
         return ("Nothing in this folder's sessions from the last %d days matches that well enough (%d searched). The "
                 "search tool takes a word or a regular expression." % (days, len(paths)))
@@ -4241,35 +3858,7 @@ def report(days=7, root=None, now=None, only=None):
     sizes = sorted(carry.pop("sizes"))
     carry["median"] = sizes[len(sizes) // 2] if sizes else 0
     return {"days": days, "spend_usd": spend, "lapses": len(lapses), "lapse_usd": sum(x["usd"] for x in lapses),
-            "biggest": lapses[:3], "carry": carry, "looking": look, "fill": fill_count(since, now, only)}
-
-
-def fill_count(since, now, only=None):
-    """How often the fill spoke between `since` and `now`, from the line it writes each time to fill.log: messages,
-    sessions, excerpts and tokens added; `only`: one folder's sessions. Whether it is on, too."""
-    out, seen = {"on": fill_on(), "spoke": 0, "sessions": 0, "excerpts": 0, "tokens": 0}, set()
-    mine = {os.path.basename(p)[:8] for p in glob.glob(os.path.join(only, "*.jsonl"))} if only else None
-    try:
-        with open(os.path.join(state_dir(), "fill.log"), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    x = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(x, dict) or not isinstance(x.get("t"), (int, float)) or not since <= x["t"] <= now:
-                    continue
-                sid = str(x.get("session") or "")
-                if mine is not None and sid not in mine:
-                    continue
-                num = lambda k, x=x: x.get(k) if isinstance(x.get(k), int) else 0
-                out["spoke"] += 1
-                out["excerpts"] += num("excerpts")
-                out["tokens"] += num("chars") // CHARS
-                seen.add(sid)
-    except OSError:
-        pass
-    out["sessions"] = len(seen)
-    return out
+            "biggest": lapses[:3], "carry": carry, "looking": look}
 
 
 def say_report(r):
@@ -4312,35 +3901,20 @@ def say_report(r):
             more.append("Of %d compacted, %d looked back after the compaction." % (lk["compacted"], lk["compacted_looked"]))
         if more:
             out.append("  " + " ".join(more))
-    fl = r.get("fill") or {}
-    if fl.get("spoke"):
-        out += ["", "The fill%s spoke on %d message%s in %d session%s, adding about %s tokens of history the agent could "
-                    "no longer see (%d excerpts)." % (
-                        "" if fl.get("on") else ", off now,", fl["spoke"], "" if fl["spoke"] == 1 else "s",
-                        fl["sessions"], "" if fl["sessions"] == 1 else "s",
-                        "%dk" % round(fl["tokens"] / 1000) if fl["tokens"] >= 1000 else fl["tokens"], fl["excerpts"])]
-    elif fl.get("on"):
-        out += ["", "The fill is on and didn't speak: no message referred back to history the agent could no longer see."]
-    elif fl:
-        out += ["", "The fill is off: `%s fill on` adds the history a message points at to it." % YOU]
     return "\n".join(out)
 
 
-# The fill: history a message points at, added to the turn, from what the agent can no longer see (this session before
-# its last compaction, and earlier sessions in its folder). Opt-in. Benchmarked on 2026-12-05: after a compaction, 0 of
-# 50 questions about older work answered right with the recent turns alone, 27 with the fill, 1 wrong, on Haiku and on
-# Opus 5.5 alike.
-FILL_CHARS = 6000  # about 1.5k tokens
-FILL_MIN = 0.3     # and the best match must weigh this much: not only common words
-FILL_NODES = 1500  # how much history the weights were set on; in more, a word counts by its share of the nodes
-FILL_K1, FILL_B = 1.2, 0.75  # BM25's, for the order: how fast a word's count saturates, how much length counts
-# It speaks only when a message asks or refers back: on the benchmark's questions it spoke on 40 of 50 and reached the
-# right place on 29 (33 with no gate at all), and on 569 real messages of the owner's it would have spoken on 12% of them
-# (a gate on how rare the words are alone: 20 of 50, and 39% of real messages)
-FILL_CUE = re.compile(r"\?\s*$|\b(did we|did you|we did|you did|last time|earlier|before|again|remind|previous|previously|"
-                      r"we (decided|chose|said|found|agreed|fixed|tried)|you (said|found|fixed|tried|mentioned)|"
-                      r"that (bug|fix|issue|error|test|file|commit|number|run|release))\b", re.I | re.M)
-FILL_STOP = set("""about above after again against also another answer asked because been before being between both
+# Recall's search: the history a question points at, from a folder's sessions, as excerpts that each name their node.
+# Until 0.3.0 the same search also ran as each message was sent, and added what it found to the message (the fill,
+# opt-in). That is gone: nothing of ctxtree's runs as a message is sent, and the search runs when it is asked for
+# (`ctxtree recall`, the MCP tool). Measured on 2026-12-05, with what it finds put before the question: after a
+# compaction, 0 of 50 questions about older work answered right with the recent turns alone, 27 with it, 1 wrong, on
+# Haiku and on Opus 5.5 alike.
+RECALL_CHARS = 6000  # about 1.5k tokens
+RECALL_MIN = 0.3     # and the best match must weigh this much: not only common words
+RECALL_NODES = 1500  # how much history the weights were set on; in more, a word counts by its share of the nodes
+RECALL_K1, RECALL_B = 1.2, 0.75  # BM25's, for the order: how fast a word's count saturates, how much length counts
+RECALL_STOP = set("""about above after again against also another answer asked because been before being between both
 cannot could did does doing done each every from have having here into itself just like made make many more most much
 must never only other over said same should since some still such than that their them then there these they this those
 through under until very want were what when where which while whom whose will with within without would your yours
@@ -4348,24 +3922,24 @@ session agent user owner tell know the and for how was did why who are not but i
 out all any our you see way kept mean meant put set yes now let lets okay sure please thanks can't don't""".split())
 
 
-def fill_terms(text):
+def recall_terms(text):
     """The words a message points with: quoted phrases, file and code names, acronyms, numbers, and every other word of
     three letters or more; how rare each is in the history sets its weight"""
     found = re.findall(r'"([^"]{3,60})"|`([^`]{2,60})`', text)
     out = [a or b for a, b in found]
     out += re.findall(r"[\w./-]*[./_][\w./-]+|\b[A-Za-z]+\d[\w.]*|\b\d[\d.,]*\s?(?:%|ms|s|k|kb|mb|gb|tokens)?\b", text)
     out += re.findall(r"\b[A-Z][A-Za-z0-9]*[A-Z0-9][a-z0-9]*\b", text)
-    out += [re.sub(r"'s$", "", w) for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text) if w.lower() not in FILL_STOP]
+    out += [re.sub(r"'s$", "", w) for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text) if w.lower() not in RECALL_STOP]
     seen, keep = set(), []
     for t in out:
         t = t.strip(" .,;:")
-        if len(t) >= 3 and t.lower() not in seen and t.lower() not in FILL_STOP:
+        if len(t) >= 3 and t.lower() not in seen and t.lower() not in RECALL_STOP:
             seen.add(t.lower())
             keep.append(t)
     return keep[:14]
 
 
-def fill_nodes(turns, label=""):
+def recall_nodes(turns, label=""):
     """Every turn and tool call as (node, its text), the text cut to what an excerpt can come from"""
     out = []
     for t in turns:
@@ -4381,14 +3955,43 @@ def fill_nodes(turns, label=""):
     return out
 
 
-def fill_cache(name):
+def recall_cache(name, folder="recall"):
+    """Where a session's nodes are kept for the search ("fill": where versions before 0.3.0 kept them)"""
     home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(home, "ctxtree", "fill", name + ".json")
+    return os.path.join(home, "ctxtree", folder, name + ".json")
+
+
+def fill_gone():
+    """What the fill left on this machine, tidied the first time a ctxtree without it runs here (0.3.0 took the fill
+    out). Its index of each session was recall's too, and becomes recall's by name; the count it kept of the times it
+    spoke (fill.log) goes; and `fill = on` leaves the config with its note, so that file doesn't say something is on
+    that no longer exists. Each only where it is found: three looks, otherwise."""
+    old, new = os.path.dirname(recall_cache("x", "fill")), os.path.dirname(recall_cache("x"))
+    if os.path.isdir(old):
+        try:
+            os.rename(old, new)  # refused when recall's own folder is there and holds anything
+        except OSError:
+            shutil.rmtree(old, ignore_errors=True)
+    log = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "ctxtree", "fill.log")
+    try:
+        os.remove(log)
+    except OSError:
+        pass
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    kept = [ln for ln in lines if ln.partition("=")[0].strip() != "fill" and not ln.startswith("# ctxtree: fill = on ")]
+    if len(kept) != len(lines):
+        with open(config_path() + ".new", "w", encoding="utf-8") as f:
+            f.write("\n".join(kept) + "\n" if kept else "")
+        os.replace(config_path() + ".new", config_path())
 
 
 def cached_nodes(path, key, build):
-    """A session's nodes, kept between messages while `key` holds (the log grows by appending)"""
-    p = fill_cache(os.path.basename(path)[:-len(".jsonl")])
+    """A session's nodes, kept between calls while `key` holds (the log grows by appending)"""
+    p = recall_cache(os.path.basename(path)[:-len(".jsonl")])
     try:
         with open(p, encoding="utf-8") as f:
             got = json.load(f)
@@ -4401,20 +4004,6 @@ def cached_nodes(path, key, build):
     with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump({"key": key, "nodes": nodes}, f)  # history: for its owner only
     return nodes
-
-
-def last_compaction(path):
-    """Where the log's last compaction is (a byte offset), or None: read fast, without parsing the log"""
-    import mmap
-    try:
-        with open(path, "rb") as f:
-            if os.fstat(f.fileno()).st_size == 0:
-                return None
-            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-                at = m.rfind(b'"compact_boundary"')
-                return None if at < 0 else at
-    except (OSError, ValueError):
-        return None
 
 
 # a session that carries on another says so in its first lines: `ctxtree resume` in its first message, a fold in the
@@ -4464,77 +4053,33 @@ def chain(s, most=12):
     return list(reversed(back)) + [me] + ahead
 
 
-def resumed_from(path, size=65536):
-    """The log of the session this one carries on (`ctxtree resume`, or a fold and /clear), or None"""
-    sid = came_from(path, size)
-    return find_session(sid) if sid else None
-
-
-def fill_sources(path, cwd, me, now, earlier=4, days=30):
-    """The history the agent can no longer see: this session's turns before its last compaction, and the newest few
-    earlier sessions in its folder. (node label, text) pairs, and what they came from."""
-    nodes, where = [], []
-    if path and os.path.exists(path):
-        at = last_compaction(path)
-        if at is not None:
-            def before():  # the turns that start before the compaction's line: by line, since the message that
-                line = 1   # runs this hook (the first after a compaction, often) is not in the log yet
-                with open(path, "rb") as f:
-                    while f.tell() < at:
-                        chunk = f.read(min(1 << 24, at - f.tell()))
-                        if not chunk:
-                            break
-                        line += chunk.count(b"\n")
-                return fill_nodes([t for t in Session(path).turns if t.line < line])
-            got = cached_nodes(path, "compaction:%d%s" % (at, aside_key(sid_of(path))), before)
-            if got:
-                nodes += got
-                where.append("this session, before its compaction")
-    # a session picked up with `ctxtree resume` always searches the one it came from (on resume, the fill took the
-    # benchmark from 2.5 to 27.5 of 50), then the newest few others
-    source = resumed_from(path) if path else None
-    source = source if source and os.path.basename(source)[:-len(".jsonl")] != me else None
-    # this folder's sessions of every agent: a question in Claude Code can be answered from a Codex session's work
-    others = ([source] if source else []) + [p for p in here(cwd, AGENTS) if sid_of(p) != me and p != source and
-                                            os.path.getmtime(p) >= now - days * 86400 and not run_by_program(p)][:earlier]
-    nodes += session_nodes(others)
-    if source:
-        where.append("the session this one was picked up from (%s)" % os.path.basename(source)[:8])
-    if len(others) > bool(source):
-        n = len(others) - bool(source)
-        codex = sum(agent_of(p) == "codex" for p in others[bool(source):])
-        where.append("%d %searlier session%s in this folder%s" % (n, "other " if source else "", "" if n == 1 else "s",
-                                                                 " (%d of them Codex's)" % codex if codex else ""))
-    return nodes, where
-
-
 def session_nodes(paths):
     """Every turn and tool call of these sessions, each labelled with its session's id, kept between calls"""
     nodes = []
     for p in paths:
         sid = sid_of(p)
         nodes += cached_nodes(p, "size:%d%s" % (os.path.getsize(p), aside_key(sid)),
-                              lambda p=p, sid=sid: fill_nodes(Session(p).turns, sid[:8] + " "))
+                              lambda p=p, sid=sid: recall_nodes(Session(p).turns, sid[:8] + " "))
     return nodes
 
 
-def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
-    """The excerpts a message points at, best first, each around its first match: (the blocks, the best score).
-    Whether it speaks: the best node's words, each weighed by how rare it is, against `least` (set on real messages).
+def recall_from(nodes, text, chars=RECALL_CHARS, least=RECALL_MIN):
+    """The excerpts a question points at, best first, each around its first match: (the blocks, the best score).
+    Whether any is given: the best node's words, each weighed by how rare it is, against `least` (set on real messages).
     What it shows first: BM25, where a word found often counts more, up to a point, and a long node counts less."""
-    terms = fill_terms(text)
+    terms = recall_terms(text)
     if not terms or not nodes:
         return [], 0
     low = [x.lower() for _, x in nodes]
     keys = [t.lower() for t in terms]
     df = {k: sum(1 for x in low if k in x) for k in keys}
     # a word in 375 of 14,000 nodes is as telling as one in 40 of 1,500: without this, every word of a big history
-    # weighs too little and the fill went quiet there (or ranked by the commonest words)
-    scale = FILL_NODES / max(len(nodes), FILL_NODES)
+    # weighs too little and the search went quiet there (or ranked by the commonest words)
+    scale = RECALL_NODES / max(len(nodes), RECALL_NODES)
     weight = {k: 1.0 / (1 + df[k] * scale) ** 0.5 for k in keys if df[k]}
     # the order (Dec 2026): today's weights summed showed a long tool output that held a rare word once above the short
     # reply that answered with it. BM25 (k1 1.2, b 0.75, as published) reached 19 of the public fixture's 20 questions
-    # (against 11), 27 of 30 on ctxtree bench (22) and 42 of the private 50 (31); graded answers, +9 of 240 over three
+    # (against 11), 27 of 30 on the bench ctxtree had then (22) and 42 of the private 50 (31); graded answers, +9 of 240 over three
     # rounds (about two standard errors; a round alone varies by about 7 of 80), wrong answers level. Stemming and
     # phrase bonuses reached no more on real sessions
     n, avg = len(nodes), sum(len(x) for x in low) / len(nodes) or 1
@@ -4544,8 +4089,8 @@ def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
         hit = [k for k in weight if k in lx]
         if hit:
             best = max(best, sum(weight[k] for k in hit))
-            norm = FILL_K1 * (1 - FILL_B + FILL_B * len(lx) / avg)
-            score = sum(idf[k] * lx.count(k) * (FILL_K1 + 1) / (lx.count(k) + norm) for k in hit)
+            norm = RECALL_K1 * (1 - RECALL_B + RECALL_B * len(lx) / avg)
+            score = sum(idf[k] * lx.count(k) * (RECALL_K1 + 1) / (lx.count(k) + norm) for k in hit)
             scored.append((score, len(hit), node, x, hit))
     if best < least:
         return [], best
@@ -4564,34 +4109,6 @@ def fill_from(nodes, text, chars=FILL_CHARS, least=FILL_MIN):
 def machine_run(entrypoint=None):
     """A Claude Code run started by a program (`claude -p`, the SDK: entrypoint sdk-...), not a person at a prompt"""
     return str(entrypoint if entrypoint is not None else os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")).startswith("sdk")
-
-
-def fill_on():
-    return (os.environ.get("CTXTREE_FILL") or config_get("fill") or "off").lower() == "on"
-
-
-def fill_hook(event, now=None):
-    """What the prompt hook adds to a message, when the fill is on and the message points at history the agent can no
-    longer see; else nothing. It never gets in the message's way: any fault is silence."""
-    if not fill_on() or machine_run():  # a program's prompt is not a person referring back: never touch it
-        return None
-    prompt, now = str(event.get("prompt") or ""), now or time.time()
-    if len(prompt) < 12 or prompt.lstrip().startswith(("/", "!")) or not FILL_CUE.search(prompt):
-        return None  # a message that doesn't ask or refer back reads no history at all
-    nodes, where = fill_sources(event.get("transcript_path"), event.get("cwd"), str(event.get("session_id") or ""), now)
-    blocks, _ = fill_from(nodes, prompt)
-    if not blocks:
-        return None
-    text = ("ctxtree found history this message may point at, from %s: the agent can no longer see it. Each excerpt "
-            "names its node; `%s open <session> <node>` gives the whole of it (a node with no session id is this "
-            "session's).\n\n%s" % (" and ".join(where), ME, "\n\n".join(blocks)))
-    try:
-        with open(os.path.join(state_dir(), "fill.log"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"t": int(now), "session": str(event.get("session_id") or "")[:8],
-                                "excerpts": len(blocks), "chars": len(text)}) + "\n")
-    except OSError:
-        pass
-    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
 
 
 # The sweep: a project's loose ends, gathered from its sessions and the tools beside them, grouped by whose move each is,

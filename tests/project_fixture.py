@@ -1,12 +1,12 @@
-"""A made-up project's long session, public, for testing what the fill reaches. Twenty facts of the kinds people ask
+"""A made-up project's long session, public, for testing what recall's search reaches. Twenty facts of the kinds people ask
 about later (what failed and why, a number from a command's output, a decision and its reason, a file or a name),
 each beside a look-alike decoy with other values, in about 3,000 turns and tool calls of routine work that use the
 same common words. The questions ask in other words, keeping only the names and numbers people really use.
 
-  python3 tests/project_fixture.py     which questions the fill reaches, and which it misses
+  python3 tests/project_fixture.py     which questions the search reaches, and which it misses
 
-The test suite holds the fill to what it reaches here today (test_ctxtree.ProjectFixture): a change to how the fill ranks
-that reaches fewer fails it; one that reaches more raises the bar."""
+The test suite holds the search to what it reaches here today (test_ctxtree.ProjectFixture): a change to how it
+ranks that reaches fewer fails it; one that reaches more raises the bar."""
 import json, os, random, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -110,7 +110,7 @@ def rows(seed=7):
     rng = random.Random(seed)
     out, at, turn, m = [], {}, 0, 0
     # the names the questions ask by come up in routine work too, as in a real session: Sentry, sharp, staging, 1.4.0
-    echoes = sorted({t for _, _, q, _ in FACTS for t in ctxtree.fill_terms(q)})
+    echoes = sorted({t for _, _, q, _ in FACTS for t in ctxtree.recall_terms(q)})
 
     def stamp():
         return "2026-11-%02dT%02d:%02d:00.000Z" % (10 + m // 1440, (m // 60) % 24, m % 60)
@@ -173,11 +173,11 @@ def session(path, seed=7):
 
 
 def reach(s, at):
-    """For each question: (did the fill reach its fact's turn, the turns its excerpts came from)"""
-    nodes = ctxtree.fill_nodes(s.turns)
+    """For each question: (did the search reach its fact's turn, the turns its excerpts came from)"""
+    nodes = ctxtree.recall_nodes(s.turns)
     out = []
     for i, (_, _, q, _) in enumerate(FACTS):
-        blocks, _ = ctxtree.fill_from(nodes, q)
+        blocks, _ = ctxtree.recall_from(nodes, q)
         turns = [int(m.group(1)) for m in (re.match(r"\[t(\d+)", b) for b in blocks) if m]
         out.append((at[i] in turns, turns))
     return out
@@ -188,7 +188,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as d:
         s, at = session(os.path.join(d, "fixture.jsonl"))
         got = reach(s, at)
-    print("%d turns, %d nodes" % (len(s.turns), len(ctxtree.fill_nodes(s.turns))))
+    print("%d turns, %d nodes" % (len(s.turns), len(ctxtree.recall_nodes(s.turns))))
     for (hit, _), (_, _, q, _) in zip(got, FACTS):
         print("%s  %s" % ("reached" if hit else "MISSED ", q))
-    print("the fill reached %d of %d" % (sum(h for h, _ in got), len(got)))
+    print("the search reached %d of %d" % (sum(h for h, _ in got), len(got)))

@@ -25,10 +25,12 @@ To keep something in view through the next compaction (a decision the user made,
 something), pin its node: `ctxtree pin <node>`. After a compaction, ctxtree puts back the user's latest words, what
 you said just before them, the pinned nodes and the files this session edited; `ctxtree standing` shows that block now.
 
-With the fill on (`ctxtree fill on`), a message that asks about earlier work arrives with excerpts of the history it
-points at, each naming its node. Open the node before relying on an excerpt: it is cut around a match.
+With a question and no word to search for, ask it whole: `ctxtree recall "<the question>"` gives the excerpts of
+this folder's sessions that it points at, best first, each naming its session and node. Open the node before relying
+on an excerpt: it is cut around a match. Nothing is added to the user's messages for you, so when one refers to
+earlier work you can't see, look it up this way before you answer.
 
-A turn marked **set aside** went the wrong way, on the user's word: the map, the fill, `search` and `recall` give
+A turn marked **set aside** went the wrong way, on the user's word: the map, `search` and `recall` give
 their correction in its place. Go by the correction. The turn still opens word for word if you need what was said,
 but don't take its findings as findings. When the user tells you a turn was the wrong idea, set it aside with what
 they meant, in their words: `ctxtree aside <node> "..."` (`ctxtree aside` lists them, `--back <node>` undoes one).

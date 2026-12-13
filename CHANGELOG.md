@@ -3,6 +3,35 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.0 (unreleased)
+
+- **The fill is gone, and ctxtree never touches a message you send.** The fill (opt-in, `ctxtree fill on`) searched
+  a session's history as each message was sent and added what it found to the message, from a hook that ran on
+  every message. With the fill off that hook still ran: it looked at how each message started, so that the tip to
+  fold could pass commands by. A hook on everything you send is more than this tool needs, so it is taken out,
+  and with it:
+  - the plugin's hook on each message (`UserPromptSubmit`). Its hooks now run when a session starts and when a
+    turn ends, and ctxtree asks neither for a message;
+  - `ctxtree fill on|off` and `ctxtree fill "<message>"`. `ctxtree fill` now says that it was taken out,
+    and sets nothing;
+  - `ctxtree bench`, which measured what the fill added (it says so too), and the line in `ctxtree report` about
+    how often the fill spoke.
+- **The history is still a question away.** `ctxtree recall "<the question>"` runs the same search when you or
+  Claude ask for it, as a command or as the MCP tool; `search`, `open` and `show` are as they were. The plugin's
+  history skill now tells Claude to call `recall` when a message refers to earlier work it can't see.
+- **What the hook on each message used to say is said as a turn ends.** That a session's window has passed 700k
+  tokens (once a session), and that a session is folded and waiting for its `/clear` (when you go on in it, and
+  again after time away). Both are read from the session's log once the turn is over, and both are also said when
+  such a session is resumed. So "folded and waiting" now comes after the first reply past the fold; it used to
+  come as you sent the message.
+- **Upgrading from a version with the fill on: nothing to do.** The first time 0.3.0 runs, `fill = on` and its
+  note leave `~/.config/ctxtree/config` (the other settings stay), the fill's count of the times it spoke
+  (`~/.local/state/ctxtree/fill.log`) is deleted, and its index of each session (`~/.cache/ctxtree/fill/`) becomes
+  recall's (`~/.cache/ctxtree/recall/`), which it also was. `CTXTREE_FILL` is ignored. The questions `bench` kept
+  (`~/.local/state/ctxtree/bench/`) are left where they are: nothing reads them now, `erase` deletes an erased
+  session's, and the folder can be deleted. A Claude Code that was running before the update may go on calling
+  the old hook until it is restarted; ctxtree answers it with nothing, and reads nothing from it.
+
 ## 0.2.19 (2026-12-10)
 
 - **The size to fold at reaches a session that is already running.** `ctxtree compact fold --at 200k` has a session
