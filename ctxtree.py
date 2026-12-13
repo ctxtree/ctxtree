@@ -2405,7 +2405,8 @@ def fold_nudge(event, now):
     """Once a session's window passes FOLD_NUDGE, a word to the user, once a session: every message re-reads the whole
     window, and /ctxtree:fold then /clear carries it over into a fresh session for a fraction of that. Said as a turn
     ends, or as the session is resumed, from the size of its log and the tokens its last reply counted. Not in a
-    session that is folded and waiting for its /clear: that is said in its place. Off with `nudge = off` in ctxtree's
+    session that is folded and waiting for its /clear: that is said in its place (until it folds in place, when the
+    fold waits no longer and this is said again if the window grows that big). Off with `nudge = off` in ctxtree's
     config (or CTXTREE_NUDGE=off), and never in a program's run."""
     path, sid = str(event.get("transcript_path") or ""), str(event.get("session_id") or "")
     if (os.environ.get("CTXTREE_NUDGE") or config_get("nudge") or "on").lower() == "off" or machine_run() or not sid \
@@ -2419,7 +2420,8 @@ def fold_nudge(event, now):
         told = {}
     told = told if isinstance(told, dict) else {}
     folded = fold_mark(event.get("cwd")) or {}
-    if sid in told or (str(folded.get("session") or "")[:8] == sid[:8] and now - folded.get("at", 0) <= FOLD_DAYS * 86400):
+    if sid in told or (str(folded.get("session") or "")[:8] == sid[:8] and not went_on_in_place(folded)
+                       and now - folded.get("at", 0) <= FOLD_DAYS * 86400):
         return None
     i = tail(path)
     if i["window"] < FOLD_NUDGE:
@@ -2483,10 +2485,20 @@ def fold_mark(cwd):
         return None
 
 
+def went_on_in_place(mark):
+    """Whether a session folded for a /clear has folded in place since: it went on from its own fold, so the big
+    window the fold was made to leave behind is gone, and the fold has stopped waiting. Nothing more is said of it,
+    in that session, in a new one or to other tools. It is kept all the same: a /clear there still carries it over,
+    note and all."""
+    folded, at = inplace(str(mark.get("session") or "")).get("folded"), mark.get("at")
+    return isinstance(folded, (int, float)) and isinstance(at, (int, float)) and folded > at
+
+
 def folds_waiting(now=None):
     """Every fold on this machine still waiting for its /clear, newest first, for other tools to show (runwatch,
     deskblock, a tmux tab): its session, folder, when it was folded, where the whole view is and the note's NOW line.
-    `ctxtree folds --json` prints it; `ctxtree status --json` gives a session's own as "fold"."""
+    `ctxtree folds --json` prints it; `ctxtree status --json` gives a session's own as "fold". Not one whose session
+    has folded in place since: it went on from its own fold, and waits for nothing."""
     now, out = now or time.time(), []
     for f in glob.glob(os.path.join(state_dir(), "fold-*.json")):
         try:
@@ -2494,7 +2506,8 @@ def folds_waiting(now=None):
                 m = json.load(fh)
         except (OSError, ValueError):
             continue
-        if not isinstance(m, dict) or now - m.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(m.get("path", "")):
+        if not isinstance(m, dict) or now - m.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(m.get("path", "")) \
+                or went_on_in_place(m):
             continue
         note = fold_note(m.get("note"))
         out.append({"session": str(m.get("session") or ""), "cwd": m.get("cwd") or tail(m["path"])["cwd"],
@@ -2555,9 +2568,11 @@ def fold_waiting(event, now):
     resumed, and as a turn ends that a message typed after the fold began (the first time, and again after time
     away). That is read from the log's rows and their times once the turn is over, never from a message as it is
     sent. In a new session in its folder: once, with where the fold is, so Claude can pick it up if the user carries
-    on that work. None otherwise."""
+    on that work. None otherwise, and none anywhere once the folded session has folded in place: it went on from its
+    own fold, its window is small again, and a /clear would save nothing more."""
     mark = fold_mark(event.get("cwd"))
-    if not mark or now - mark.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(mark.get("path", "")):
+    if not mark or now - mark.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(mark.get("path", "")) \
+            or went_on_in_place(mark):
         return None
     sid, folded = str(event.get("session_id") or ""), str(mark.get("session") or "")
     when_ = "%s, %s" % (time.strftime("%H:%M", time.localtime(mark["at"])), ago(now - mark["at"]))
