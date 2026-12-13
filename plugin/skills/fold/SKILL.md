@@ -6,6 +6,10 @@ allowed-tools: Bash(ctxtree *)
 
 A fresh session starts with /clear, and a fold makes that clear lossless.
 
+Every command here is about this session, and with no session named ctxtree takes this one: each says which it
+took (`session: <id> (env: ...)`, beside what it prints). If one names another session, or says it could not tell
+(`newest`), stop and name this session's id to it (`$CLAUDE_CODE_SESSION_ID`) before you go on.
+
 **First see whether this session can fold in place.** Run `ctxtree status --json`. If it says `"compact": "fold"`,
 there is a shorter way, and you tell the user so: they type `/compact`, and this session goes on from its own fold,
 with its newest messages whole after it. No `/clear`, no new session, no note to write, and every turn still opens.

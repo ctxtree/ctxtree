@@ -3,6 +3,26 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.2 (unreleased)
+
+- **One rule for which session a command means.** Inside a Claude Code session there were two. `fold`, `aside` and
+  `erase` took the session they ran in; `status`, `show`, `open`, `search`, `pin`, `unpin`, `level`, `check`,
+  `standing`, `export`, `titles` and `keep` took the newest *other* session in the folder. So the fold skill read
+  the previous session's status, pinned in the previous session, and then folded the current one; and a turn found
+  with `show` could be set aside, or erased, in a different session than the one shown. Now every command that
+  shows or changes a session means the session it runs inside, known by the id Claude Code gives its commands, or
+  failing that by the Claude Code process (which ctxtree's hooks note).
+  - `--previous` asks for the newest other session here. `ctxtree` alone (the card, `/ctxtree:where`) and `resume`
+    are about the session to go back to, so inside a session they still mean that one; the card now says "the
+    session here before this one" and names the session in the commands it suggests.
+  - Inside a session, a command given no session says on stderr which it took and how it knew:
+    `session: a85ddcb6 (env: this session, by the id Claude Code gives its commands)`. Outside a session nothing
+    changes and nothing is said: the newest session in the folder, as before.
+  - A command that would change a session (`fold`, `pin`, `unpin`, `aside`, `erase`) stops if the session it runs
+    inside has no log yet. Before, `fold`, `aside` and `erase` then quietly took the newest other session.
+  - `ctxtree status` with no session, inside one, now reports that session: before, it left it out.
+  - Tests: 7 added, none changed.
+
 ## 0.3.1 (2026-12-13)
 
 - **Erase one exact text, wherever it spread: `ctxtree erase --text`.** `erase` takes a turn's words. But a key

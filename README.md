@@ -57,7 +57,10 @@ Going back instead reopens its whole window cold: 612k tokens, about $4.90 at li
 
 `ctxtree resume` starts Claude Code there, told to read the folded view first (`--upto t21` starts again from before
 turn 21). Every command works on the newest session in the folder you're in, unless you give a session id (or its
-first 6 characters); `ctxtree <id>` shows that session's summary. To see what reopening cold sessions cost you lately, what the
+first 6 characters); `ctxtree <id>` shows that session's summary. Run inside a Claude Code session (by Claude, or
+with `!`), a command that shows or changes a session works on that very session, and says beside its output which
+one it took; `--previous` gives the newest other one, which is also what `ctxtree` alone and `resume` are about
+there. To see what reopening cold sessions cost you lately, what the
 size of your windows costs at every reply, and whether your agents look back at earlier work at all:
 
 ```
@@ -143,7 +146,7 @@ can be done now (yours, or the agent's on your yes), and Claude gets the list, s
 `nudge = off` turns it off, along with the word about folding a big window. A stalled handoff gets a message to its
 session when that session is running.
 
-The rest, mostly for the agent in the new session:
+The rest, mostly for the agent (inside a session, each means that session; another is named by its id):
 
 ```sh
 ctxtree search 'webhook'     # where a word or regex appears, in what was said and in tool output

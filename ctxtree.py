@@ -41,9 +41,10 @@ For Claude and other tools:
 
 Each command works on the newest session in this folder unless you name another: its id, its first 6 or more
 characters, or its .jsonl file (`ctxtree <id>` shows that session's summary). Codex CLI sessions work too, named by
-their id (from ~/.codex/sessions). Inside a Claude Code session, the newest
-session means the newest other than that one. search --here looks through every session in this folder. show, open,
-search and resume take --upto tN to see a session as it stood before turn N.
+their id (from ~/.codex/sessions). Inside a Claude Code session, a command that shows or changes a session works on
+that very session (and says on stderr which it took); --previous names the newest other one here, and `ctxtree`
+alone and `resume`, which are about the session to go back to, mean that one too. search --here looks through every
+session in this folder. show, open, search and resume take --upto tN to see a session as it stood before turn N.
 
 The level works like effort. auto, the default, holds the current task word for word and a map of the rest, between
 8k and 24k tokens. Or pick low, medium, high, xhigh or max (about 2k, 8k, 24k, 64k tokens, or every turn), or a size
@@ -1291,13 +1292,12 @@ def take_back(s, node):
     return len(rows) - len(keep)
 
 
-def aside_command(args, back=None):
+def aside_command(args, back=None, previous=False):
     """`ctxtree aside [SESSION] [NODE WHY...]` and `--back NODE`: what to print. Inside a Claude Code session it is
     that session's own turns, since the wrong turn is usually one of them."""
     args = list(args)
     session = args.pop(0) if args and not re.fullmatch(r"t\d+(-t?\d+)?|e\d+", args[0]) else None
-    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    s = Session(locate(session) if session else (find_session(me) if me else None) or newest_here())
+    s = Session(the_session(session, previous, write="set aside" if args or back else None))
     try:
         if back:
             n = take_back(s, back)
@@ -1819,14 +1819,13 @@ def say_erase(r):
                 r["node"], r["why"]))
 
 
-def erase_command(args, yes=False):
+def erase_command(args, yes=False, previous=False):
     """`ctxtree erase [SESSION] NODE WHY... [--yes]`: what to print"""
     args = list(args)
     session = args.pop(0) if args and not re.fullmatch(r"t\d+(-t?\d+)?|e\d+", args[0]) else None
     if not args:
         sys.exit("name what goes: a turn (t12), a run of turns (t12-t14) or a stretch of work (e3), then why")
-    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    s = Session(locate(session) if session else (find_session(me) if me else None) or newest_here())
+    s = Session(the_session(session, previous, write="erase"))
     try:
         return say_erase(erase(s, args[0], " ".join(args[1:]), yes=yes))
     except ValueError as e:
@@ -2551,9 +2550,10 @@ def ways_back(s, level, now=None, opening=None):
             "fresh_usd": fresh_usd, "back_first": back_first}
 
 
-def card(s, level, running=None, named=False):
+def card(s, level, running=None, named=False, before=False):
     """Where you left off, in plain words, and what each way back costs. `running` is live()'s answer; `named` when the
-    session was asked for by id, so its commands name it too."""
+    session was asked for by id, so its commands name it too; `before` when it is read inside another session, which
+    it is then the one before."""
     now, last = time.time(), s.last_active()
     eps = s.episodes()
     # the latest stretch of work you spoke in: an agent left running can end on stretches of background notices
@@ -2562,8 +2562,9 @@ def card(s, level, running=None, named=False):
     me = (lambda verb: "%s %s %s" % (YOU, verb, s.id[:8])) if named else (lambda verb: "%s %s" % (YOU, verb))
     latest = next((t for t in reversed(s.turns) if t.who == "you" and not t.aside), None)
     opening = len(prime(s, budget(level, s))[0]) // CHARS
-    out = ["%s: your last session here (%s) was active %s, %s." % (
-        os.path.basename(s.cwd or "?"), s.id[:8], stamp(last), ago(now - last))]
+    out = ["%s: %s (%s) was active %s, %s." % (
+        os.path.basename(s.cwd or "?"), "the session here before this one" if before else "your last session here",
+        s.id[:8], stamp(last), ago(now - last))]
     if task:
         out.append('The task: "%s"' % one_line(heading_words(task), 150))
     if latest and latest is not task:
@@ -3737,6 +3738,75 @@ def locate(arg):
     return path
 
 
+def ran_note(pid):
+    """What is noted of one Claude Code process (ran): {"session": the one it runs, "at": since when}, or {}"""
+    try:
+        with open(os.path.join(state_dir(), "ran-%s.json" % pid), encoding="utf-8") as f:
+            note = json.load(f)
+        return note if isinstance(note, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def within_claude_code():
+    """Whether this command runs inside a Claude Code session: it was given the session's id, or the process's"""
+    return bool(os.environ.get("CLAUDE_CODE_SESSION_ID") or (os.environ.get("CLAUDE_PID") or "").isdigit())
+
+
+def this_session():
+    """The session a command runs inside: (its log, how that is known), or (None, None). Claude Code gives a command
+    its session's id (CLAUDE_CODE_SESSION_ID): "env". Without that, its own process id (CLAUDE_PID), and the session
+    ctxtree's hooks last noted for that process (ran): "pid"."""
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if me:
+        path = find_session(me)
+        return (path, "env") if path else (None, None)
+    pid = os.environ.get("CLAUDE_PID") or ""
+    noted = str(ran_note(pid).get("session") or "") if pid.isdigit() else ""
+    path = find_session(noted) if noted else None
+    return (path, "pid") if path else (None, None)
+
+
+HOW = {"env": "this session, by the id Claude Code gives its commands",
+       "pid": "this session, by the Claude Code process it runs in",
+       "previous": "the newest session here other than this one"}
+
+
+def note_session(path, how, why=None):
+    """Inside a Claude Code session, which session a command took when none was named, said beside what it prints
+    (on stderr): whoever reads the output sees whose it is. Outside one there is nothing to mix up, and nothing said."""
+    if within_claude_code():
+        print("session: %s (%s: %s)" % (sid_of(path)[:8], how, why or HOW[how]), file=sys.stderr)
+
+
+def the_session(named=None, previous=False, write=None, none_ok=False):
+    """The log of the session a command means: one rule for every command that shows or changes a session. The one
+    named. Else, inside a Claude Code session, that session (this_session); `previous` asks for the newest other one
+    here, which is also what the card and `resume` are about. Else the newest in this folder. `write`: what the
+    command would change, in a few words: a session whose own log can't be found yet is then never swapped for
+    another, and the command stops. `none_ok`: None where there is no session at all, in place of stopping."""
+    if named:
+        return locate(named)
+    if not previous:
+        path, how = this_session()
+        if path:
+            note_session(path, how)
+            return path
+    me, found = os.environ.get("CLAUDE_CODE_SESSION_ID") or "", here()
+    if me and write and not previous:
+        sys.exit("This session (%s) has no log yet, so there is nothing of it to %s. Name a session, or give "
+                 "--previous for the newest other one here." % (me[:8], write))
+    if not found:
+        if none_ok:
+            return None
+        sys.exit("No other Claude Code session in this folder." if within_claude_code() else
+                 "No Claude Code sessions for this folder. Run it in a project folder, or name a session.")
+    note_session(found[0], "previous" if previous else "newest", None if previous else (
+        "this session, %s, has no log yet" % me[:8] if me else
+        "which session this runs inside could not be told, so the newest in this folder"))
+    return found[0]
+
+
 def recent_paths(days, project=None):
     since = time.time() - days * 86400
     return sorted((p for p in glob.glob(os.path.join(ROOT, "*", "*.jsonl"))
@@ -3766,35 +3836,39 @@ def main(argv):
     upto.add_argument("--upto", help="see the session only as it stood before this turn, such as t29")
     lv = argparse.ArgumentParser(add_help=False)
     lv.add_argument("--level", help="auto, low, medium, high, xhigh, max, or a size such as 30k (tokens)")
-    for verb, parents in (("card", [upto, lv]), ("show", [upto, lv]), ("prime", [upto, lv]), ("levels", [upto])):
+    prev = argparse.ArgumentParser(add_help=False)
+    prev.add_argument("--previous", action="store_true", help="inside a Claude Code session: the newest session in "
+                      "this folder other than that one (with no session named, a command means that one)")
+    for verb, parents in (("card", [upto, lv, prev]), ("show", [upto, lv, prev]), ("prime", [upto, lv, prev]),
+                          ("levels", [upto, prev])):
         p = sub.add_parser(verb, parents=parents)
         p.add_argument("session", nargs="?")
         if verb == "show":
             p.add_argument("--opening", action="store_true", help="the exact opening message a new session gets")
-    p = sub.add_parser("resume", parents=[lv, upto])
+    p = sub.add_parser("resume", parents=[lv, upto, prev])
     p.add_argument("session", nargs="?")
     p.add_argument("--dry-run", action="store_true", help="write the opening and print the command, but don't start")
-    sub.add_parser("open", parents=[upto]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
-    p = sub.add_parser("export", parents=[upto], help="the session's tree as JSON, for other tools (FORMAT.md)")
+    sub.add_parser("open", parents=[upto, prev]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    p = sub.add_parser("export", parents=[upto, prev], help="the session's tree as JSON, for other tools (FORMAT.md)")
     p.add_argument("session", nargs="?")
     p.add_argument("--json", action="store_true", help="the only form there is; accepted so scripts can say so")
     p.add_argument("--full", action="store_true", help="put each tool call's output in too")
-    sub.add_parser("pin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
-    sub.add_parser("unpin").add_argument("args", nargs="+", metavar="[SESSION] NODE")
-    p = sub.add_parser("aside", help="set a wrong turn aside, with what is right instead; alone, list them")
+    sub.add_parser("pin", parents=[prev]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    sub.add_parser("unpin", parents=[prev]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    p = sub.add_parser("aside", parents=[prev], help="set a wrong turn aside, with what is right instead; alone, list them")
     p.add_argument("args", nargs="*", metavar="[SESSION] [NODE WHY]")
     p.add_argument("--back", metavar="NODE", help="carry it as it was again")
-    p = sub.add_parser("erase", help="take a turn's words out of the log itself, for good")
+    p = sub.add_parser("erase", parents=[prev], help="take a turn's words out of the log itself, for good")
     p.add_argument("args", nargs="*", metavar="[SESSION] NODE WHY")
     p.add_argument("--yes", action="store_true", help="do it: without this it only says what it would do")
     p.add_argument("--text", action="store_true", help="one exact text (a key, a password) out of every session on "
                    "this machine: typed at a prompt that does not show it, or piped in, never given here")
-    sub.add_parser("standing").add_argument("session", nargs="?")
-    p = sub.add_parser("search", parents=[upto])
+    sub.add_parser("standing", parents=[prev]).add_argument("session", nargs="?")
+    p = sub.add_parser("search", parents=[upto, prev])
     p.add_argument("args", nargs="+", metavar="[SESSION] PATTERN")
     p.add_argument("--here", action="store_true", help="every session in this folder from the last 30 days")
     sub.add_parser("level").add_argument("name", nargs="?")
-    p = sub.add_parser("status", parents=[lv])
+    p = sub.add_parser("status", parents=[lv, prev])
     p.add_argument("session", nargs="*")
     p.add_argument("--json", action="store_true")
     sub.add_parser("hook")
@@ -3802,7 +3876,7 @@ def main(argv):
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--project")
     p.add_argument("--min", type=float, default=1.0, help="leave out sessions under this many million characters")
-    sub.add_parser("titles").add_argument("session", nargs="?")
+    sub.add_parser("titles", parents=[prev]).add_argument("session", nargs="?")
     sub.add_parser("statusline")
     sub.add_parser("mcp")
     sub.add_parser("init").add_argument("--write", action="store_true")
@@ -3818,13 +3892,13 @@ def main(argv):
     p.add_argument("what", nargs="?", choices=("fold", "summary"))
     p.add_argument("--at", metavar="SIZE", help="with fold: fold by itself once a session's window passes this at a "
                    "turn's end, such as 200k (off: only when a compaction comes)")
-    p = sub.add_parser("fold")
+    p = sub.add_parser("fold", parents=[prev])
     p.add_argument("session", nargs="?")
     p.add_argument("--note", metavar="FILE", help="the session's own note to carry over (now, decisions, rules, open), "
                    "from a file, or - for stdin")
     p.add_argument("--in-place", action="store_true", help="print the fold that stands in for a compaction's summary "
                    "(for the plugin's compaction hook; exit 3 and nothing unless `compact = fold` is set)")
-    p = sub.add_parser("keep")
+    p = sub.add_parser("keep", parents=[prev])
     p.add_argument("session", nargs="?")
     p.add_argument("--all", action="store_true", help="every session of this folder")
     p.add_argument("--everywhere", action="store_true", help="with --all: every folder's sessions on this machine")
@@ -3835,7 +3909,7 @@ def main(argv):
     p.add_argument("--days", type=float, default=14)
     p.add_argument("--json", action="store_true")
     p.add_argument("--yard", action="store_true", help="every project with recent sessions, one line each")
-    p = sub.add_parser("check")
+    p = sub.add_parser("check", parents=[prev])
     p.add_argument("session", nargs="*")
     p.add_argument("--all", action="store_true")
     p.add_argument("--days", type=float, default=7)
@@ -3870,7 +3944,7 @@ def main(argv):
             paths = [p for p in glob.glob(os.path.join(ROOT, "*", "*.jsonl")) if os.path.getsize(p) > 2000] \
                 if a.everywhere else here(agents=("claude",))
         else:
-            paths = [locate(a.session)]
+            paths = [the_session(a.session, a.previous)]
             if agent_of(paths[0]) != "claude":  # an archive is found again by a Claude Code session's id
                 sys.exit("`%s keep` keeps Claude Code's sessions, whose logs Claude Code deletes; this one is %s's."
                          % (YOU, agent_of(paths[0])))
@@ -3909,10 +3983,11 @@ def main(argv):
         return 0
     if a.verb == "status":
         level = level_in_force(a.level)
-        paths = [p for p in map(find_session, a.session) if p] if a.session else here()[:1]
+        paths = [p for p in map(find_session, a.session) if p] if a.session else \
+            [p for p in [the_session(previous=a.previous, none_ok=True)] if p]
         rows = [status_of(p, level) for p in paths]
         if not rows and not a.json:
-            print("No other Claude Code session in this folder to say anything about.")
+            print("No %sClaude Code session in this folder to say anything about." % ("other " if a.previous else ""))
         if a.json:
             print(json.dumps(rows))
         for r in rows if not a.json else []:
@@ -3967,8 +4042,8 @@ def main(argv):
             level = level_in_force()
             source = "CTXTREE_LEVEL" if os.environ.get("CTXTREE_LEVEL") else \
                 short(config_path(), 120) if os.path.exists(config_path()) else "the default"
-            found = here()
-            s = Session(found[0]) if found else None
+            found = the_session(none_ok=True)
+            s = Session(found) if found else None
             print(slider(level, s))
             if s is not None:
                 print("\nWhat each would hold for the session here (%s):\n%s" % (s.id[:8], levels_table(s, level)))
@@ -3985,7 +4060,7 @@ def main(argv):
         print(json.dumps(r) if a.json else say_report(r))
         return 0
     if a.verb == "aside":
-        print(masked(aside_command(a.args, a.back)))
+        print(masked(aside_command(a.args, a.back, a.previous)))
         return 0
     if a.verb == "erase":
         if a.text:
@@ -3993,12 +4068,14 @@ def main(argv):
                 sys.exit("the text is never given on the command line (the shell keeps it, and so would a session's "
                          "log): run `%s erase --text` and type or paste it at the prompt, or pipe it in" % YOU)
             return erase_text_command(a.yes)
-        print(masked(erase_command(a.args, a.yes)))
+        print(masked(erase_command(a.args, a.yes, a.previous)))
         return 0
     if a.verb == "fold":
-        me = os.environ.get("CLAUDE_CODE_SESSION_ID")  # run inside a session, it folds that very session
-        path = locate(a.session) if a.session else (find_session(me) if me else None) or newest_here()
         if a.in_place and not fold_compactions():  # asked at every compaction: say no before reading the log
+            return 3
+        # run inside a session, it folds that very session
+        path = the_session(a.session, a.previous, write=None if a.in_place else "fold", none_ok=a.in_place)
+        if path is None:
             return 3
         s = Session(path)
         if a.in_place:  # asked by the plugin as a compaction starts: the text only, nothing marked
@@ -4063,7 +4140,7 @@ def main(argv):
         print(json.dumps(r) if a.json else say_sweep(r))
         return 0
     if a.verb == "check":
-        paths = recent_paths(a.days) if a.all else [locate(x) for x in a.session] or [newest_here()]
+        paths = recent_paths(a.days) if a.all else [locate(x) for x in a.session] or [the_session(previous=a.previous)]
         bad = 0
         for path in paths:
             s = Session(path)
@@ -4091,14 +4168,20 @@ def main(argv):
         # The card has nothing to say yet; that isn't an error (and /ctxtree:where would fail on one)
         print("No Claude Code sessions for this folder yet. Run it in a folder where you've used Claude Code.")
         return 0
-    s = Session(locate(session))
+    # the card and resume are about the session to go back to: inside a session, the one before it. Every other
+    # command here shows or changes a session, and inside one means that one
+    back = a.verb in (None, "card", "resume")
+    inside = session is None and within_claude_code()
+    s = Session(the_session(session, back or getattr(a, "previous", False),
+                            write={"pin": "pin in", "unpin": "unpin in"}.get(a.verb)))
     if getattr(a, "upto", None):
         m = re.fullmatch(r"t(\d+)", a.upto)
         if not m:
             sys.exit("--upto takes a turn, such as t29")
         s.turns = s.turns[:int(m.group(1)) - 1]
     if a.verb in (None, "card"):
-        print(card(s, level_in_force(getattr(a, "level", None)), live(), named=session is not None))
+        print(card(s, level_in_force(getattr(a, "level", None)), live(), named=session is not None or inside,
+                   before=inside))
     elif a.verb == "resume":
         return resume(s, tokens_for(a.level, s)[1], a.dry_run, a.upto, level_in_force(a.level))
     elif a.verb == "export":

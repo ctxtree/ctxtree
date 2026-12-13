@@ -3963,3 +3963,133 @@ class Releasable(unittest.TestCase):
         beside = {d for d in os.listdir(self.ROOT) if os.path.isdir(os.path.join(self.ROOT, d))
                   and not d.startswith(".") and d not in ("__pycache__", "build", "dist") and not d.endswith(".egg-info")}
         self.assertEqual(beside - pruned, set(), "a folder that MANIFEST.in does not keep out of the PyPI package")
+
+
+class OneSession(unittest.TestCase):
+    """Which session a command means when none is named. Inside a Claude Code session it is that session, for every
+    command that shows or changes one; the one before it is asked for (--previous), or is what the card and resume are
+    about. So a skill that reads a session, pins in it and folds it is on one session throughout."""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.dir.name, "projects")
+        self.folder = os.path.join(self.root, ctxtree.folder_key(APP))
+        os.makedirs(self.folder)
+        env = {k: os.path.join(self.dir.name, k) for k in ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")}
+        patches = [mock.patch.object(ctxtree, "ROOT", self.root),
+                   mock.patch.dict(os.environ, dict(env, CTXTREE_LEVEL="", CLAUDE_CODE_SESSION_ID="")),
+                   mock.patch.object(ctxtree.os, "getcwd", return_value=APP)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.dir.cleanup)
+        os.environ.pop("CLAUDE_PID", None)
+        self.session("bbbb2222", 30, "make the dock badge count the agents")  # the session the command runs inside
+        self.session("aaaa1111", 5, "rename the settings pane")               # another, written since: the newest
+
+    def session(self, sid, minutes_ago, said):
+        t = time.time() - minutes_ago * 60
+        rows = [dict(human(said, 0), timestamp=iso(t - 60), cwd=APP, sessionId=sid),
+                dict(says("m-pad-" + sid, "padding " * 400, 0), timestamp=iso(t - 30)),
+                dict(says("m-" + sid, "Done.", 0), timestamp=iso(t))]
+        path = os.path.join(self.folder, sid + ".jsonl")
+        write_session(path, rows)
+        os.utime(path, (t, t))
+        return path
+
+    def run_(self, *argv, **env):
+        """A command's exit (or what it stopped with), what it printed, and what it said beside that"""
+        from unittest import mock
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch("sys.stdin", io.StringIO("NOW: carry on with the badge\n")):
+            try:
+                code = ctxtree.main(list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_inside_a_session_every_command_means_that_session(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "bbbb2222"}
+        code, out, err = self.run_("status", "--json", **me)
+        self.assertEqual([r["session"] for r in json.loads(out)], ["bbbb2222"])
+        self.assertIn("session: bbbb2222 (env", err)
+        for argv in (["show"], ["open", "t1"], ["standing"], ["search", "badge"], ["export"], ["show", "--opening"]):
+            code, out, err = self.run_(*argv, **me)
+            self.assertIn("dock badge", out, argv)
+            self.assertNotIn("settings pane", out, argv)
+            self.assertIn("session: bbbb2222 (env", err, argv)
+        self.assertEqual(self.run_("search", "settings", **me)[1].strip(), "nothing matches")
+        code, out, err = self.run_("pin", "t1", **me)
+        self.assertIn("Pinned t1 in bbbb2222", out)
+        self.assertEqual((ctxtree.load_pins("bbbb2222"), ctxtree.load_pins("aaaa1111")), (["t1"], []))
+        code, out, err = self.run_("fold", "--note", "-", **me)       # and the fold is of the session just read
+        self.assertIn("Folded bbbb2222", out)
+        self.assertIn("session: bbbb2222 (env", err)
+        code, out, err = self.run_("level", **me)
+        self.assertIn("(bbbb2222)", out)
+        code, out, err = self.run_("check", **me)
+        self.assertIn("session: bbbb2222 (env", err)
+
+    def test_the_session_before_it_is_asked_for(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "bbbb2222"}
+        for argv in (["show", "--previous"], ["open", "--previous", "t1"], ["search", "--previous", "settings"]):
+            code, out, err = self.run_(*argv, **me)
+            self.assertIn("settings pane", out, argv)
+            self.assertNotIn("dock badge", out, argv)
+            self.assertIn("session: aaaa1111 (previous", err, argv)
+        code, out, err = self.run_("status", "--previous", "--json", **me)
+        self.assertEqual([r["session"] for r in json.loads(out)], ["aaaa1111"])
+        self.run_("pin", "--previous", "t1", **me)
+        self.assertEqual((ctxtree.load_pins("bbbb2222"), ctxtree.load_pins("aaaa1111")), ([], ["t1"]))
+        os.remove(os.path.join(self.folder, "aaaa1111.jsonl"))       # and with none before it, that is said
+        code, out, err = self.run_("show", "--previous", **me)
+        self.assertIn("No other", str(code))
+
+    def test_the_card_and_resume_are_about_the_session_to_go_back_to(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "bbbb2222"}
+        code, out, err = self.run_(**me)
+        self.assertIn("(aaaa1111)", out)
+        self.assertIn("before this one", out)                         # it is not this session, and says so
+        self.assertNotIn("bbbb2222", out)
+        code, out, err = self.run_("resume", "--dry-run", **me)       # a session can't be started again from inside itself
+        self.assertTrue(os.path.exists(os.path.join(ctxtree.state_dir(), "opening-aaaa1111.md")))
+        self.assertFalse(os.path.exists(os.path.join(ctxtree.state_dir(), "opening-bbbb2222.md")))
+        code, out, err = self.run_()                                  # outside a session: the newest, in the old words
+        self.assertIn("your last session here (aaaa1111)", out)
+
+    def test_without_its_id_the_process_says_which_session_it_is(self):
+        with open(os.path.join(ctxtree.state_dir(), "ran-4242.json"), "w", encoding="utf-8") as f:
+            json.dump({"session": "bbbb2222", "at": int(time.time())}, f)
+        code, out, err = self.run_("status", "--json", CLAUDE_PID="4242")
+        self.assertEqual([r["session"] for r in json.loads(out)], ["bbbb2222"])
+        self.assertIn("session: bbbb2222 (pid", err)
+        code, out, err = self.run_("status", "--json", CLAUDE_PID="5151")  # a process nothing is noted of: the newest, and
+        self.assertEqual([r["session"] for r in json.loads(out)], ["aaaa1111"])  # it says that it could not tell
+        self.assertIn("session: aaaa1111 (newest", err)
+
+    def test_a_session_with_no_log_yet_is_never_swapped_for_another_when_writing(self):
+        me = {"CLAUDE_CODE_SESSION_ID": "cccc3333"}                   # as a session is before its first row is written
+        for argv in (["pin", "t1"], ["fold"], ["aside", "t1", "they meant the tray"], ["erase", "t1", "a key"],
+                     ["unpin", "t1"]):
+            code, out, err = self.run_(*argv, **me)
+            self.assertIn("cccc3333", str(code), argv)                # it stops, naming the session it could not find
+            self.assertEqual(out, "", argv)
+        self.assertEqual((ctxtree.load_pins("aaaa1111"), ctxtree.load_aside("aaaa1111")), ([], []))
+        self.assertIsNone(ctxtree.fold_mark(APP))
+        code, out, err = self.run_("show", **me)                      # reading is no harm: the newest, and said so
+        self.assertIn("settings pane", out)
+        self.assertIn("session: aaaa1111 (newest", err)
+        self.assertIn("cccc3333", err)
+
+    def test_outside_a_session_it_is_the_newest_and_nothing_is_said_beside(self):
+        for argv in (["show"], ["status", "--json"], ["open", "t1"], ["pin", "t1"], ["fold"]):
+            code, out, err = self.run_(*argv)
+            self.assertEqual(err, "", argv)
+            self.assertIn("aaaa1111" if argv[0] in ("status", "pin", "fold") else "settings pane", out, argv)
+
+    def test_status_speaks_of_the_only_session_here_from_inside_it(self):
+        os.remove(os.path.join(self.folder, "aaaa1111.jsonl"))
+        code, out, err = self.run_("status", "--json", CLAUDE_CODE_SESSION_ID="bbbb2222")
+        self.assertEqual([r["session"] for r in json.loads(out)], ["bbbb2222"])
