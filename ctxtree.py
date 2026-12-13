@@ -2930,9 +2930,11 @@ def restart_line(sid):
     """What to type to have a session run in a Claude Code that reads today's hooks and plugins: /restart, which
     runs Claude Code again where it is and keeps the session (2.1.337, 2.1.340 and 2.1.346 have it); and for one
     without it, leaving and resuming the session by its whole id (never `claude -c`: that takes the folder's newest
-    conversation, which may be another). Either stops what is running there, so it says to wait for that."""
-    return ("type `/restart` once nothing is running there (it stops commands and agents; on a Claude Code without "
-            "`/restart`: /exit, then `claude --resume %s`)" % sid)
+    conversation, which may be another). It says to wait until nothing is running there, and where to see what
+    is: Claude Code refuses a /restart while a command or agent runs in the background (2.1.340: "Wait for it to
+    finish or stop it in /tasks"), or stops it and says afterwards which (seen on 2.1.346)."""
+    return ("type `/restart` once nothing is running there (`/tasks` shows what is: Claude Code refuses to restart "
+            "over it, or stops it; on a Claude Code without `/restart`: /exit, then `claude --resume %s`)" % sid)
 
 
 def process_of(sid):

@@ -4503,6 +4503,19 @@ class Health(unittest.TestCase):
         self.assertEqual(int(ctxtree.hooks_loaded(901)), int(self.now - 600))
         self.assertIsNone(ctxtree.hooks_loaded(999))                       # no such process
 
+    def test_the_restart_line_says_where_to_see_what_is_running(self):
+        # Claude Code refuses a /restart while a command or agent runs in the background (2.1.340: "Wait for it to
+        # finish or stop it in /tasks"), so wherever ctxtree says to restart, it names the place that shows what runs
+        self.began(p901=self.now - 7200)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 3600)
+        self.listed(901, began=self.now - 7200)
+        line = ctxtree.restart_line(self.sid)
+        self.assertIn("`/tasks`", line)
+        self.assertLess(line.index("`/restart`"), line.index("`/tasks`"))  # what to type comes first
+        self.assertIn("`claude --resume %s`" % self.sid, line)             # and the way without /restart stays
+        self.assertIn("`/tasks`", ctxtree.health_said(ctxtree.health(now=self.now)[0], self.now))
+        self.assertIn("`/tasks`", self.hook("SessionStart", 901, source="resume").get("systemMessage", ""))
+
     def test_a_record_from_before_the_process_began_is_not_this_claude_codes(self):
         self.began(p901=self.now - 600)                                    # the number went to a later process
         self.listed(901, began=self.now - 7200)

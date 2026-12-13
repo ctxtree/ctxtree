@@ -3,6 +3,16 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.3 (unreleased)
+
+- **The restart line says where to see what is running.** 0.3.2 says to type `/restart` "once nothing is running
+  there (it stops commands and agents)". Claude Code 2.1.340 does not stop them: with a command running in the
+  background it refuses ("Can't restart while work is running in the background. Wait for it to finish or stop it
+  in /tasks, then try again"), and the line gave no way to find what that was. On the author's machine it was two
+  watchers a day old. Every restart line now names `/tasks`, and says a restart is refused over what runs, or
+  stops it (seen on 2.1.346). The fold skill says the same, and to stop what the session itself left running.
+  Tests: 1 added, none changed.
+
 ## 0.3.2 (2026-12-13)
 
 - **One rule for which session a command means.** Inside a Claude Code session there were two. `fold`, `aside` and
