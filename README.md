@@ -311,8 +311,8 @@ whole, and a fold and `/clear` starts from the correction.
     `~/.local/state/ctxtree/`, readable by you only
   - the sessions you keep (`ctxtree keep`), in `~/.local/share/ctxtree/kept/`, readable by you only. An archive holds
     the log itself, so nothing in it is masked. One you open is taken out into `~/.cache/ctxtree/kept/`
-  - the sizes of fresh starts, titles if you ask for them, and an index of each session `recall` has searched, in
-    `~/.cache/ctxtree/`, readable by you only
+  - the sizes of fresh starts, titles if you ask for them, and an index of the history it searches (made when
+    `recall` first reads a session), in `~/.cache/ctxtree/`, readable by you only
 - **It masks** anything shaped like a key or token in the views it prints or writes; `open` still gives the exact text.
 - **It never touches a message you send.** No hook runs as you send a message: ctxtree sees none on its way to
   Claude, and adds nothing to one. The plugin's two hooks run when a session starts and when a turn ends. What you
