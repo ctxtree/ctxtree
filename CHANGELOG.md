@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.3 (unreleased)
+## 0.3.3 (2026-12-13)
 
 - **The restart line says where to see what is running.** 0.3.2 says to type `/restart` "once nothing is running
   there (it stops commands and agents)". Claude Code 2.1.340 does not stop them: with a command running in the
