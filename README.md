@@ -92,6 +92,10 @@ Nothing is lost: every turn of the old one still opens word for word. The fold w
 session, overnight too (up to a week). Until it's picked up, the folded session says so when you go on in it (as
 the turn ends, and when you resume it),
 and a new session in the folder says a fold is waiting, so you can tell Claude to pick it up there.
+Which session a `/clear` cleared is told from the Claude Code process that ran it. Where that can't be told (the
+process has run no hook of ctxtree's before, or doesn't name itself), a fold made in the last two hours is taken
+for that clear's, and an older one is kept waiting: the fresh session says where it is, and "pick up the fold" has
+Claude read it.
 `ctxtree folds` lists the folds still waiting on this machine (`--json` for other tools to show, as `status --json`
 does for one session under "fold").
 A session that then folds in place (a compaction that leaves the fold, below) has carried itself over: its fold

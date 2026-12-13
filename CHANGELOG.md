@@ -46,6 +46,28 @@ heading, and posts that section as the GitHub release.
   as before. And since the waiting fold no longer speaks for that session, the tip to fold a window past 700k
   tokens is said there again if it grows that big.
 
+- **A fold more than two hours old was lost at its `/clear`.** A fold is meant to wait up to a week for the
+  `/clear` in its own session. ctxtree told whose `/clear` it was from the new session's log, which names the session
+  it was cleared from. Claude Code (2.1.340, tried live) runs the start hook before that log exists, and writes it
+  with the fresh session's first turn. So the hook could never tell, and it treated every clear as one that "can't
+  say": a fold up to two hours old was brought in, and an older one was deleted, with nothing said in the fresh
+  session. Two sessions on the author's machine each lost a fold nearly two days old this way on one evening;
+  every turn still opened, but the note and the handover were gone. Now:
+  - **The process says which session was cleared.** Claude Code gives its hooks its own process id (`CLAUDE_PID`).
+    ctxtree notes, at each session start and turn's end, which session that process is running (an id and a time
+    in its state folder, `ran-<pid>.json`, kept 30 days); at a `/clear`, the one noted last is the one cleared. Its
+    fold comes over in full however old it is (up to the week), and another session's `/clear` in the same folder
+    no longer takes a fresh fold that isn't its own.
+  - **A fold is never dropped unused.** Where the clear still can't be told (no note yet for that process, or a
+    Claude Code that doesn't name its process), an older fold stays waiting and the fresh session is told where it
+    is, as a new session in the folder is: "pick up the fold" has Claude read it. It stops waiting once the fresh
+    session's log names its session as the one cleared.
+  - With no fold waiting, the map of a big session is offered after its `/clear` however long the session had sat
+    (it used to be offered only to the newest log in the folder, if written in the last ten minutes), and a session
+    a `/clear` starts takes up folding in place at once where the cleared one had it.
+  One test changed with this: it expected nothing after a `/clear` that can't say which session it cleared, with an
+  older fold waiting. It now expects the fold to be kept and the session told of it.
+
 ## 0.3.0 (2026-12-12)
 
 - **The fill is gone, and ctxtree never touches a message you send.** The fill (opt-in, `ctxtree fill on`) searched

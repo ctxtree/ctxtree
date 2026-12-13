@@ -16,8 +16,9 @@ def setUpModule():
     write this machine's, and the first ctxtree without the fill to run there tidies what the fill left (fill_gone)."""
     home = tempfile.TemporaryDirectory()
     names = ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")
-    was = {k: os.environ.get(k) for k in names}
+    was = {k: os.environ.get(k) for k in names + ("CLAUDE_PID",)}
     os.environ.update({k: os.path.join(home.name, k) for k in names})
+    os.environ.pop("CLAUDE_PID", None)  # run from inside Claude Code, the suite is no session of that process
 
     def back():
         for k, v in was.items():
@@ -828,6 +829,20 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         ctxtree.hook(clear, now=1000.0)
         self.assertEqual(ctxtree.status_of(new, "auto")["compact"], "fold")
 
+    def test_a_session_started_by_a_clear_folds_too_when_its_process_says_which_it_cleared(self):
+        # Claude Code 2.1.340: at the start hook of a /clear the new log is not written, so it names no session yet
+        from unittest import mock
+        new = os.path.join(self.dir.name, "c1ea1111-0000.jsonl")
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "4242"}):
+            ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path})  # the module, loaded
+            ctxtree.hook({"hook_event_name": "SessionStart", "source": "startup", "session_id": "f01d0000-0000",
+                          "transcript_path": self.path, "cwd": self.dir.name}, now=900.0)
+            ctxtree.hook({"hook_event_name": "SessionStart", "source": "clear", "session_id": "c1ea1111-0000",
+                          "transcript_path": new, "cwd": self.dir.name}, now=1000.0)
+        self.assertFalse(os.path.exists(new))
+        write_session(new, [human("go on", 30), says("n1", "Done.", 31)])
+        self.assertEqual(ctxtree.status_of(new, "auto")["compact"], "fold")
+
     def folded_log(self):
         """The log as Claude Code leaves it after such a fold: the boundary, the fold as a hook's row, then the kept
         rows written again under new ids, with the times they first had"""
@@ -1331,6 +1346,20 @@ class Graceful(unittest.TestCase):
             self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": APP}))
             self.session("big1", 30)  # cleared long ago: not this /clear
             self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "new1", "cwd": APP}))
+
+    def test_after_clear_a_big_session_that_sat_for_hours_leaves_its_map_when_its_process_says_it_was_cleared(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name, "CLAUDE_PID": "4242"}), \
+                mock.patch.object(ctxtree.os, "getcwd", return_value=APP):
+            big = self.session("big2", 180)   # three hours since its last reply
+            self.session("busy3", 1, said="rename the settings pane")  # another terminal's, written a minute ago
+            ctxtree.hook({"hook_event_name": "Stop", "session_id": "big2", "transcript_path": big, "cwd": APP})
+            out = ctxtree.hook({"hook_event_name": "SessionStart", "source": "clear", "session_id": "new2", "cwd": APP,
+                                "transcript_path": os.path.join(self.folder, "new2.jsonl")})
+            note = out["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("session big2", note)        # the one this Claude Code ran, not the newest in the folder
+            self.assertIn("dock badge", note)
+            self.assertNotIn("settings pane", note)
 
     def test_the_hook_command_never_fails_a_session(self):
         from unittest import mock
@@ -2009,7 +2038,10 @@ class Fold(unittest.TestCase):
     def test_an_old_fold_or_one_for_this_very_session_is_not_used(self):
         s = ctxtree.Session(self.path)
         ctxtree.fold_for_clear(s, APP, now=self.now)
-        self.assertIsNone(self.cleared(now=self.now + (ctxtree.FOLD_HOURS + 1) * 3600))
+        late = self.cleared(now=self.now + (ctxtree.FOLD_HOURS + 1) * 3600)  # a clear that can't say which it cleared
+        self.assertNotIn("This session continues session", json.dumps(late))  # not brought in whole
+        self.assertIn("A FOLDED SESSION IS WAITING HERE: aaaa1111", late["systemMessage"])  # and not dropped: told of
+        self.assertTrue(os.path.exists(ctxtree.fold_file(APP)))
         ctxtree.fold_for_clear(s, APP, now=self.now)
         self.assertIsNone(ctxtree.hook({"source": "clear", "session_id": "aaaa1111", "cwd": APP}, now=self.now + 60))
 
@@ -2046,6 +2078,61 @@ class Fold(unittest.TestCase):
         ctxtree.fold_for_clear(s, APP, now=self.now)
         late = self.clear_from("aaaa1111", "new22222", now=self.now + (ctxtree.FOLD_DAYS + 1) * 86400)
         self.assertNotIn("folded aaaa1111", (late or {}).get("systemMessage", ""))  # a week on: forgotten
+
+    def test_an_old_fold_comes_over_at_its_own_clear_though_the_new_log_is_not_written_yet(self):
+        # Claude Code 2.1.340 runs the start hook of a /clear before the new session's log exists, so that log cannot
+        # say which session was cleared. Its process can: it ran the folded session until now.
+        from unittest import mock
+        s = ctxtree.Session(self.path)
+        ctxtree.fold_for_clear(s, APP, now=self.now, note="NOW: finish the tray icon.")
+        new = os.path.join(self.where, "new44444.jsonl")  # named in the event, and not there yet
+        clear = {"hook_event_name": "SessionStart", "source": "clear", "session_id": "new44444", "cwd": APP,
+                 "transcript_path": new}
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "4242"}):
+            self.assertIsNone(ctxtree.hook({"hook_event_name": "Stop", "transcript_path": self.path,
+                                            "session_id": "aaaa1111", "cwd": APP}, now=self.now + 5))
+            out = ctxtree.hook(clear, now=self.now + 30 * 3600)  # the next day, long past the two hours
+        self.assertFalse(os.path.exists(new))
+        self.assertIn("folded aaaa1111", out["systemMessage"])
+        self.assertTrue(out["hookSpecificOutput"]["additionalContext"].startswith("This session continues session aaaa1111"))
+        self.assertIn("NOW: finish the tray icon.", out["hookSpecificOutput"]["additionalContext"])
+        self.assertFalse(os.path.exists(ctxtree.fold_file(APP)))  # used once
+
+    def test_another_sessions_clear_leaves_a_fresh_fold_waiting_when_its_process_says_which_it_cleared(self):
+        from unittest import mock
+        ctxtree.fold_for_clear(ctxtree.Session(self.path), APP, now=self.now)
+        other = os.path.join(self.where, "bbbb2222.jsonl")
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "5151"}):  # another terminal's Claude Code, in the same folder
+            ctxtree.hook({"hook_event_name": "Stop", "transcript_path": other, "session_id": "bbbb2222", "cwd": APP},
+                         now=self.now + 60)
+            out = ctxtree.hook({"hook_event_name": "SessionStart", "source": "clear", "session_id": "new55555",
+                                "cwd": APP, "transcript_path": os.path.join(self.where, "new55555.jsonl")},
+                               now=self.now + 120)  # minutes after the fold: once it took it for its own
+        self.assertNotIn("folded aaaa1111", (out or {}).get("systemMessage", ""))
+        self.assertNotIn("continues session aaaa1111", json.dumps(out or {}))
+        self.assertEqual([w["session"] for w in ctxtree.folds_waiting(now=self.now + 130)], ["aaaa1111"])
+
+    def test_an_old_fold_is_not_dropped_by_a_clear_that_cannot_say_which_session_it_cleared(self):
+        s = ctxtree.Session(self.path)
+        ctxtree.fold_for_clear(s, APP, now=self.now, note="NOW: finish the tray icon.")
+        new = os.path.join(self.where, "new66666.jsonl")
+        clear = {"hook_event_name": "SessionStart", "source": "clear", "session_id": "new66666", "cwd": APP,
+                 "transcript_path": new}
+        out = ctxtree.hook(clear, now=self.now + 30 * 3600)  # no log yet and no process named: it cannot tell
+        self.assertTrue(os.path.exists(ctxtree.fold_file(APP)))  # so the fold is kept, and the session told of it
+        self.assertIn("aaaa1111", out["systemMessage"])
+        self.assertIn("pick up the fold", out["systemMessage"])
+        context = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(ctxtree.fold_mark(APP)["opening"], context)
+        self.assertIn("NOW: finish the tray icon.", context)
+        # the fresh session's first turn is written: its log now names the session it cleared, and the fold is spent
+        write_session(new, [{"type": "derived-from", "v": 1, "sessionId": "new66666",
+                             "sessions": [{"type": "claude_code_session", "id": "aaaa1111", "via": "clear"}]},
+                            human("carry on", 2000), says("n1", "Done.", 2001)])
+        ended = {"hook_event_name": "Stop", "transcript_path": new, "session_id": "new66666", "cwd": APP}
+        self.assertIsNone(ctxtree.hook(ended, now=self.now + 31 * 3600))
+        self.assertFalse(os.path.exists(ctxtree.fold_file(APP)))
+        self.assertEqual(ctxtree.folds_waiting(now=self.now + 31 * 3600), [])
 
     def test_a_fold_not_picked_up_says_so_in_its_session_and_in_a_new_one(self):
         at = lambda m: ctxtree.when({"timestamp": ts(m)})  # the rows' own clock: the fold comes after the last of them
