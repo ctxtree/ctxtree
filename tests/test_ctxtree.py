@@ -3277,7 +3277,7 @@ class EraseText(unittest.TestCase):
             f.write("# Staging\n\nThe token is %s (from the wiki).\n" % self.KEY)
         # ctxtree's own: an opening, the words of a turn set aside, recall's index, titles, an archive of the session
         self.opening = os.path.join(ctxtree.state_dir(), "opening-eeee5555.md")
-        with open(self.opening, "w", encoding="utf-8") as f:
+        with open(self.opening, "w", encoding="utf-8", newline="\n") as f:  # the same bytes on every system
             f.write("## Map\n\nt2 · you: use this for staging: %s\n" % self.KEY)
         ctxtree.save_aside(self.sid, [{"lines": [3, 13], "why": "pasted %s by mistake" % self.KEY, "at": 5, "node": "t2"}])
         self.index = ctxtree.recall_cache(self.sid)
