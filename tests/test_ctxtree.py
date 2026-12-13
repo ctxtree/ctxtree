@@ -3240,6 +3240,279 @@ class Erase(unittest.TestCase):
             run(self.sid[:8], "t9", "no such turn", "--yes")
 
 
+class EraseText(unittest.TestCase):
+    """On the person's word one exact text (a key, a password) is taken out of every session on the machine and of
+    ctxtree's own files, wherever it spread: [erased] stands in its place, and every other word stays"""
+
+    KEY, LONG = Erase.KEY, Erase.LONG
+
+    def setUp(self):
+        from unittest import mock
+        Erase.setUp(self)  # one session that holds the key in a prompt, thinking, a command, its output, a subagent
+        self.tops = ctxtree.elsewhere_tops
+        env = mock.patch.dict(os.environ, {"XDG_DATA_HOME": os.path.join(self.dir.name, "XDG_DATA_HOME")})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDECODE", None)
+        # another project's session: the key came back there in a command's output, in what Claude Code noted of the
+        # project's instructions, and in the name of a branch
+        self.sid2 = "ffff6666-0000-4000-8000-000000000000"
+        folder2 = os.path.join(self.root, ctxtree.folder_key(WORK_APP))
+        os.makedirs(os.path.join(folder2, "memory"))
+        self.path2 = os.path.join(folder2, self.sid2 + ".jsonl")
+        self.rows2 = [
+            dict(human("why does staging refuse us?", 1), uuid="x1", sessionId=self.sid2, cwd=WORK_APP),
+            {"type": "attachment", "uuid": "x2", "timestamp": ts(1), "sessionId": self.sid2, "attachment": {
+                "type": "instructions", "content": "Project notes.\nSTAGING_TOKEN=%s\nNever commit it." % self.KEY}},
+            dict(use("y1", "v1", "Bash", {"command": "env | grep STAGING"}, 2), uuid="x3", sessionId=self.sid2),
+            dict(result("v1", "STAGING_TOKEN=" + self.KEY, 2), uuid="x4", sessionId=self.sid2,
+                 gitBranch="try/" + self.KEY),
+            dict(says("y2", "The token is set; the host is wrong.", 3), uuid="x5", sessionId=self.sid2),
+            dict(human("<command-name>/compact</command-name>", 4), uuid="x6", sessionId=self.sid2),
+            dict(human("fix the host then", 5), uuid="x7", sessionId=self.sid2),
+            dict(says("y3", "Fixed.", 6), uuid="x8", sessionId=self.sid2)]
+        write_session(self.path2, self.rows2)
+        self.note = os.path.join(folder2, "memory", "staging.md")  # Claude Code's notes on the project
+        with open(self.note, "w", encoding="utf-8") as f:
+            f.write("# Staging\n\nThe token is %s (from the wiki).\n" % self.KEY)
+        # ctxtree's own: an opening, the words of a turn set aside, recall's index, titles, an archive of the session
+        self.opening = os.path.join(ctxtree.state_dir(), "opening-eeee5555.md")
+        with open(self.opening, "w", encoding="utf-8") as f:
+            f.write("## Map\n\nt2 · you: use this for staging: %s\n" % self.KEY)
+        ctxtree.save_aside(self.sid, [{"lines": [3, 13], "why": "pasted %s by mistake" % self.KEY, "at": 5, "node": "t2"}])
+        self.index = ctxtree.recall_cache(self.sid)
+        os.makedirs(os.path.dirname(self.index))
+        with open(self.index, "w", encoding="utf-8") as f:
+            json.dump({"nodes": [{"node": "t2", "text": "use this for staging: " + self.KEY}]}, f)
+        with open(ctxtree.titles_file(), "w", encoding="utf-8") as f:
+            json.dump({self.sid: {"e1": "the staging token " + self.KEY}, "other": {"e1": "the dock badge"}}, f)
+        self.archive = ctxtree.keep(self.path)[0]["archive"]
+        # elsewhere: not Claude Code's logs and not ctxtree's. Named, and never changed
+        self.backup = os.path.join(self.dir.name, "file-history", "ab", "env.py@v1")
+        os.makedirs(os.path.dirname(self.backup))
+        self.settings = os.path.join(self.dir.name, "settings.json")
+        for name, body in ((self.backup, "TOKEN = '%s'\n" % self.KEY), (self.settings, json.dumps({"env": {"T": self.KEY}}))):
+            with open(name, "w", encoding="utf-8") as f:
+                f.write(body)
+        places = mock.patch.object(ctxtree, "elsewhere_tops", return_value=[self.dir.name])
+        places.start()
+        self.addCleanup(places.stop)
+        long_ago = time.time() - 3600  # none of it is being written now
+        for path in (self.path, self.path2, self.sub):
+            os.utime(path, (long_ago, long_ago))
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def reached(self):
+        """Every byte erase by text may change: all under the temporary home but the two files that are elsewhere"""
+        out = b""
+        for top, _, names in os.walk(self.dir.name):
+            for name in sorted(names):
+                full = os.path.join(top, name)
+                if full not in (self.backup, self.settings) and not full.endswith(".tar.gz"):
+                    out += self.read(full)
+        return out
+
+    def archived(self):
+        import tarfile
+        with tarfile.open(self.archive, "r:gz") as tar:
+            return b"".join(tar.extractfile(m).read() for m in tar if m.isfile())
+
+    def test_without_the_yes_it_says_where_the_text_is_and_writes_nothing(self):
+        before, packed = self.reached(), self.read(self.archive)
+        r = ctxtree.erase_text(self.KEY)
+        self.assertEqual((self.reached(), self.read(self.archive)), (before, packed))
+        self.assertEqual((r["done"], r["found"]), (False, True))
+        both = {x["session"]: x for x in r["sessions"]}
+        self.assertEqual(sorted(both), [self.sid, self.sid2])
+        self.assertEqual(both[self.sid]["nodes"], ["t2", "t3", "t4"])  # where it was pasted, and where it came back
+        self.assertEqual(both[self.sid]["beside"], 3)                  # the subagent's log, what names it, the output
+        self.assertEqual(both[self.sid2]["nodes"], ["t1"])
+        self.assertEqual((r["thinking"], r["history"], r["archives"], r["left"]), (1, 1, 1, 1))
+        self.assertEqual(r["loose"], 2)                                # the pasted text, the project's notes
+        self.assertEqual(sorted(r["elsewhere"]), sorted([self.backup, self.settings]))
+        said = ctxtree.say_erase_text(r)
+        self.assertNotIn(self.KEY, said)                               # it never says the text itself
+        self.assertIn("This would erase that text (%d characters" % len(self.KEY), said)
+        self.assertIn("eeee5555", said)
+        self.assertIn("t2, t3, t4", said)
+        self.assertIn("change it where it was issued", said)
+        self.assertIn("erase --text --yes", said)
+        self.assertIn("not changed", said)
+
+    def test_with_the_yes_the_text_is_gone_wherever_it_reaches_and_every_other_word_stays(self):
+        shape = [ctxtree.erase_shape(ctxtree.Session(p)) for p in (self.path, self.path2)]
+        sizes = {p: os.path.getsize(p) for p in (self.path, self.path2, self.sub, self.history, self.paste, self.output,
+                                                 self.note)}
+        elsewhere = (self.read(self.backup), self.read(self.settings))
+        written = {p: os.path.getmtime(p) for p in (self.path, self.path2, self.sub)}
+        r = ctxtree.erase_text(self.KEY, yes=True)
+        self.assertTrue(r["done"])
+        # an old log keeps its time: which session of a folder is the newest is told by it
+        self.assertEqual({p: os.path.getmtime(p) for p in written}, written)
+        key = self.KEY.encode()
+        self.assertEqual(self.reached().count(key), 1)   # the one row that names it as its branch: left, and counted
+        self.assertEqual(r["left"], 1)
+        self.assertNotIn(key, self.archived())           # ctxtree's own archive of the session
+        self.assertEqual((self.read(self.backup), self.read(self.settings)), elsewhere)  # named, and not changed
+        self.assertEqual(sorted(r["elsewhere"]), sorted([self.backup, self.settings]))
+        for path, size in sizes.items():                 # each file as long as it was: nothing after a row has moved
+            self.assertEqual(os.path.getsize(path), size, path)
+        for path, rows in ((self.path, self.rows), (self.path2, self.rows2)):
+            lines = self.read(path).splitlines()
+            self.assertEqual(len(lines), len(rows))
+            self.assertTrue(all(isinstance(json.loads(x), dict) for x in lines))
+        self.assertEqual([ctxtree.erase_shape(ctxtree.Session(p)) for p in (self.path, self.path2)], shape)
+        s = ctxtree.Session(self.path)
+        t2 = s.turns[1]
+        self.assertEqual(t2.words, "use this for staging: The staging database password is [erased], and it was "
+                                   "pasted here by mistake.")  # the rest of the message is as it was typed
+        rows = [json.loads(x) for x in self.read(self.path).splitlines()]
+        self.assertEqual(rows[5]["message"]["content"], [{"type": "text", "text": "[erased]"}])  # the thinking, whole
+        self.assertEqual(rows[5]["message"]["usage"], self.rows[5]["message"]["usage"])
+        self.assertEqual(rows[6]["message"]["content"][0]["input"],
+                         {"command": "echo [erased] | psql && git commit -m staging", "timeout": 5000})
+        self.assertEqual(rows[13], self.rows[13])        # Claude Code's own record of its tools: untouched
+        other = [json.loads(x) for x in self.read(self.path2).splitlines()]
+        self.assertEqual(other[1]["attachment"]["content"], "Project notes.\nSTAGING_TOKEN=[erased]\nNever commit it.")
+        self.assertEqual(other[3]["gitBranch"], "try/" + self.KEY)
+        self.assertEqual(other[3]["message"]["content"][0]["content"], "STAGING_TOKEN=[erased]")
+        self.assertIn(b"200 OK for [erased]", self.read(self.sub))
+        with open(self.meta, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["description"].strip(), "check [erased]")
+        self.assertEqual(self.read(self.output).decode().strip(), "connected with [erased]")
+        self.assertEqual(self.read(self.other_output), b"another turn's output")
+        self.assertIn(b"The token is [erased]", self.read(self.note))
+        history = [json.loads(x) for x in self.read(self.history).splitlines()]
+        self.assertEqual(len(history), 3)
+        self.assertEqual(history[2]["display"], "use this for staging: something else")
+        self.assertIn("[erased]", self.read(self.paste).decode())
+        self.assertEqual(self.read(self.opening), b"## Map\n\nt2 \xc2\xb7 you: use this for staging: [erased]\n")
+        self.assertEqual(ctxtree.load_aside(self.sid)[0]["why"], "pasted [erased] by mistake")
+        self.assertFalse(os.path.exists(self.index))     # recall's index: made again from the log when next asked
+        with open(ctxtree.titles_file(), encoding="utf-8") as f:
+            titles = json.load(f)
+        self.assertEqual(titles[self.sid]["e1"], "the staging token [erased]")
+        self.assertEqual(titles["other"], {"e1": "the dock badge"})
+        said = ctxtree.say_erase_text(r)
+        self.assertNotIn(self.KEY, said)
+        self.assertIn("Erased that text", said)
+        self.assertIn("1 row still holds it in a field that names the row", said)
+        again = ctxtree.erase_text(self.KEY, yes=True)   # and a second run has nothing left to do
+        self.assertEqual((again["rows"], again["files"], again["own"], again["archives"], again["history"]),
+                         (0, [], [], 0, 0))
+        self.assertIn("is in none of Claude Code's logs here", ctxtree.say_erase_text(again))
+
+    def test_a_text_in_another_shape_in_the_file_is_found_as_json_writes_it(self):
+        text = 'päss "wörd"\\n9'  # letters beyond ASCII, quotes, a backslash: no run of it is plain
+        rows = self.rows2 + [dict(says("y4", "it is " + text + " now", 7), uuid="x9", sessionId=self.sid2)]
+        with open(self.path2, "w", encoding="utf-8") as f:   # one row written with those letters escaped, one kept
+            f.write("".join(json.dumps(e, ensure_ascii=(i % 2 == 0)) + "\n" for i, e in enumerate(rows)))
+            f.write(json.dumps(dict(says("y5", "and again " + text, 8), uuid="x10", sessionId=self.sid2),
+                               ensure_ascii=False) + "\n")
+        ctxtree.save_aside(self.sid2, [{"lines": [1, 2], "why": "said " + text, "at": 5, "node": "t1"}])
+        r = ctxtree.erase_text(text, yes=True)
+        self.assertEqual(r["sessions"][0]["rows"], 2)
+        after = [json.loads(x) for x in self.read(self.path2).splitlines()]
+        self.assertEqual(after[8]["message"]["content"][0]["text"], "it is [erased] now")
+        self.assertEqual(after[9]["message"]["content"][0]["text"], "and again [erased]")
+        self.assertEqual(ctxtree.load_aside(self.sid2)[0]["why"], "said [erased]")
+
+    def test_a_log_that_would_read_as_other_turns_without_the_text_is_left_and_said(self):
+        before = self.read(self.path2)
+        r = ctxtree.erase_text("command-name", yes=True)  # what tells a command's turn from one the person typed
+        self.assertEqual(self.read(self.path2), before)
+        self.assertEqual(r["refused"], [self.path2])
+        self.assertIn("would read as other turns", ctxtree.say_erase_text(r))
+
+    def test_a_short_text_is_refused_and_none_is_taken_from_the_command_line(self):
+        for text in ("short", "   abc   ", ""):
+            with self.assertRaises(ValueError):
+                ctxtree.erase_text(text)
+        before = self.reached()
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["erase", "--text", self.KEY, "--yes"])
+        self.assertIn("never given on the command line", str(stop.exception))
+        self.assertEqual(self.reached(), before)
+
+    def piped(self, argv, text):
+        from unittest import mock
+        stdin = mock.Mock(isatty=lambda: False, buffer=io.BytesIO(text.encode("utf-8")))
+        with mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = ctxtree.main(argv)
+        return code, out.getvalue()
+
+    def test_the_command_takes_the_text_from_a_pipe_and_never_prints_it(self):
+        before = self.reached()
+        code, said = self.piped(["erase", "--text"], self.KEY + "\n")  # the line's end is the pipe's, not the text's
+        self.assertEqual((code, self.reached()), (0, before))
+        self.assertIn("This would erase that text", said)
+        self.assertNotIn(self.KEY, said)
+        code, said = self.piped(["erase", "--text", "--yes"], self.KEY + "\n")
+        self.assertIn("Erased that text", said)
+        self.assertNotIn(self.KEY, said)
+        self.assertEqual(self.reached().count(self.KEY.encode()), 1)
+
+    def test_at_a_prompt_the_text_is_asked_for_once_and_not_shown_and_the_run_goes_on_when_told(self):
+        from unittest import mock
+        for answer, gone in (("no", False), ("erase", True)):
+            stdin = mock.Mock(isatty=lambda: True)
+            with mock.patch.object(sys, "stdin", stdin), mock.patch("getpass.getpass", return_value=self.KEY) as asked, \
+                    mock.patch("builtins.input", return_value=answer), contextlib.redirect_stdout(io.StringIO()) as out:
+                ctxtree.main(["erase", "--text"])
+            self.assertEqual(asked.call_count, 1)
+            self.assertNotIn(self.KEY, out.getvalue())
+            self.assertEqual("Erased that text" in out.getvalue(), gone)
+            self.assertEqual(self.reached().count(self.KEY.encode()) == 1, gone)
+
+    def test_runwatch_is_asked_to_forget_each_session_and_a_session_still_written_is_named(self):
+        from unittest import mock
+        os.utime(self.path2, None)  # written just now
+        events = os.path.join(os.path.dirname(ctxtree.state_dir()), "runwatch", "events.jsonl")  # its own record
+        os.makedirs(os.path.dirname(events))
+        with open(events, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"session_id": self.sid, "last_assistant_message": "It was: " + self.KEY}) + "\n")
+        self.tops_ = [self.dir.name, os.path.dirname(events)]
+        with mock.patch.object(ctxtree, "runwatch_exe", return_value="/bin/runwatch"), \
+                mock.patch.object(ctxtree, "elsewhere_tops", return_value=self.tops_), \
+                mock.patch.object(ctxtree, "runwatch_forget", return_value=True) as forget:
+            dry = ctxtree.erase_text(self.KEY)
+            self.assertEqual(forget.call_count, 0)
+            self.assertNotIn(events, dry["elsewhere"])  # it will be asked to forget: not called another's to deal with
+            self.assertIn("would be cleared too", ctxtree.say_erase_text(dry))
+            r = ctxtree.erase_text(self.KEY, yes=True)
+        self.assertIn(events, r["elsewhere"])           # this runwatch forgot nothing: what it still holds is named
+        self.assertEqual(sorted(c.args[0] for c in forget.call_args_list), [self.sid, self.sid2])
+        self.assertEqual(r["forgot"], [self.sid, self.sid2])
+        self.assertEqual(dry["running"], [self.sid2])
+        said = ctxtree.say_erase_text(r)
+        self.assertIn("runwatch's own record of each of those sessions is cleared too", said)
+        self.assertIn("Still being written: ffff6666", said)
+
+    def test_a_folder_elsewhere_with_a_great_many_files_is_read_only_so_far_and_named(self):
+        from unittest import mock
+        work = os.path.join(self.dir.name, "jobs")  # a job's working files: thousands of them on a real machine
+        os.makedirs(os.path.join(work, "tmp"))
+        for k in range(5):
+            with open(os.path.join(work, "tmp", "f%d.log" % k), "w", encoding="utf-8") as f:
+                f.write("built with %s" % self.KEY if k == 4 else "built")
+        with mock.patch.object(ctxtree, "ERASE_LOOK", 3):
+            r = ctxtree.erase_text(self.KEY)
+        self.assertEqual(r["unread"], [work])
+        self.assertEqual(sorted(r["elsewhere"]), sorted([self.backup, self.settings]))  # the others, read as before
+        self.assertIn("Not read through", ctxtree.say_erase_text(r))
+        whole = ctxtree.erase_text(self.KEY)
+        self.assertEqual((whole["unread"], len(whole["elsewhere"])), ([], 3))
+
+    def test_the_other_places_it_looks_in_are_claude_codes_folder_other_tools_and_the_shells(self):
+        tops = self.tops()  # the list as it stands on a machine: looked in, named, never changed
+        self.assertEqual(tops[0], self.dir.name)                       # the rest of Claude Code's own folder
+        self.assertIn(os.path.join(os.path.dirname(ctxtree.state_dir()), "runwatch"), tops)
+        self.assertIn(os.path.expanduser("~/.bash_history"), tops)
+
+
 class EraseLive(unittest.TestCase):
     """An interactive session's log as Claude Code 2.1.340 writes it (the trial of 2026-12-09): the turn's rows sit
     among Claude Code's record of itself, a subagent hands back in a later turn, a background command reports later
