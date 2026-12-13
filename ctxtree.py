@@ -1113,14 +1113,20 @@ def module_hook(event, now=None):
     as it always did."""
     now, path = now or time.time(), str(event.get("transcript_path") or "")
     sid = str(event.get("session_id") or os.path.basename(path)[:-len(".jsonl")])
-    if not fold_compactions() or not sid:
+    if not sid:
         return None
     if event.get("hook_event_name") in ("session.start", "turn.complete"):
         # said anew each time, with the process where Claude Code names it: a session can be taken up later by a
-        # Claude Code where this module is not loaded, and must not go on saying that it folds (folds_in_place)
+        # Claude Code where this module is not loaded, and must not go on saying that it folds (folds_in_place).
+        # Noted where compactions don't fold too: `ctxtree health` then says whether the module is loaded there,
+        # before anyone switches the fold on and finds it is not
         pid = os.environ.get("CLAUDE_PID") or ""
         inplace_note(sid, ready=int(now), pid=int(pid) if pid.isdigit() else None)
+        if not fold_compactions():
+            return None
         return dict({"compact": "fold"}, **({"fold_at": fold_at()} if fold_at() else {}))
+    if not fold_compactions():
+        return None
     if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
         return {"skip": "ctxtree folds this conversation in place of a summary, so none is computed ahead of time"}
     if not os.path.exists(path):
@@ -2803,14 +2809,19 @@ def status_of(path, level, now=None):
 
 def hook(event, now=None):
     """What the plugin's hooks say, if anything (hook_says), and beside it, in a Claude Code that began before
-    ctxtree's hooks last changed, a word about that (stale_word). When the hooks last changed is noted at each call."""
+    ctxtree's hooks last changed, a word about that (stale_word); and under a marketplace install older than the
+    newest on the machine, a word about that (old_word). When the hooks last changed is noted at each call."""
     now = now or time.time()
     out = hook_says(event, now)
     if event.get("hook_event_name") == "UserPromptSubmit":
         return out  # an older plugin's call as a message is sent: nothing is read, written or said there
     try:
         hooks_changed(now)
-        return with_word(out, stale_word(event, now))
+        out = with_word(out, stale_word(event, now))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    try:
+        return with_word(out, old_word(event, now))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return out
 
@@ -2913,7 +2924,21 @@ def process_of(sid):
 READY_SLACK = 120  # seconds between the hooks module's word at a session's start and the start hook's note of it
 
 
-def folds_in_place(sid, now=None):
+def module_spoke(sid, pid):
+    """When the plugin's hooks module last said it is loaded in a session, as far as that still holds for the process
+    that runs it now (`pid`, None where that isn't known: its last word then stands); None if it has not, or said
+    so in another process, or before the session started again in this one"""
+    mark = inplace(sid)
+    ready = mark.get("ready")
+    if ready and pid is not None and mark.get("pid"):
+        if pid != mark["pid"]:
+            ready = None  # it runs in another process than the one the module spoke in
+    elif ready and pid is not None and ready < (ran_note(pid).get("at") or 0) - READY_SLACK:
+        ready = None  # the session started again in this process after the module last spoke, and it said nothing
+    return ready or None
+
+
+def folds_in_place(sid, now=None, pid=None):
     """Whether a compaction of a session leaves its fold, and what is in the way if not: (True, None), or (False,
     why). "config-off": `compact = fold` is not set. "hooks-stale": its Claude Code began before ctxtree's hooks last
     changed, so the hooks module that folds is not the one it runs, or not loaded at all: /exit and `claude --resume`
@@ -2922,19 +2947,208 @@ def folds_in_place(sid, now=None):
     its process where Claude Code names it. So a session taken up since by another Claude Code, where the module did
     not speak, no longer says that it folds: a /compact there would leave Claude Code's summary. Only on what is
     known: where the process that runs a session can't be told (no note of it, or a system that can't say which
-    processes run), the module's last word stands."""
+    processes run), the module's last word stands. `pid`: the process that runs it, where the caller knows."""
     if not fold_compactions():
         return False, "config-off"
-    mark, pid = inplace(sid), process_of(sid)
-    ready = mark.get("ready")
-    if ready and pid is not None and mark.get("pid"):
-        if pid != mark["pid"]:
-            ready = None  # it runs in another process than the one the module spoke in
-    elif ready and pid is not None and ready < (ran_note(pid).get("at") or 0) - READY_SLACK:
-        ready = None  # the session started again in this process after the module last spoke, and it said nothing
-    if ready:
+    pid = process_of(sid) if pid is None else pid
+    if module_spoke(sid, pid):
         return True, None
     return False, "hooks-stale" if pid is not None and hooks_stale(pid, now) else "not-ready"
+
+
+def plugins_dir():
+    """Where Claude Code's plugin manager keeps what it installed: beside its projects (~/.claude/plugins)"""
+    return os.path.join(os.path.dirname(ROOT), "plugins")
+
+
+A_VERSION = re.compile(r"\d+(?:\.\d+){1,3}")
+
+
+def version_key(v):
+    """A version's numbers, to tell the later of two: 0.3.10 is after 0.3.9"""
+    return tuple(int(n) for n in re.findall(r"\d+", str(v))[:4])
+
+
+def plugin_installs():
+    """ctxtree as Claude Code's plugin manager holds it on this machine, where it was installed from a marketplace:
+    {"name": "ctxtree@<marketplace>", "installed": the version switched on (installed_plugins.json; the newest, if
+    it is switched on in more than one scope), "newest": the newest of that, those downloaded (the plugin cache)
+    and the one the marketplace's clone lists, "updated": when the one switched on last changed}. All None where
+    there is no such install (a checkout linked in as a plugin, pip or npm alone) or the list can't be read: nothing
+    is claimed. A Claude Code runs the version it began with, so one older than "updated" still runs the one before;
+    and a newer one on the machine is not run until `claude plugin update` switches it on (and then only by a
+    Claude Code that begins after)."""
+    none = {"name": None, "installed": None, "newest": None, "updated": None}
+    try:
+        with open(os.path.join(plugins_dir(), "installed_plugins.json"), encoding="utf-8") as f:
+            listed = json.load(f)["plugins"]
+        name = next(k for k in listed if k.split("@")[0] == "ctxtree")
+        rows = listed[name] if isinstance(listed[name], list) else [listed[name]]
+        row = max((r for r in rows if isinstance(r, dict) and A_VERSION.fullmatch(str(r.get("version") or ""))),
+                  key=lambda r: version_key(r["version"]))
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, AttributeError):
+        return none
+    market, found = name.partition("@")[2], [row["version"]]
+    for d in glob.glob(os.path.join(glob.escape(os.path.join(plugins_dir(), "cache", market, "ctxtree")), "*")):
+        if A_VERSION.fullmatch(os.path.basename(d)) and os.path.isdir(d):
+            found.append(os.path.basename(d))
+    try:
+        with open(os.path.join(plugins_dir(), "marketplaces", market, ".claude-plugin", "marketplace.json"),
+                  encoding="utf-8") as f:
+            found += [str(x["version"]) for x in json.load(f)["plugins"] if isinstance(x, dict)
+                      and x.get("name") == "ctxtree" and A_VERSION.fullmatch(str(x.get("version") or ""))]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    updated = when({"timestamp": row.get("lastUpdated")})
+    return {"name": name, "installed": row["version"], "newest": max(found, key=version_key),
+            "updated": int(updated) if updated else None}
+
+
+LISTED_SLACK = 120  # seconds a process may have begun after Claude Code's own list says its session did
+
+
+def live_sessions():
+    """The Claude Code sessions running on this machine now, by process: {pid: {"session", "cwd", "claude": Claude
+    Code's version, "began": when the process did}}. From Claude Code's own list of them (sessions/<pid>.json beside
+    its projects, as 2.1.337 to 2.1.340 keep it: no documented file, so it is read for these few things and nothing
+    rests on it alone), each checked to be a process still running and not a later one given the same number; and
+    from the notes ctxtree's hooks keep of the session a process runs (ran), for one that list doesn't hold. Where
+    the system can't say when a process began (Windows), Claude Code's list is taken at its word."""
+    out = {}
+    for f in glob.glob(os.path.join(glob.escape(os.path.join(os.path.dirname(ROOT), "sessions")), "*.json")):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                r = json.load(fh)
+            pid, sid, started = int(r["pid"]), str(r["sessionId"]), float(r.get("startedAt") or 0) / 1000
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        began = process_began(pid)
+        if os.name == "nt":
+            began = started or None
+        elif began is None or (started and began > started + LISTED_SLACK):
+            continue
+        out[pid] = {"session": sid, "cwd": r["cwd"] if isinstance(r.get("cwd"), str) else None,
+                    "claude": r["version"] if isinstance(r.get("version"), str) else None, "began": began}
+    for f in glob.glob(os.path.join(state_dir(), "ran-*.json")):
+        pid = os.path.basename(f)[len("ran-"):-len(".json")]
+        note = ran_note(pid)
+        if not pid.isdigit() or int(pid) in out or not note.get("session"):
+            continue
+        began = process_began(pid)
+        if began is not None and began <= (note.get("at") or 0) + 60:  # still running, and the same process
+            out[int(pid)] = {"session": str(note["session"]), "cwd": None, "claude": None, "began": began}
+    return out
+
+
+def health(sessions=(), pid=None, now=None):
+    """Whether ctxtree is hooked up in the sessions Claude Code runs on this machine now (live_sessions), or in those
+    named (by id, or 6 or more characters of its start); one row each, for a check to read in place of ctxtree's
+    state files. `pid`, with one session named: the Claude Code process that runs it, where the caller knows it
+    (a process no hook of ctxtree's has spoken in is not known here otherwise, unless Claude Code lists it). A row:
+
+    "session", "cwd", "window" (tokens, None with no log yet), "pid" (None: no Claude Code is known to run it),
+    "began" (when that process did), "claude" (Claude Code's version, where it lists it);
+    "hooks": "current" or "stale" (the process began before ctxtree's hooks last changed, "hooks_changed", and runs
+    the ones it began with), None where either time isn't known;
+    "start_hook", "stop_hook": when the plugin's start hook and turn-end hook last ran for it in that process;
+    "module": when the hooks module last said it is loaded there (None: it has not, in this process). Each is noted
+    by ctxtree 0.3.2 and later: an older one's hooks leave them None;
+    "runs": the ctxtree those hooks call, "version": the one answering now, "installed", "newest", "update" (what to
+    type when a newer one is on the machine and not switched on): plugin_installs;
+    "config": what is set ("compact", "fold_at"); "compact", "compact_why", "fold_at": as `status --json` gives them;
+    "folded", "folded_tokens": its last fold in place and about what that left;
+    "problems": what is wrong, each fixed by what `ctxtree health` says beside it, and "ok": none.
+      "not-running"     no Claude Code is known to run it (asked for by name)
+      "hooks-stale"     see "hooks": /exit, then `claude --resume <id>`
+      "update-waiting"  a newer ctxtree is on the machine and not switched on: "update", then restart each session
+      "old-version"     its Claude Code runs an older ctxtree than the one switched on (by what its hooks say they
+                        are, else because it began before "updated"): /exit, then `claude --resume <id>`
+      "no-module"       a turn ended there (the turn-end hook ran) and the hooks module has never spoken in that
+                        process, which runs today's hooks and version: it does not run plugins' hooks modules
+    `compact = fold` not being set is no problem: it is a choice, and "compact_why" says "config-off"."""
+    now = now or time.time()
+    live, changed, installs = live_sessions(), hooks_changed(now), plugin_installs()
+    behind = bool(installs["installed"]) and version_key(installs["installed"]) < version_key(installs["newest"])
+    asked = []
+    for name in sessions:
+        path = find_session(name)
+        sid = os.path.basename(path)[:-len(".jsonl")] if path else \
+            next((v["session"] for v in live.values() if len(name) >= 6 and v["session"].startswith(name)), None)
+        if not sid:
+            sys.exit("No single session matches %r; give 6 or more characters of its id, or its path" % name)
+        of = [p for p, v in live.items() if v["session"] == sid]
+        asked.append((sid, pid if pid is not None and len(sessions) == 1 else
+                      max(of, key=lambda p: live[p]["began"] or 0) if of else None))
+    rows = []
+    for sid, pid in asked if sessions else sorted(((v["session"], p) for p, v in live.items()),
+                                                    key=lambda x: -(live[x[1]]["began"] or 0)):
+        info, path = live.get(pid) or {}, find_session(sid)
+        last = tail(path) if path else {}
+        began = info["began"] if info.get("session") == sid else process_began(pid) if pid is not None else None
+        note = ran_note(pid) if pid is not None else {}
+        note = note if note.get("session") == sid else {}
+        mark = inplace(sid)
+        module = module_spoke(sid, pid) if pid is not None else None
+        runs = note.get("v")
+        hooks = None if began is None or changed is None else "stale" if began < changed else "current"
+        folds, why = folds_in_place(sid, now, pid)
+        problems = ["not-running"] if pid is None else []
+        if hooks == "stale":
+            problems.append("hooks-stale")
+        if behind:
+            problems.append("update-waiting")
+        if pid is not None and installs["installed"] and (
+                version_key(runs) < version_key(installs["installed"]) if runs else
+                began is not None and installs["updated"] is not None and began < installs["updated"]):
+            problems.append("old-version")
+        # loaded is for as long as the process runs: once the module has spoken there, a turn it stayed quiet at
+        # (one interrupted, or ended by an error) is no sign that it is gone
+        if pid is not None and note.get("stop") and not module \
+                and "hooks-stale" not in problems and "old-version" not in problems:
+            problems.append("no-module")
+        rows.append({
+            "session": sid, "cwd": info.get("cwd") or last.get("cwd") or None, "window": last.get("window"),
+            "pid": pid, "began": int(began) if began else None, "claude": info.get("claude"),
+            "hooks": hooks, "hooks_changed": int(changed) if changed else None,
+            "start_hook": note.get("start"), "stop_hook": note.get("stop"), "module": module,
+            "runs": runs, "version": __version__, "installed": installs["installed"], "newest": installs["newest"],
+            "update": "claude plugin update %s" % installs["name"] if behind else None,
+            "config": {"compact": "fold" if fold_compactions() else None, "fold_at": fold_at() or None},
+            "compact": "fold" if folds else None, "compact_why": why, "fold_at": (fold_at() or None) if folds else None,
+            "folded": mark.get("folded"), "folded_tokens": mark.get("tokens"),
+            "problems": problems, "ok": not problems})
+    return rows
+
+
+def health_said(r, now=None):
+    """One session's health as `ctxtree health` prints it: what a compaction does there, a line of what is known of
+    its Claude Code and of ctxtree's hooks in it, then a line for each thing wrong, with what to type"""
+    now, again = now or time.time(), "/exit, then `claude --resume %s`" % r["session"]
+
+    def seen(t):
+        return ago(now - t) if t else "not seen"
+
+    lines = ["%s  %-16s  %-6s  %s" % (
+        r["session"][:8], os.path.basename(r["cwd"] or "?")[:16], "ok" if r["ok"] else "NOT OK",
+        "folds in place%s" % (" past %dk" % (r["fold_at"] // 1000) if r["fold_at"] else "") if r["compact"]
+        else "a compaction summarizes (%s)" % r["compact_why"])]
+    if r["pid"] is not None:
+        lines.append("          pid %d, began %s%s  ·  hooks %s  ·  start hook %s, turn-end hook %s, module %s  ·  ctxtree %s" % (
+            r["pid"], stamp(r["began"]), ", Claude Code %s" % r["claude"] if r["claude"] else "", r["hooks"] or "?",
+            seen(r["start_hook"]), seen(r["stop_hook"]), seen(r["module"]), r["runs"] or "?"))
+    for what in r["problems"]:
+        lines.append("          " + {
+            "not-running": "no Claude Code is known to run it now",
+            "hooks-stale": "its Claude Code began before ctxtree's hooks last changed (%s) and runs the ones it began "
+                           "with: %s" % (stamp(r["hooks_changed"]), again),
+            "update-waiting": "ctxtree %s is on this machine and not switched on (%s is): `%s`, then restart each "
+                              "session" % (r["newest"], r["installed"], r["update"]),
+            "old-version": "its Claude Code runs %s, the version it began with (%s is switched on): %s"
+                           % ("ctxtree %s" % r["runs"] if r["runs"] else "an older ctxtree", r["installed"], again),
+            "no-module": "a turn ended there and the plugin's hooks module has not spoken: this Claude Code%s does "
+                         "not run it, so a compaction there summarizes" % (" (%s)" % r["claude"] if r["claude"] else ""),
+        }[what])
+    return "\n".join(lines)
 
 
 STALE_AGAIN = 6 * 3600  # seconds: an old Claude Code hears that it is one at most this often
@@ -2969,6 +3183,64 @@ def stale_word(event, now):
                 "\"hooks-stale\"). If the user asks to fold, compact or clear this session, tell them first to "
                 "%s: the session is the same one, in a Claude Code that runs today's hooks."
                 % (stamp(began), stamp(changed), lost, again))}}
+
+
+OLD_AGAIN = 86400  # seconds: a machine hears that a newer ctxtree waits to be switched on at most this often
+
+
+def old_word(event, now):
+    """Under a marketplace install, said at a session's start when the ctxtree this Claude Code runs is older than
+    the newest on the machine (plugin_installs): nothing else says so, and a machine has sat a week on an old one.
+    A newer one that is not switched on: what to type to switch it on, at any start, for the machine at most every
+    OLD_AGAIN. One that is switched on, in a Claude Code that began before it was: to restart, when a session is
+    resumed, cleared or compacted there, for the process at most every STALE_AGAIN (and not on top of stale_word's
+    own word to restart). None for a ctxtree that is no marketplace install (a checkout linked in: nothing to update)."""
+    pid, sid = os.environ.get("CLAUDE_PID") or "", str(event.get("session_id") or "")
+    root, kept = os.environ.get("CLAUDE_PLUGIN_ROOT") or "", os.path.realpath(plugins_dir())
+    if event.get("hook_event_name") != "SessionStart" or not sid or not root:
+        return None
+    try:
+        if os.path.commonpath([os.path.realpath(root), kept]) != kept:
+            return None
+    except ValueError:  # on another drive
+        return None
+    installs = plugin_installs()
+    if not installs["installed"] or version_key(__version__) >= version_key(installs["newest"]):
+        return None
+    again = "/exit, then `claude --resume %s`" % sid
+    if version_key(installs["installed"]) < version_key(installs["newest"]):
+        keep = os.path.join(state_dir(), "update.json")
+        try:
+            with open(keep, encoding="utf-8") as f:
+                told = json.load(f)
+            told = told if isinstance(told, dict) else {}
+        except (OSError, ValueError):
+            told = {}
+        if told.get("newest") == installs["newest"] and now - (told.get("told") or 0) < OLD_AGAIN:
+            return None
+        with os.fdopen(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump({"newest": installs["newest"], "told": int(now)}, f)
+        update = "claude plugin update %s" % installs["name"]
+        return {"systemMessage": "ctxtree: ctxtree %s is on this machine and not switched on: this session runs %s. "
+                                 "`%s` switches it on, for each Claude Code that begins after: here, %s."
+                                 % (installs["newest"], __version__, update, again),
+                "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
+                    "This session runs ctxtree %s, and %s is on this machine, not switched on. If the user asks about "
+                    "ctxtree, folding or compaction, tell them first: `%s` in a terminal switches it on, and then %s."
+                    % (__version__, installs["newest"], update, again))}}
+    note = ran_note(pid) if pid.isdigit() else {}
+    if event.get("source") not in ("resume", "clear", "compact") or not pid.isdigit() \
+            or now - (note.get("told") or 0) < STALE_AGAIN:
+        return None
+    with os.fdopen(os.open(os.path.join(state_dir(), "ran-%s.json" % pid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+                   "w", encoding="utf-8") as f:
+        json.dump(dict(note, told=int(now)), f)
+    return {"systemMessage": "ctxtree: this Claude Code runs ctxtree %s, the version it began with, and %s is switched "
+                             "on since. %s, runs it." % (__version__, installs["installed"], again),
+            "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
+                "This Claude Code process runs ctxtree %s, the version it began with; %s is switched on since. If the "
+                "user asks to fold, compact or clear this session, tell them first to %s: the session is the same one, "
+                "in a Claude Code that runs the newer ctxtree." % (__version__, installs["installed"], again))}}
 
 
 def with_word(out, word):
@@ -3006,6 +3278,10 @@ def hook_says(event, now=None):
         was = ran(str(event.get("session_id") or ""), now)
     except (OSError, ValueError, TypeError):
         was = None
+    try:
+        hook_seen(event, now)
+    except (OSError, ValueError, TypeError):
+        pass
     if event.get("hook_event_name") == "Stop":
         try:
             return fold_tip(event, now)
@@ -3384,6 +3660,21 @@ def ran(sid, now):
     except OSError:
         pass
     return was or None
+
+
+def hook_seen(event, now):
+    """Noted of this Claude Code process as one of the plugin's classic hooks runs in it: that it ran ("start": at a
+    session's start; "stop": as a turn ended) and the ctxtree it called ("v"). `ctxtree health` reads it: a process
+    whose hooks are an older plugin's notes none of it. Beside what `ran` keeps, for the session it runs now."""
+    pid, sid = os.environ.get("CLAUDE_PID") or "", str(event.get("session_id") or "")
+    kind = {"SessionStart": "start", "Stop": "stop"}.get(event.get("hook_event_name"))
+    note = ran_note(pid) if pid.isdigit() else {}
+    if not kind or not sid or note.get("session") != sid:
+        return
+    keep = os.path.join(state_dir(), "ran-%s.json" % pid)
+    with os.fdopen(os.open(keep + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(dict(note, **{kind: int(now), "v": __version__}), f)
+    os.replace(keep + ".new", keep)
 
 
 FOLD_AGAIN = 1800  # seconds: in the folded session, a message after this long away hears again that the fold waits
@@ -4166,6 +4457,10 @@ def main(argv):
     p.add_argument("--days", type=int, default=30)
     p = sub.add_parser("folds", help="folds still waiting for their /clear, on this machine")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("health", help="whether ctxtree is hooked up in each session Claude Code runs here now")
+    p.add_argument("session", nargs="*", help="these sessions, not every one running")
+    p.add_argument("--pid", type=int, help="with one session: the Claude Code process that runs it, if you know it")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("report")
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--json", action="store_true")
@@ -4262,6 +4557,18 @@ def main(argv):
             print("%s  %s  folded %s, waiting for /clear in it%s" % (r["session"][:8], short(r["cwd"] or "?"),
                   ago(time.time() - r["folded_at"]), ("\n          NOW: " + one_line(r["now"], 110)) if r["now"] else ""))
         return 0
+    if a.verb == "health":
+        if a.pid is not None and len(a.session) != 1:
+            sys.exit("--pid goes with one session: the Claude Code process that runs it")
+        rows = health(a.session, pid=a.pid)
+        if a.json:  # the answer is in what is printed: a check reads "ok" and "problems"
+            print(json.dumps(rows))
+            return 0
+        if not rows:
+            print("No Claude Code session is running on this machine that ctxtree can see.")
+        for r in rows:
+            print(health_said(r))
+        return 0 if all(r["ok"] for r in rows) else 1
     if a.verb == "status":
         level = level_in_force(a.level)
         paths = [p for p in map(find_session, a.session) if p] if a.session else \
