@@ -16,10 +16,12 @@ with its newest messages whole after it. No `/clear`, no new session, no note to
 Stop there unless they want a fresh session anyway. If it says `"compact": null`, a compaction would summarize, and
 `"compact_why"` says what is in the way:
 
-- `"hooks-stale"`: this Claude Code began before ctxtree's hooks last changed and still runs the ones it began
-  with. Tell the user the better way first: `/exit`, then `claude --resume <this session's id>`. It is the same
-  session, in a Claude Code that folds in place and whose `/clear` knows what it cleared. If they would rather not
-  restart, go on with the steps below: the fold still carries over.
+- `"hooks-stale"`: this Claude Code started before ctxtree's hooks last changed and still runs the ones it started
+  with. Tell the user the better way first: type `/restart`, once no command or agent is running here (it stops
+  them). It runs Claude Code again where it is and keeps this session. On a Claude Code without `/restart`: `/exit`,
+  then `claude --resume <this session's id>`. Either way it is the same session, in a Claude Code that folds in
+  place and whose `/clear` knows what it cleared. If they would rather not restart, go on with the steps below: the
+  fold still carries over.
 - `"config-off"`: folding in place is not turned on (`ctxtree compact fold` turns it on; a running session takes it
   up when its next turn ends). Go on with the steps below.
 - `"not-ready"`: the plugin's hooks module has not said it is loaded here (a Claude Code too old to run one, or a

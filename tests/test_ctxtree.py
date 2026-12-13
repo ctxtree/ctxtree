@@ -4485,6 +4485,37 @@ class Health(unittest.TestCase):
         self.assertEqual((r["hooks"], r["problems"]), ("stale", ["hooks-stale"]))  # by when the list says it began
         self.assertEqual(ctxtree.health(now=self.now), [])  # and where it can say: 903 is not running, so not listed
 
+    def test_a_claude_code_restarted_in_place_runs_the_hooks_it_read_then(self):
+        # /restart runs Claude Code again in the same process: the system's start time for it stays, and Claude
+        # Code's own record of the session says when it started again, which is when it read its plugins' hooks
+        self.began(p901=self.now - 7200)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 3600)
+        self.listed(901, began=self.now - 7200)
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["hooks"], r["problems"]), ("stale", ["hooks-stale"]))
+        self.assertIn("`/restart`", ctxtree.health_said(r, self.now))      # the one word that does it, where it exists
+        self.listed(901, began=self.now - 600)                             # restarted ten minutes ago
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["began"], r["started"]), (int(self.now - 7200), int(self.now - 600)))
+        self.assertEqual((r["hooks"], r["problems"], r["ok"]), ("current", [], True))
+        self.assertEqual(self.hook("SessionStart", 901, source="resume"), {})  # and it is not told to restart again
+        self.assertEqual(ctxtree.status_of(self.path, "auto", now=self.now)["compact_why"], "not-ready")
+        self.assertEqual(int(ctxtree.hooks_loaded(901)), int(self.now - 600))
+        self.assertIsNone(ctxtree.hooks_loaded(999))                       # no such process
+
+    def test_a_record_from_before_the_process_began_is_not_this_claude_codes(self):
+        self.began(p901=self.now - 600)                                    # the number went to a later process
+        self.listed(901, began=self.now - 7200)
+        self.assertEqual(int(ctxtree.hooks_loaded(901)), int(self.now - 600))  # the later of the two, always
+
+    def test_a_restart_after_the_plugin_was_updated_runs_the_new_version(self):
+        self.began(p901=self.now - 3600)
+        self.listed(901, began=self.now - 60)                              # restarted a minute ago
+        self.installed("0.3.1", updated=self.now - 600)
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], [])
+        self.listed(901, began=self.now - 3600)                            # and one that was not
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], ["old-version"])
+
     def test_without_claude_codes_list_the_hooks_own_note_of_the_process_is_used(self):
         self.began(p901=self.now - 3600)
         self.hook("SessionStart", 901, source="startup", at=self.now - 3500)
