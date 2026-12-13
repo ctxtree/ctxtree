@@ -217,7 +217,17 @@ seconds: each compaction took about 55 ms, and Claude got the facts it no longer
 Claude Code's own summary, all three were right too, in 32 to 38 seconds: each compaction took 7 to 9 seconds. That
 is one small task, so it shows that work carries on across a fold, and little more. It needs a Claude Code that runs
 plugins' hooks modules: it worked on 2.1.327, 2.1.333 and 2.1.340, and 2.1.310 and older skip it and compact as they
-always did. `ctxtree status --json` says `"compact": "fold"` for a session it holds in.
+always did. `ctxtree status --json` says `"compact": "fold"` for a session it holds in, and for one it doesn't,
+`"compact_why"` says what is in the way: `config-off` (not turned on), `not-ready` (the hooks module has not said it
+is loaded there), or `hooks-stale`.
+
+**A Claude Code runs the hooks it began with.** It reads a plugin's hooks once, as it starts, and can run for days.
+One that began before ctxtree's hooks last changed has no fold in place (or an older one), and its `/clear` may not
+know which session it cleared. ctxtree says so when a session is resumed, cleared or compacted in such a Claude
+Code, at most once in six hours, with what to type: `/exit`, then `claude --resume <id>`: the same session, in a
+Claude Code that runs today's hooks. `ctxtree status` says it too. It knows by when the process began and when the
+text of the plugin's `hooks.json` or `register.ts` last changed on this machine; on Windows it can't read when a
+process began, and says nothing.
 
 **Keep a session past the day Claude Code deletes it.** Claude Code deletes a session's log 30 days after it was last
 written (`cleanupPeriodDays` in its settings), and its subagents' logs with it. `ctxtree keep` puts the newest session

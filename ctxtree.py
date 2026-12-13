@@ -1091,7 +1091,7 @@ def inplace(sid):
 def inplace_note(sid, **what):
     """Add to what is known of the fold in place in a session. A note that can't be written is let go: it must never
     cost a compaction its fold, or a hook its answer."""
-    m = dict(inplace(sid), **what)
+    m = {k: v for k, v in dict(inplace(sid), **what).items() if v is not None}
     try:
         with os.fdopen(os.open(inplace_file(sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
                        encoding="utf-8") as f:
@@ -1116,8 +1116,10 @@ def module_hook(event, now=None):
     if not fold_compactions() or not sid:
         return None
     if event.get("hook_event_name") in ("session.start", "turn.complete"):
-        if event.get("hook_event_name") == "session.start" or not inplace(sid).get("ready"):
-            inplace_note(sid, ready=int(now))
+        # said anew each time, with the process where Claude Code names it: a session can be taken up later by a
+        # Claude Code where this module is not loaded, and must not go on saying that it folds (folds_in_place)
+        pid = os.environ.get("CLAUDE_PID") or ""
+        inplace_note(sid, ready=int(now), pid=int(pid) if pid.isdigit() else None)
         return dict({"compact": "fold"}, **({"fold_at": fold_at()} if fold_at() else {}))
     if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
         return {"skip": "ctxtree folds this conversation in place of a summary, so none is computed ahead of time"}
@@ -2783,8 +2785,11 @@ def status_of(path, level, now=None):
            "fresh_tokens": None, "fresh_usd": None,
            "fold": next((x for x in folds_waiting(now) if x["session"] == os.path.basename(path)[:-len(".jsonl")]), None),
            # "fold": a compaction of this session (/compact) leaves its fold, not a summary: `compact = fold` is set
-           # and the plugin's hooks module said it is loaded there. None: a compaction summarizes, as Claude Code's do.
-           "compact": "fold" if fold_compactions() and inplace(os.path.basename(path)).get("ready") else None}
+           # and the plugin's hooks module said it is loaded there. None: a compaction summarizes, as Claude Code's
+           # do, and "compact_why" says what is in the way (folds_in_place)
+           "compact": None, "compact_why": None}
+    folds, out["compact_why"] = folds_in_place(out["session"], now)
+    out["compact"] = "fold" if folds else None
     # and the size past which it folds by itself at a turn's end there (None: only when a compaction comes)
     out["fold_at"] = (fold_at() or None) if out["compact"] else None
     if i["last"] + TTL <= now and i["window"] >= 20000:
@@ -2797,6 +2802,193 @@ def status_of(path, level, now=None):
 
 
 def hook(event, now=None):
+    """What the plugin's hooks say, if anything (hook_says), and beside it, in a Claude Code that began before
+    ctxtree's hooks last changed, a word about that (stale_word). When the hooks last changed is noted at each call."""
+    now = now or time.time()
+    out = hook_says(event, now)
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        return out  # an older plugin's call as a message is sent: nothing is read, written or said there
+    try:
+        hooks_changed(now)
+        return with_word(out, stale_word(event, now))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return out
+
+
+def process_began(pid):
+    """When a process started, in seconds since the epoch; None if it is not running, or where that can't be read
+    (Linux's /proc, else `ps`, which macOS has; not on Windows)"""
+    pid = str(pid)
+    if not pid.isdigit() or os.name == "nt":
+        return None
+    try:
+        with open("/proc/%s/stat" % pid, encoding="utf-8", errors="replace") as f:
+            ticks = int(f.read().rsplit(")", 1)[1].split()[19])  # starttime, in clock ticks since the system came up
+        with open("/proc/stat", encoding="utf-8") as f:
+            up = next(int(line.split()[1]) for line in f if line.startswith("btime "))
+        return up + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration, AttributeError):
+        pass
+    if os.path.isdir("/proc/self") or not shutil.which("ps"):
+        return None
+    try:
+        said = subprocess.run(["ps", "-o", "etime=", "-p", pid], capture_output=True, text=True, timeout=3).stdout
+        m = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", said.strip())  # [[days-]hours:]minutes:seconds
+        if m:
+            d, h, mi, sec = (int(x or 0) for x in m.groups())
+            return time.time() - (((d * 24 + h) * 60 + mi) * 60 + sec)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return None
+
+
+def hooks_changed(now=None):
+    """When the plugin's hooks last changed on this machine, or None where no plugin is found: the events Claude Code
+    calls it at (hooks/hooks.json) and its hooks module (hooks/register.ts). A Claude Code reads both once, as it
+    starts, and runs for days: one that began before this time still runs the hooks it began with. Told by the files'
+    text, not their dates: a plugin installed again unchanged, or a checkout and back, changed nothing. The time is
+    the files' own date when their text was first seen to differ, kept in ctxtree's state, so a command run outside
+    a hook (which is not told where the plugin is) answers from what the hooks last saw. The newest is kept: an older
+    copy of the plugin, still called by a Claude Code that began under it, does not take the time back. What the
+    date can't show: on the first look at a plugin whose files were all written at once (a fresh clone), a Claude
+    Code that began before that is taken for an old one, though its hooks may be these."""
+    now, keep = now or time.time(), os.path.join(state_dir(), "hooks.json")
+    try:
+        with open(keep, encoding="utf-8") as f:
+            seen = json.load(f)
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    at = seen.get("at") if isinstance(seen.get("at"), (int, float)) else None
+    beside = os.path.dirname(os.path.abspath(__file__))
+    root = next((r for r in (os.environ.get("CLAUDE_PLUGIN_ROOT"), seen.get("root"), beside, os.path.join(beside, "plugin"))
+                 if r and os.path.exists(os.path.join(str(r), "hooks", "hooks.json"))), None)
+    if not root:
+        return at
+    text, newest = hashlib.sha256(), 0
+    for name in ("hooks.json", "register.ts"):
+        try:
+            with open(os.path.join(root, "hooks", name), "rb") as f:
+                text.update(f.read().replace(b"\r\n", b"\n") + b"\0")
+            newest = max(newest, os.path.getmtime(os.path.join(root, "hooks", name)))
+        except OSError:
+            text.update(b"\0")
+    sig = text.hexdigest()[:16]
+    if at is not None and (sig == seen.get("sig") or newest <= at):
+        return at
+    at = min(now, newest) if newest else now
+    try:
+        with os.fdopen(os.open(keep + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump({"sig": sig, "at": at, "root": str(root)}, f)
+        os.replace(keep + ".new", keep)
+    except OSError:
+        pass
+    return at
+
+
+def hooks_stale(pid, now=None):
+    """Whether a Claude Code process began before ctxtree's hooks last changed: it runs the hooks it began with"""
+    began, changed = process_began(pid), hooks_changed(now)
+    return began is not None and changed is not None and began < changed
+
+
+def process_of(sid):
+    """The Claude Code process that runs a session now, as far as can be told: the one this command runs in, if it is
+    that session's; else the one ctxtree's hooks noted for it last (ran) that is still running. Its pid, or None."""
+    me, pid = os.environ.get("CLAUDE_CODE_SESSION_ID") or "", os.environ.get("CLAUDE_PID") or ""
+    if pid.isdigit() and me and me == sid:
+        return int(pid)
+    at, found = 0, None
+    for f in glob.glob(os.path.join(state_dir(), "ran-*.json")):
+        pid = os.path.basename(f)[len("ran-"):-len(".json")]
+        note = ran_note(pid)
+        noted = note.get("at") if isinstance(note.get("at"), (int, float)) else 0
+        if pid.isdigit() and note.get("session") == sid and noted > at:
+            began = process_began(pid)
+            if began is not None and began <= noted + 60:  # still running, and no later process given the same number
+                at, found = noted, int(pid)
+    return found
+
+
+READY_SLACK = 120  # seconds between the hooks module's word at a session's start and the start hook's note of it
+
+
+def folds_in_place(sid, now=None):
+    """Whether a compaction of a session leaves its fold, and what is in the way if not: (True, None), or (False,
+    why). "config-off": `compact = fold` is not set. "hooks-stale": its Claude Code began before ctxtree's hooks last
+    changed, so the hooks module that folds is not the one it runs, or not loaded at all: /exit and `claude --resume`
+    get it. "not-ready": the module has not said it is loaded there (a Claude Code that runs no hooks modules, or a
+    session that has not started under one). The module says so at a session's start and at each turn's end, with
+    its process where Claude Code names it. So a session taken up since by another Claude Code, where the module did
+    not speak, no longer says that it folds: a /compact there would leave Claude Code's summary. Only on what is
+    known: where the process that runs a session can't be told (no note of it, or a system that can't say which
+    processes run), the module's last word stands."""
+    if not fold_compactions():
+        return False, "config-off"
+    mark, pid = inplace(sid), process_of(sid)
+    ready = mark.get("ready")
+    if ready and pid is not None and mark.get("pid"):
+        if pid != mark["pid"]:
+            ready = None  # it runs in another process than the one the module spoke in
+    elif ready and pid is not None and ready < (ran_note(pid).get("at") or 0) - READY_SLACK:
+        ready = None  # the session started again in this process after the module last spoke, and it said nothing
+    if ready:
+        return True, None
+    return False, "hooks-stale" if pid is not None and hooks_stale(pid, now) else "not-ready"
+
+
+STALE_AGAIN = 6 * 3600  # seconds: an old Claude Code hears that it is one at most this often
+
+
+def stale_word(event, now):
+    """In a Claude Code that began before ctxtree's hooks last changed, said when a session is resumed or cleared in
+    it, or compacted: it still runs the hooks it began with, and what to type to run today's. Those are the moments a
+    restart costs least, and the ones where it shows (no fold in place, a /clear that can't tell what it cleared).
+    At most every STALE_AGAIN for a process. None where the process isn't known or began since."""
+    pid, sid = os.environ.get("CLAUDE_PID") or "", str(event.get("session_id") or "")
+    if event.get("hook_event_name") != "SessionStart" or event.get("source") not in ("resume", "clear", "compact") \
+            or not pid.isdigit() or not sid:
+        return None
+    began, changed = process_began(pid), hooks_changed(now)
+    if began is None or changed is None or began >= changed:
+        return None
+    note = ran_note(pid)
+    if now - (note.get("told") or 0) < STALE_AGAIN:
+        return None
+    with os.fdopen(os.open(os.path.join(state_dir(), "ran-%s.json" % pid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+                   "w", encoding="utf-8") as f:
+        json.dump(dict(note, told=int(now)), f)
+    lost = "it can't fold in place, and a /clear" if fold_compactions() else "a /clear"
+    again = "/exit, then `claude --resume %s`" % sid  # the whole id: Claude Code is not known to take a part of one
+    return {"systemMessage": "ctxtree: this Claude Code began %s, before ctxtree's hooks last changed (%s), and still "
+                             "runs the hooks it began with: %s here may not carry a fold over. %s, runs today's."
+                             % (stamp(began), stamp(changed), lost, again),
+            "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
+                "This Claude Code process began %s, before ctxtree's hooks last changed (%s), and runs the hooks it "
+                "began with: %s in it may not carry a fold over (`ctxtree status --json` gives \"compact_why\": "
+                "\"hooks-stale\"). If the user asks to fold, compact or clear this session, tell them first to "
+                "%s: the session is the same one, in a Claude Code that runs today's hooks."
+                % (stamp(began), stamp(changed), lost, again))}}
+
+
+def with_word(out, word):
+    """A hook's answer with a second word beside it: both lines to the user, and both notes to Claude where they fit
+    in what a hook's context can hold inline (else the first alone: it may be a fold, and must arrive whole)"""
+    if not word:
+        return out
+    if not out:
+        return word
+    out = dict(out)
+    out["systemMessage"] = "\n".join(x for x in (out.get("systemMessage"), word.get("systemMessage")) if x)
+    said = (out.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+    more = word["hookSpecificOutput"]["additionalContext"]
+    if len(said) + len(more) + 2 <= FOLD_INLINE:
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart",
+                                     "additionalContext": "\n\n".join(x for x in (said, more) if x)}
+    return out
+
+
+def hook_says(event, now=None):
     """What the plugin's hooks say, if anything. At a session's start. Resuming a big session whose cache has cooled:
     a word to you about the cheaper way back. Starting a new session where the last one has cooled: a note for Claude
     that the earlier work is kept and how to search it. After a compaction: that every compacted turn still opens.
@@ -2860,8 +3052,8 @@ def hook(event, now=None):
         # the module is loaded in it if it was in the one cleared. Which one that was: the new log says, where it is
         # written by now; else the process does
         cleared, sid = cleared_from(event.get("transcript_path") or "") or was, str(event.get("session_id") or "")
-        if cleared and sid and inplace(cleared).get("ready") and fold_compactions():
-            inplace_note(sid, ready=int(now))
+        if cleared and sid and folds_in_place(cleared, now)[0]:
+            inplace_note(sid, ready=int(now), pid=inplace(cleared).get("pid"))
         return after_clear(event, now, cleared)
     if event.get("source") != "startup":
         return None
@@ -3116,18 +3308,13 @@ def ran(sid, now):
     pid = os.environ.get("CLAUDE_PID") or ""
     if not pid.isdigit() or not sid:
         return None
-    note = os.path.join(state_dir(), "ran-%s.json" % pid)
-    try:
-        with open(note, encoding="utf-8") as f:
-            was = json.load(f)
-        was = str(was.get("session") or "") if isinstance(was, dict) else ""
-    except (OSError, ValueError):
-        was = ""
+    note, kept = os.path.join(state_dir(), "ran-%s.json" % pid), ran_note(pid)
+    was = str(kept.get("session") or "")
     if was == sid:
         return None
     try:
         with os.fdopen(os.open(note + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump({"session": sid, "at": int(now)}, f)
+            json.dump(dict({"session": sid, "at": int(now)}, **({"told": kept["told"]} if kept.get("told") else {})), f)
         os.replace(note + ".new", note)
         for old in glob.glob(os.path.join(state_dir(), "ran-*.json")):  # processes long gone
             if now - os.path.getmtime(old) > RAN_DAYS * 86400:
@@ -3997,6 +4184,9 @@ def main(argv):
                 "warm %dm" % (left // 60 + 1) if left > 0 else "went cold %s" % ago(-left),
                 r["window"] // 1000, "  $%.2f to reopen, $%.2f fresh" % (r["cold_usd"], r["fresh_usd"])
                 if left <= 0 and r["cold_usd"] is not None and r["fresh_usd"] is not None else ""))
+            if r["compact_why"] == "hooks-stale":
+                print("          its Claude Code began before ctxtree's hooks last changed, so it can't fold in place: "
+                      "/exit, then `claude --resume %s`" % r["session"])
         return 0
     if a.verb == "search" and a.here:
         print(search_here(os.getcwd(), a.args[-1]))

@@ -22,6 +22,23 @@ heading, and posts that section as the GitHub release.
     inside has no log yet. Before, `fold`, `aside` and `erase` then quietly took the newest other session.
   - `ctxtree status` with no session, inside one, now reports that session: before, it left it out.
   - Tests: 7 added, none changed.
+- **A Claude Code that began before the hooks changed is told, and `status` says why a session can't fold in
+  place.** Claude Code reads a plugin's hooks once, as it starts, and runs for days. On the author's machine 12 of
+  15 running Claude Codes had begun before ctxtree's hooks last changed: none of them could fold in place, their
+  sessions' `status` said only `"compact": null`, and nothing anywhere said that a restart was all it took.
+  - When a session is resumed, cleared or compacted in such a Claude Code, ctxtree says so, with what to type:
+    `/exit`, then `claude --resume <id>`. At most once in six hours for a process; never as a session starts in a
+    new one. It compares when the process began (`/proc`, or `ps` on macOS; not read on Windows, where nothing is
+    said) with when the text of the plugin's `hooks.json` or `register.ts` last changed on this machine. A plugin
+    installed again unchanged counts as no change.
+  - `ctxtree status --json` gains `"compact_why"` beside `"compact": null`: `hooks-stale`, `config-off` or
+    `not-ready`. The fold skill reads it, and offers the restart before the longer way.
+  - A session that folded in place under one Claude Code and was then taken up by another, where the hooks module
+    did not speak, no longer says `"compact": "fold"`: a `/compact` there would have left Claude Code's summary. The
+    module's word is now said anew at each turn's end, with its process where Claude Code names it.
+  - Nothing is read or written as a message is sent, for an older plugin's call either: an existing test caught
+    the first draft doing so, and holds it to that.
+  - Tests: 7 added, none changed.
 
 ## 0.3.1 (2026-12-13)
 
