@@ -2269,6 +2269,10 @@ def hook(event, now=None):
         # a plugin older than 0.3.0, or a session that began under one, still calls as each message is sent. There is
         # no hook there now: the message is not read, and nothing is added to it or said about it
         return None
+    try:  # which session this Claude Code ran until now: at a /clear, the one it cleared
+        was = ran(str(event.get("session_id") or ""), now)
+    except (OSError, ValueError, TypeError):
+        was = None
     if event.get("hook_event_name") == "Stop":
         try:
             return fold_tip(event, now)
@@ -2312,11 +2316,12 @@ def hook(event, now=None):
         return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
     if event.get("source") == "clear":
         # the hooks module hears no start after a /clear: the session it starts runs in the same Claude Code, so
-        # the module is loaded in it if it was in the one cleared
-        cleared, sid = cleared_from(event.get("transcript_path") or ""), str(event.get("session_id") or "")
+        # the module is loaded in it if it was in the one cleared. Which one that was: the new log says, where it is
+        # written by now; else the process does
+        cleared, sid = cleared_from(event.get("transcript_path") or "") or was, str(event.get("session_id") or "")
         if cleared and sid and inplace(cleared).get("ready") and fold_compactions():
             inplace_note(sid, ready=int(now))
-        return after_clear(event, now)
+        return after_clear(event, now, cleared)
     if event.get("source") != "startup":
         return None
     try:
@@ -2380,7 +2385,7 @@ def sweep_nudge(event, now, **given):
 
 
 FOLD_INLINE = 9000  # characters a hook's context can hold inline: 8,927 arrived whole, 22,427 was saved to a file
-FOLD_HOURS = 2     # when the /clear can't say which session it cleared, a fold older than this is not used
+FOLD_HOURS = 2     # when the /clear can't say which session it cleared, a fold older than this is not brought in whole
 FOLD_DAYS = 7      # a fold waits this long for its own session's /clear: overnight, a weekend
 
 
@@ -2396,9 +2401,29 @@ def fold_tip(event, now):
     """A word to the user about folding, as a turn ends: the session has grown very big, or it is folded and waiting
     for its /clear and went on instead. Read from the session's log and ctxtree's own marks: nothing is asked of the
     event but which session's turn ended, and in which folder."""
+    fold_spent(event)
     out = fold_nudge(event, now) or {}
     out.update(fold_waiting(event, now) or {})  # a fold not picked up comes first
     return out or None
+
+
+def fold_spent(event):
+    """A fold is spent once a session's log names the folded session as the one it was cleared from: its /clear has
+    happened, whether the start hook could tell then (and brought it in whole) or not (and only said where it was).
+    Looked at as that session's turns end, when its log is written; the mark goes, so nothing lists the fold as
+    still waiting for a /clear."""
+    mark, sid = fold_mark(event.get("cwd")), str(event.get("session_id") or "")
+    folded = str((mark or {}).get("session") or "")
+    if not mark or not sid or not folded or sid[:8] == folded[:8]:
+        return False
+    came = cleared_from(str(event.get("transcript_path") or ""))
+    if not came or came[:8] != folded[:8]:
+        return False
+    try:
+        os.remove(fold_file(event.get("cwd")))
+    except OSError:
+        pass
+    return True
 
 
 def fold_nudge(event, now):
@@ -2537,6 +2562,40 @@ def cleared_from(path, size=16384):
     return None
 
 
+RAN_DAYS = 30  # a note of which session a Claude Code process ran is kept this long after it was last made
+
+
+def ran(sid, now):
+    """The session this Claude Code ran before the one a hook now speaks for, or None; and `sid` is noted as the one
+    it runs now. Claude Code gives its hooks its own process id (CLAUDE_PID), and a process runs one session at a
+    time: so at the start hook of a /clear, the session noted for it last is the one just cleared. That is the only
+    way to know there: the new session's log, which names the cleared one (cleared_from), is not written until its
+    first turn is (Claude Code 2.1.340). None for the first hook of a process, when it ran `sid` already, and
+    without CLAUDE_PID."""
+    pid = os.environ.get("CLAUDE_PID") or ""
+    if not pid.isdigit() or not sid:
+        return None
+    note = os.path.join(state_dir(), "ran-%s.json" % pid)
+    try:
+        with open(note, encoding="utf-8") as f:
+            was = json.load(f)
+        was = str(was.get("session") or "") if isinstance(was, dict) else ""
+    except (OSError, ValueError):
+        was = ""
+    if was == sid:
+        return None
+    try:
+        with os.fdopen(os.open(note + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump({"session": sid, "at": int(now)}, f)
+        os.replace(note + ".new", note)
+        for old in glob.glob(os.path.join(state_dir(), "ran-*.json")):  # processes long gone
+            if now - os.path.getmtime(old) > RAN_DAYS * 86400:
+                os.remove(old)
+    except OSError:
+        pass
+    return was or None
+
+
 FOLD_AGAIN = 1800  # seconds: in the folded session, a message after this long away hears again that the fold waits
 
 
@@ -2568,8 +2627,9 @@ def fold_waiting(event, now):
     resumed, and as a turn ends that a message typed after the fold began (the first time, and again after time
     away). That is read from the log's rows and their times once the turn is over, never from a message as it is
     sent. In a new session in its folder: once, with where the fold is, so Claude can pick it up if the user carries
-    on that work. None otherwise, and none anywhere once the folded session has folded in place: it went on from its
-    own fold, its window is small again, and a /clear would save nothing more."""
+    on that work; and so too in a session a /clear started, when the fold is an older one and the clear could not
+    say whether it was its session's (after_clear). None otherwise, and none anywhere once the folded session has
+    folded in place: it went on from its own fold, its window is small again, and a /clear would save nothing more."""
     mark = fold_mark(event.get("cwd"))
     if not mark or now - mark.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(mark.get("path", "")) \
             or went_on_in_place(mark):
@@ -2596,20 +2656,26 @@ def fold_waiting(event, now):
         return {"systemMessage": "ctxtree: THIS SESSION IS FOLDED AND WAITING (folded %s). Type /clear to carry it over "
                                  "into a fresh session. Every message here re-reads its %dk tokens%s; anything said "
                                  "here after the fold comes over too." % (when_, last["window"] // 1000, cost)}
-    if event.get("source") == "startup" and sid[:8] != folded[:8] and mark.get("told_new") != sid:
+    if event.get("source") in ("startup", "clear") and sid[:8] != folded[:8] and mark.get("told_new") != sid:
         mark["told_new"] = sid
         with open(fold_file(event.get("cwd")) + ".new", "w", encoding="utf-8") as f:
             json.dump(mark, f)
         os.replace(fold_file(event.get("cwd")) + ".new", fold_file(event.get("cwd")))
         note = fold_note(mark.get("note"))
         now_line = next((ln for ln in note.splitlines() if ln.startswith("NOW:")), "")
-        return {"systemMessage": "ctxtree: A FOLDED SESSION IS WAITING HERE: %s, folded %s, was never picked up. Say "
-                                 "\"pick up the fold\" and Claude reads it, or /clear in that session." % (folded[:8], when_),
+        cleared = event.get("source") == "clear"  # and it may have been that very session's /clear
+        return {"systemMessage": "ctxtree: A FOLDED SESSION IS WAITING HERE: %s, folded %s%s" % (folded[:8], when_, (
+                    ". This /clear could not say which session it cleared, so the fold is not brought in whole: say "
+                    "\"pick up the fold\" and Claude reads it." if cleared else
+                    ", was never picked up. Say \"pick up the fold\" and Claude reads it, or /clear in that session.")),
                 "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
-                    "Session %s in this folder was folded %s, to be carried on after a /clear, and was never picked up. "
+                    "Session %s in this folder was folded %s, to be carried on after a /clear%s. "
                     "If the user wants to carry on that work (they may say \"pick up the fold\"), read %s first: its "
                     "note, its last turns and a map of the rest, with how to open any part word for word. Otherwise "
-                    "leave it.%s" % (folded[:8], when_, mark.get("opening", ""), "\n\n" + now_line if now_line else ""))}}
+                    "leave it.%s" % (folded[:8], when_, (
+                        ". A /clear has just started this session, and could not say whether that was the session "
+                        "it cleared" if cleared else ", and was never picked up"),
+                        mark.get("opening", ""), "\n\n" + now_line if now_line else ""))}}
     return None
 
 
@@ -2625,23 +2691,34 @@ def fold_for_clear(s, cwd=None, now=None, note=None):
     return opening, fold_block(s, opening, note=note)
 
 
-def after_clear(event, now):
+def after_clear(event, now, cleared=None):
     """After /clear: a session folded with `ctxtree fold` comes over in full (inline what a hook can hold, the rest a
     read away). Otherwise, if the session just cleared here was big, its folded map, ready for the fresh session to
-    read if the next message carries on that work. Nothing is read unless it's needed."""
+    read if the next message carries on that work. Nothing is read unless it's needed. `cleared`: the session that
+    was cleared, where the hook could tell (hook)."""
     mark = fold_mark(event.get("cwd"))
-    cleared = cleared_from(event.get("transcript_path") or "")
     if mark:
         age = now - mark.get("at", 0)
         own = cleared is not None and cleared[:8] == str(mark.get("session"))[:8]
         # the fold is for this clear: its own session's (however long after), or within the hours when the clear
         # can't say which session it was. Another session's clear leaves it waiting for its own.
         use = (own and age <= FOLD_DAYS * 86400) or (cleared is None and age <= FOLD_HOURS * 3600)
-        if use or cleared is None or age > FOLD_DAYS * 86400:
+        if use or age > FOLD_DAYS * 86400:
             try:
                 os.remove(fold_file(event.get("cwd")))  # one fold, one clear
             except OSError:
                 pass
+        elif cleared is None:
+            # an older fold, and no telling whether this clear was its session's: it is not brought in whole, and
+            # not thrown away either. It goes on waiting, and the fresh session is told where it is.
+            try:
+                s = Session(mark["path"])
+                write_opening(s, budget(level_in_force(), s))  # with what the session did after it folded
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            told = fold_waiting(event, now)
+            if told:
+                return told
         mark = mark if use else None
     if mark and os.path.exists(mark.get("path", "")) and mark.get("session") != event.get("session_id"):
         s = Session(mark["path"])
@@ -2654,10 +2731,13 @@ def after_clear(event, now):
                                        "additionalContext": fold_block(s, opening, note=mark.get("note"),
                                                                        at=mark.get("at"))}}
     found = [p for p in here(event.get("cwd")) if os.path.basename(p)[:-len(".jsonl")] != event.get("session_id")]
+    if cleared:  # the hook could tell which session it was: that one, however long it had sat
+        found = [p for p in found if os.path.basename(p)[:-len(".jsonl")] == cleared]
     if not found:
         return None
     i = tail(found[0])
-    if now - i["last"] > 600 or i["window"] < 100000:  # cleared just now, and big enough to be worth carrying over
+    # else the newest here, if it was cleared just now; and either way big enough to be worth carrying over
+    if (not cleared and now - i["last"] > 600) or i["window"] < 100000:
         return None
     s = Session(found[0])
     path = write_opening(s, budget(level_in_force(), s))
