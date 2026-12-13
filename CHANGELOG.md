@@ -39,6 +39,23 @@ heading, and posts that section as the GitHub release.
   - Nothing is read or written as a message is sent, for an older plugin's call either: an existing test caught
     the first draft doing so, and holds it to that.
   - Tests: 7 added, none changed.
+- **A `/clear` always leaves a trail, and a fold goes to its own session's clear.**
+  - **A pointer after every `/clear`.** Before, a fresh session was told of the one before it only when that one
+    was big and had been written in the last ten minutes (or its process said which it was). Any other clear left
+    the new session with nothing: no id, no way to know earlier work was a command away. Now it is always told
+    which session came before it and how to open it: about 400 characters for Claude, and nothing on your screen.
+    Where the clear can't say which session it cleared, the pointer says so and names the newest other one here.
+  - **A mark for each session.** A folder had one fold mark, so a second session folding there overwrote the
+    first's. Each session now keeps its own, and each hears of its own.
+  - **A fold names the Claude Code it was made in**, so its `/clear` is known to be its own even in a Claude Code
+    whose hooks never noted which session it ran (one that began before 0.3.1's hooks). And a fold another Claude
+    Code made is never taken: before, any fold under two hours old went to whichever session cleared first.
+  - **A receipt** when a fold is taken (`clears.jsonl` in ctxtree's state folder): from which session, into
+    which, when, and how the clear was known to be its own.
+  - `ctxtree folds --json` gains `went_on` (you typed into the session after it folded) and `pid`.
+  - Tests: 5 added. Three existing checks changed, on purpose: each expected a `/clear` to say nothing (on a small
+    session, on one long idle, and the clear after a fold was used). Each now asserts the fold is not brought in
+    again and that only the pointer is given, with no line to the user.
 
 ## 0.3.1 (2026-12-13)
 
