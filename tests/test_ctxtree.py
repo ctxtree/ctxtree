@@ -4381,6 +4381,9 @@ class Health(unittest.TestCase):
             self.addCleanup(p.stop)
         self.addCleanup(self.dir.cleanup)
         os.environ.pop("CLAUDE_PID", None)
+        known = mock.patch.object(ctxtree, "processes_known", lambda: True)  # as on Linux and macOS, on any system
+        known.start()
+        self.addCleanup(known.stop)
         self.sid = "aaaa1111-0000-4000-8000-000000000001"
         self.other = "bbbb2222-0000-4000-8000-000000000002"
         self.path = os.path.join(self.folder, self.sid + ".jsonl")
@@ -4470,6 +4473,17 @@ class Health(unittest.TestCase):
         self.assertEqual(ctxtree.health(now=self.now), [])
         r = ctxtree.health([self.sid], now=self.now)[0]     # asked for by name, it says so
         self.assertEqual((r["session"], r["pid"], r["problems"], r["ok"]), (self.sid, None, ["not-running"], False))
+
+    def test_where_the_system_cant_say_which_processes_run_claude_codes_list_is_taken_at_its_word(self):
+        from unittest import mock
+        self.began()                                        # no process can be asked about, as on Windows
+        self.listed(903, began=self.now - 7200)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 600)
+        with mock.patch.object(ctxtree, "processes_known", lambda: False):
+            r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["session"], r["pid"], r["began"]), (self.sid, 903, int(self.now - 7200)))
+        self.assertEqual((r["hooks"], r["problems"]), ("stale", ["hooks-stale"]))  # by when the list says it began
+        self.assertEqual(ctxtree.health(now=self.now), [])  # and where it can say: 903 is not running, so not listed
 
     def test_without_claude_codes_list_the_hooks_own_note_of_the_process_is_used(self):
         self.began(p901=self.now - 3600)

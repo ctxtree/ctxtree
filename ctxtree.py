@@ -3007,6 +3007,12 @@ def plugin_installs():
 LISTED_SLACK = 120  # seconds a process may have begun after Claude Code's own list says its session did
 
 
+def processes_known():
+    """Whether this system says which processes run and when each began (process_began): Linux and macOS do, and
+    Windows is not read"""
+    return os.name != "nt"
+
+
 def live_sessions():
     """The Claude Code sessions running on this machine now, by process: {pid: {"session", "cwd", "claude": Claude
     Code's version, "began": when the process did}}. From Claude Code's own list of them (sessions/<pid>.json beside
@@ -3022,11 +3028,9 @@ def live_sessions():
             pid, sid, started = int(r["pid"]), str(r["sessionId"]), float(r.get("startedAt") or 0) / 1000
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        began = process_began(pid)
-        if os.name == "nt":
-            began = started or None
-        elif began is None or (started and began > started + LISTED_SLACK):
-            continue
+        began = process_began(pid) if processes_known() else (started or None)  # there, the list is all there is
+        if processes_known() and (began is None or (started and began > started + LISTED_SLACK)):
+            continue  # not running any more, or the number is a later process's
         out[pid] = {"session": sid, "cwd": r["cwd"] if isinstance(r.get("cwd"), str) else None,
                     "claude": r["version"] if isinstance(r.get("version"), str) else None, "began": began}
     for f in glob.glob(os.path.join(state_dir(), "ran-*.json")):
