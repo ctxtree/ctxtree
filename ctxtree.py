@@ -29,6 +29,9 @@ For Claude and other tools:
   ctxtree erase NODE WHY --yes  take a turn's words out of the log itself, for good (a pasted secret, private data):
                                 each row keeps its place and its skeleton, and the copies ctxtree can reach go too;
                                 without --yes it says what it would do
+  ctxtree erase --text [--yes]  take one exact text (a key, a password) out of every session on this machine and
+                                of ctxtree's own files, wherever it spread: [erased] stands in its place. The
+                                text is typed at a prompt that does not show it, or piped in, never given here
   ctxtree status [--json]       warm or cold, and what each way back costs, read fast
   ctxtree hook                  for the Claude Code plugin's hooks, at a session's start and a turn's end (reads
                                 the event's JSON on stdin; no hook runs as you send a message)
@@ -1830,6 +1833,543 @@ def erase_command(args, yes=False):
         sys.exit(str(e))
 
 
+ERASE_LISTED = 40  # other files that hold the text: this many are named, the rest counted
+ERASE_LOOK = 20000  # files read under any one folder of another tool's: past that the folder is named as not read through
+
+
+def elsewhere_tops():
+    """Other places on this machine where a session's words can end up: the rest of Claude Code's own folder (file
+    backups, shell snapshots, its settings), another agent's sessions, runwatch's records, the temporary folder
+    Claude Code writes commands' output to, and the shells' histories. Erase by text looks in them and names what
+    holds the text; they are another tool's or the person's own, and it changes none. Of a folder with a great many
+    files it reads only the first ERASE_LOOK, and says so."""
+    import tempfile
+    claude = os.path.dirname(ROOT)
+    return [claude, os.path.dirname(CODEX), os.path.join(os.path.dirname(state_dir()), "runwatch")] + \
+        sorted(glob.glob(claude + ".json*")) + sorted(glob.glob(os.path.join(tempfile.gettempdir(), "claude-*"))) + [
+            os.path.expanduser(x) for x in ("~/.bash_history", "~/.zsh_history", "~/.local/share/fish/fish_history",
+                                            "~/.python_history")]
+
+
+def text_forms(text):
+    """How a text can stand in a file's bytes: as it is, and as JSON writes it inside a string (with the characters
+    beyond ASCII kept, or escaped). Longest first; none is shorter than the text."""
+    forms = {text.encode("utf-8")} | {json.dumps(text, ensure_ascii=a)[1:-1].encode("utf-8") for a in (False, True)}
+    return sorted(forms, key=len, reverse=True)
+
+
+def plain_files(top, skip=()):
+    """Every plain file under a folder (or the file itself), no link followed: a pipe or a socket is never opened.
+    `skip`: folders and files not to go into, by their full paths."""
+    import stat
+    skip = {os.path.normcase(os.path.abspath(x)) for x in skip}
+    if not os.path.isdir(top) or os.path.islink(top):
+        tops = [("", [], [top])] if os.path.lexists(top) else []
+    else:
+        tops = os.walk(top)
+    for root, dirs, names in tops:
+        dirs[:] = sorted(d for d in dirs if os.path.normcase(os.path.abspath(os.path.join(root, d))) not in skip)
+        for n in sorted(names):
+            path = os.path.join(root, n)
+            try:
+                if stat.S_ISREG(os.lstat(path).st_mode) and os.path.normcase(os.path.abspath(path)) not in skip:
+                    yield path
+            except OSError:
+                continue
+
+
+def holds(path, forms):
+    """Whether a file's bytes hold any of these, looked for without reading the file whole"""
+    import mmap
+    try:
+        with open(path, "rb") as f:
+            if os.fstat(f.fileno()).st_size < min(len(x) for x in forms):
+                return False
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                return any(m.find(x) >= 0 for x in forms)
+    except (OSError, ValueError):
+        return False
+
+
+def text_in(v, text):
+    """Whether a value holds the text in any string of it, a name of a field included"""
+    if isinstance(v, dict):
+        return any((isinstance(k, str) and text in k) or text_in(x, text) for k, x in v.items())
+    if isinstance(v, list):
+        return any(text_in(x, text) for x in v)
+    return isinstance(v, str) and text in v
+
+
+def erase_text_value(v, text, n, top=False):
+    """A row (or a part of one) with one text gone from every string in it, [erased] in its place; `n` counts. The
+    rest of each string stays as it was. A thinking block that held it becomes a block of text, since its signature
+    would no longer be its own. Left alone: a signature, and the fields that say which row this is and where it hangs
+    (ERASE_KEEP, on the row itself): a text found there stays, and is counted by the caller."""
+    if isinstance(v, dict):
+        if v.get("type") == "thinking" and any(isinstance(x, str) and text in x for k, x in v.items() if k != "signature"):
+            n["strings"] += 1
+            n["thinking"] += 1
+            return {"type": "text", "text": ERASED}
+        out = {}
+        for k, x in v.items():
+            if (top and k in ERASE_KEEP) or k == "signature":
+                out[k] = x
+                continue
+            if isinstance(k, str) and text in k:
+                n["strings"] += 1
+                k = k.replace(text, ERASED)
+            out[k] = erase_text_value(x, text, n)
+        return out
+    if isinstance(v, list):
+        return [erase_text_value(x, text, n) for x in v]
+    if isinstance(v, str) and text in v:
+        n["strings"] += 1
+        return v.replace(text, ERASED)
+    return v
+
+
+def erase_text_lines(lines, text, forms, probe):
+    """A log's lines with one text gone: ({line number: its new bytes}, counts). Each new line is exactly as long as
+    the one it replaces (erase_pack), so the log can be rewritten where it lies. `left`: rows that still hold the text
+    in a field that names the row; `stuck`: rows that could not be written back in place."""
+    new, n = {}, {"rows": 0, "strings": 0, "thinking": 0, "left": 0, "stuck": 0}
+    for i, line in enumerate(lines, 1):
+        if not (probe in line if probe else any(x in line for x in forms)):
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            e = None
+        if not isinstance(e, dict):  # a torn line, or no row at all: as bytes, each copy overwritten at its own length
+            out = line
+            for x in forms:
+                out = out.replace(x, ERASED.encode("ascii") + b" " * (len(x) - len(ERASED)))
+            if out != line:
+                new[i] = out
+                n["rows"] += 1
+            continue
+        x = erase_text_value(e, text, n, top=True)
+        if x != e:
+            packed = erase_pack(x, line)
+            if packed is None:
+                n["stuck"] += 1
+                continue
+            new[i] = packed
+            n["rows"] += 1
+        if text_in(x, text):
+            n["left"] += 1
+    return new, n
+
+
+def erase_text_spans(path, forms, guard=False):
+    """Where a text stands in a plain file: [(offset, length)], none overlapping. `guard`, for a JSON file: not where
+    it would begin inside an escape (an odd run of backslashes before it), which is other text."""
+    import mmap
+    spans = []
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            for x in forms:  # the longest first: a shorter form inside a longer one is the same copy
+                at = m.find(x)
+                while at >= 0:
+                    back = 0
+                    while guard and at - back > 0 and m[at - back - 1] == 0x5C:
+                        back += 1
+                    if not back % 2 and not any(a < at + len(x) and at < a + k for a, k in spans):
+                        spans.append((at, len(x)))
+                    at = m.find(x, at + 1)
+    except (OSError, ValueError):
+        return []
+    return sorted(spans)
+
+
+def same_time(path, write):
+    """Do a write to a file and give it back the time it had, unless it is being written now: a session's log is told
+    from its folder's others by which was written last (the newest here, the one a /clear cleared), and a text taken
+    out of an old one must not make it the newest."""
+    was = os.stat(path)
+    write()
+    if time.time() - was.st_mtime >= ERASE_FRESH:
+        os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+
+
+def erase_text_over(data, spans):
+    """Bytes with each span overwritten at its own length: [erased], then spaces"""
+    out = bytearray(data)
+    for at, k in spans:
+        out[at:at + k] = ERASED.encode("ascii") + b" " * (k - len(ERASED))
+    return bytes(out)
+
+
+def erase_text_file(path, forms, yes):
+    """One plain file with the text overwritten where it stands, each copy at its own length, so the file keeps its
+    size and a program still writing to it is not disturbed. A JSON file must still read as JSON afterwards, or it
+    is left. Returns how many copies (0: none, or left as it was)."""
+    isjson = path.endswith(".json")
+    spans = erase_text_spans(path, forms, guard=isjson)
+    if not spans:
+        return 0
+    try:
+        if isjson:
+            with open(path, "rb") as f:
+                json.loads(erase_text_over(f.read(), spans).decode("utf-8"))
+        def put():
+            with open(path, "r+b") as f:
+                for at, k in spans:
+                    f.seek(at)
+                    f.write(ERASED.encode("ascii") + b" " * (k - len(ERASED)))
+        if yes:
+            same_time(path, put)
+    except (OSError, ValueError):
+        return 0
+    return len(spans)
+
+
+def erase_text_own(path, text, forms, yes):
+    """One of ctxtree's own files with the text gone, written anew, since nothing else writes to it: JSON as ctxtree
+    writes it, and its plain text (an opening). Any other is overwritten where the text stands (erase_text_file).
+    Returns whether it held the text and could lose it."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        fresh = None
+        if path.endswith(".json"):
+            had = json.loads(data.decode("utf-8"))
+            if json.dumps(had).encode("utf-8") == data:
+                fresh = json.dumps(erase_text_value(had, text, {"strings": 0, "thinking": 0})).encode("utf-8")
+        elif path.endswith((".md", ".txt")):
+            fresh = data
+            for x in forms:
+                fresh = fresh.replace(x, ERASED.encode("ascii"))
+        if fresh is None:
+            return erase_text_file(path, forms, yes)
+        if fresh != data and yes:
+            with os.fdopen(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                f.write(fresh)
+            os.replace(path + ".new", path)
+        return int(fresh != data)
+    except (OSError, ValueError):
+        return erase_text_file(path, forms, yes)
+
+
+def erase_text_archive(archive, text, forms, probe, yes):
+    """One of ctxtree's own archives of a session (`keep`) with the text gone from every file in it: how many of its
+    files held it. Its logs lose it row by row, as a session's own log does; the rest byte for byte."""
+    import io, tarfile
+    held, members = 0, []
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            for m in tar:
+                data = tar.extractfile(m).read() if m.isfile() else None
+                if data is not None and any(x in data for x in forms):
+                    if m.name.endswith(".jsonl"):
+                        lines = data.splitlines(keepends=True)
+                        new, _ = erase_text_lines(lines, text, forms, probe)
+                        fresh = b"".join(new.get(i, line) for i, line in enumerate(lines, 1))
+                    else:
+                        fresh = data
+                        for x in forms:
+                            fresh = fresh.replace(x, ERASED.encode("ascii") + b" " * (len(x) - len(ERASED)))
+                    held += fresh != data
+                    data = fresh
+                members.append((m, data))
+        if held and yes:
+            part = archive + ".part"
+            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as raw:
+                with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+                    for m, data in members:
+                        tar.addfile(m, io.BytesIO(data) if data is not None else None)
+            os.replace(part, archive)
+    except (OSError, tarfile.TarError, EOFError, ValueError):
+        return 0
+    return held
+
+
+def erase_text(text, yes=False, now=None):
+    """Take one exact text out of everything Claude Code and ctxtree keep on this machine, on the person's word: a key
+    or a password that got into a session and spread from there. Where `erase` takes a turn's words, this takes one
+    text wherever it went, and leaves every other word as it was: [erased] stands in its place. Reached: every
+    session's log in every folder, their subagents' logs, the tool output kept beside them and the other files of
+    Claude Code's projects folder (its notes on a project), the prompt history, what was pasted, ctxtree's own state,
+    cache and archives, and runwatch's record of each session that held it (`runwatch forget`). A log is rewritten
+    where it lies, each row as long as it was, so a session still writing to it is not disturbed; a log that would
+    read as other turns or tool calls without the text is left, and said. Other files that hold the text (the rest
+    of ~/.claude, another agent's logs, the shells' histories) are named and not changed. Without `yes` nothing is
+    written: it returns what it would do. Only exact copies are found: not the text encoded, cut or reworded.
+    Returns the counts, the sessions and their turns, and what was left."""
+    import tempfile
+    now = now or time.time()
+    if len(text) < ERASE_EXACT or len(text.strip()) < ERASE_EXACT:
+        raise ValueError("give at least %d characters: a shorter text stands in too many places to be one secret"
+                         % ERASE_EXACT)
+    forms = text_forms(text)
+    runs = re.findall(r"[A-Za-z0-9 _.,:;()\[\]=+*@#%!?|~^$'-]{6,}", text)
+    probe = max(runs, key=len).encode("ascii") if runs else None  # stands the same in a file however it was written
+    seek = [probe] if probe else forms
+    claude = os.path.dirname(ROOT)
+    out = {"done": False, "chars": len(text), "sessions": [], "rows": 0, "thinking": 0, "left": 0, "stuck": [],
+           "refused": [], "files": [], "loose": 0, "own": [], "archives": 0, "history": 0, "elsewhere": [], "more": 0,
+           "unread": [],
+           "running": [], "forgot": None, "watched": bool(runwatch_exe())}
+    todo, sessions = [], {}
+
+    def session_of(path):  # the session a file under the projects folder belongs to, as {…}, made once
+        rel = os.path.relpath(path, ROOT).split(os.sep)
+        if len(rel) < 2:
+            return None
+        sid = rel[1][:-len(".jsonl")] if len(rel) == 2 and rel[1].endswith(".jsonl") else rel[1] if len(rel) > 2 else None
+        if not sid or not (len(rel) == 2 or os.path.exists(os.path.join(ROOT, rel[0], sid + ".jsonl"))):
+            return None
+        return sessions.setdefault(sid, {"session": sid, "cwd": "", "rows": 0, "nodes": [], "beside": 0})
+
+    def log(path, mine):
+        """A log's rows: planned, counted. `mine`: the session it is the own log of, or None"""
+        with open(path, "rb") as f:
+            lines = f.readlines()
+        new, n = erase_text_lines(lines, text, forms, probe)
+        out["left"] += n["left"]
+        if n["stuck"]:
+            out["stuck"].append(path)
+        if not new:
+            return 0
+        if mine is not None:
+            try:
+                before = Session(path)
+                with tempfile.TemporaryDirectory() as tmp:
+                    trial = os.path.join(tmp, os.path.basename(path))
+                    with open(trial, "wb") as f:
+                        f.writelines(new.get(i, line) for i, line in enumerate(lines, 1))
+                    after = Session(trial)
+                if erase_shape(after) != erase_shape(before):
+                    out["refused"].append(path)
+                    return 0
+                starts = [t.line for t in before.turns]
+                mine["cwd"] = before.cwd or ""
+                mine["nodes"] = [t.node for k, t in enumerate(before.turns) if any(
+                    t.line <= i < (starts[k + 1] if k + 1 < len(starts) else len(lines) + 1) for i in new)]
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+                pass  # a log ctxtree cannot read as a session is no session of its own: its rows go all the same
+            if now - os.path.getmtime(path) < ERASE_FRESH:
+                out["running"].append(mine["session"])
+        todo.append((path, lines, new))
+        out["rows"] += n["rows"]
+        out["thinking"] += n["thinking"]
+        return n["rows"]
+    # Claude Code's projects folder: every session's log, and all that lies beside them
+    for path in plain_files(ROOT):
+        if not holds(path, seek):
+            continue
+        mine = session_of(path)
+        if path.endswith(".jsonl"):
+            own = mine is not None and os.path.dirname(os.path.dirname(path)) == ROOT
+            rows = log(path, mine if own else None)
+            if mine is not None and own:
+                mine["rows"] += rows
+            elif rows:
+                if mine is not None:
+                    mine["beside"] += 1
+                out["files"].append(path)
+        elif erase_text_file(path, forms, yes):
+            if mine is not None:
+                mine["beside"] += 1
+            out["files"].append(path)
+        elif holds(path, forms):
+            out["stuck"].append(path)
+    out["sessions"] = sorted((x for x in sessions.values() if x["rows"] or x["beside"]), key=lambda x: x["session"])
+    out["loose"] = len(out["files"]) - sum(x["beside"] for x in out["sessions"])  # a project's notes: no session's
+    # the prompt history, and what was pasted with a prompt
+    history = os.path.join(claude, "history.jsonl")
+    if os.path.isfile(history) and holds(history, seek):
+        out["history"] = log(history, None)
+    for path in plain_files(os.path.join(claude, "paste-cache")):
+        if erase_text_file(path, forms, yes):
+            out["files"].append(path)
+            out["loose"] += 1
+    # ctxtree's own: what it noted and wrote stays, without the text; what it only keeps to be quick is made again
+    cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ctxtree")
+    quick = [os.path.join(cache, d) for d in ("recall", "fill", "kept")]
+    for top in (state_dir(), cache):
+        for path in plain_files(top):
+            if not holds(path, forms):
+                continue
+            if any(inside(path, q) for q in quick):
+                if yes:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        out["stuck"].append(path)
+                        continue
+                out["own"].append(path)
+            elif path.endswith(".jsonl"):
+                if log(path, None):
+                    out["own"].append(path)
+            elif erase_text_own(path, text, forms, yes):
+                out["own"].append(path)
+            else:
+                out["stuck"].append(path)
+    for archive in sorted(glob.glob(os.path.join(kept_dir(), "*.tar.gz"))):
+        if erase_text_archive(archive, text, forms, probe, yes):
+            out["archives"] += 1
+    if yes:
+        for path, lines, new in todo:
+            try:
+                same_time(path, lambda p=path, was=lines, now_=new: erase_write(p, was, now_))
+            except (OSError, ValueError):
+                out["stuck"].append(path)
+        for x in out["sessions"]:  # ctxtree's index of each: made again from the log as it now is
+            for gone in (recall_cache(x["session"]), recall_cache(x["session"], "fill")):
+                try:
+                    os.remove(gone)
+                except OSError:
+                    pass
+        if out["watched"]:  # another tool's own record of those sessions
+            out["forgot"] = [x["session"] for x in out["sessions"] if runwatch_forget(x["session"])]
+    # what else holds it, named and left: other tools' files and the person's own are theirs to change
+    # A folder of theirs with a great many files (a job's working files, a scratch folder) is read only so far, and
+    # named: on the author's machine one held two million, and reading them took five minutes.
+    handled, seen = [ROOT, history, os.path.join(claude, "paste-cache"), state_dir(), cache, kept_dir()], set()
+    done = {os.path.normcase(os.path.abspath(x)) for x in handled}
+    watch = os.path.join(os.path.dirname(state_dir()), "runwatch")
+    for top in elsewhere_tops():
+        inner = os.path.isdir(top) and not os.path.islink(top)
+        try:
+            kids = [os.path.join(top, n) for n in sorted(os.listdir(top))] if inner else [top]
+        except OSError:
+            continue
+        for kid in kids:
+            if os.path.normcase(os.path.abspath(kid)) in done:
+                continue
+            for k, path in enumerate(plain_files(kid, skip=handled)):
+                if k >= ERASE_LOOK:
+                    out["unread"].append(kid)
+                    break
+                if path in seen or not holds(path, forms):
+                    continue
+                seen.add(path)
+                if not yes and out["watched"] and out["sessions"] and inside(path, watch):
+                    continue  # runwatch's record of those sessions: it is asked to forget them, and what is left is named then
+                if len(out["elsewhere"]) < ERASE_LISTED:
+                    out["elsewhere"].append(path)
+                else:
+                    out["more"] += 1
+    out["found"] = bool(out["rows"] or out["files"] or out["own"] or out["archives"] or out["history"])
+    return dict(out, done=bool(yes))
+
+
+def say_erase_text(r):
+    def count(n, one, many):
+        return "%s %s" % (format(n, ","), one if n == 1 else many)
+    home = os.path.expanduser("~")
+
+    def where(p):
+        return short(p, 110) if not p.startswith(home) else "~" + short(p[len(home):], 108)
+    parts = []
+    if r["sessions"]:
+        parts.append("%s in %s:" % (count(sum(x["rows"] for x in r["sessions"]), "row", "rows"),
+                                    count(len(r["sessions"]), "session", "sessions")))
+        for x in r["sessions"][:30]:
+            nodes = ", ".join(x["nodes"][:8]) + (" and %d more turns" % (len(x["nodes"]) - 8) if len(x["nodes"]) > 8 else "")
+            parts.append("    %s  %s%s%s" % (x["session"][:8], short(x["cwd"], 50) if x["cwd"] else "",
+                                             "  " + nodes if nodes else "",
+                                             "  (and %s beside its log)" % count(x["beside"], "file", "files")
+                                             if x["beside"] else ""))
+        if len(r["sessions"]) > 30:
+            parts.append("    and %d more sessions" % (len(r["sessions"]) - 30))
+    if r["thinking"]:
+        parts.append("  %s held it: each becomes [erased] whole, since a thinking block cannot be changed in part"
+                     % count(r["thinking"], "thinking block", "thinking blocks"))
+    if r["history"]:
+        parts.append("  %s of the prompt history" % count(r["history"], "line", "lines"))
+    if r["loose"]:
+        parts.append("  %s of Claude Code's (text pasted with a prompt, its notes on a project)"
+                     % count(r["loose"], "other file", "other files"))
+    if r["own"] or r["archives"]:
+        parts.append("  ctxtree's own: %s" % ", ".join(filter(None, [
+            count(len(r["own"]), "file", "files") if r["own"] else "",
+            count(r["archives"], "archive of a kept session", "archives of kept sessions") if r["archives"] else ""])))
+    tail = []
+    if r["refused"]:
+        tail.append("Left as %s: without that text, %s would read as other turns or other tool calls:\n%s" % (
+            "it was" if len(r["refused"]) == 1 else "they were", "this log" if len(r["refused"]) == 1 else "these logs",
+            "\n".join("    " + where(p) for p in r["refused"][:10])))
+    if r["stuck"]:
+        tail.append("Could not be rewritten where %s, and still %s it:\n%s" % (
+            "it lies" if len(r["stuck"]) == 1 else "they lie", "holds" if len(r["stuck"]) == 1 else "hold",
+            "\n".join("    " + where(p) for p in r["stuck"][:10])))
+    if r["left"]:
+        tail.append("%s it in a field that names the row itself (its folder, its branch): left, since the log is "
+                    "read by those." % count(r["left"], "row still holds", "rows still hold"))
+    if r["elsewhere"]:
+        tail.append("Also %s it, and %s not changed (another tool's, or your own, to deal with):\n%s%s" % (
+            "holds" if len(r["elsewhere"]) + r["more"] == 1 else "hold",
+            "is" if len(r["elsewhere"]) + r["more"] == 1 else "are",
+            "\n".join("    " + where(p) for p in r["elsewhere"]),
+            "\n    and %d more" % r["more"] if r["more"] else ""))
+    if r["unread"]:
+        tail.append("Not read through, for the many files in %s (more than %s): %s. If the text could be there, look "
+                    "for it yourself." % ("it" if len(r["unread"]) == 1 else "each", format(ERASE_LOOK, ","),
+                                          ", ".join(where(p) for p in r["unread"][:8])))
+    if r["running"]:
+        tail.append("Still being written: %s. A session that is open holds the text in its window, and can write it "
+                    "again: clear it (/clear) or quit it, then run this once more."
+                    % ", ".join(x[:8] for x in r["running"]))
+    if os.environ.get("CLAUDECODE"):
+        tail.append("This ran inside a Claude Code session: that session read the text to pass it here, and holds "
+                    "it in its window until it is cleared.")
+    if r["watched"]:
+        forgot = r.get("forgot")
+        if r["sessions"]:
+            tail.append("runwatch's own record of each of those sessions would be cleared too (`runwatch forget`)."
+                        if not r["done"] else
+                        "runwatch's own record of each of those sessions is cleared too (`runwatch forget`): not what "
+                        "it had already sent off this machine (an alert)."
+                        if forgot is not None and len(forgot) == len(r["sessions"]) else
+                        "runwatch still holds its own record of some of those sessions: `runwatch forget <session>` "
+                        "did not go through for each (it needs runwatch 1.6.4 or later). Run it yourself.")
+    rotate = ("If it is a key or a password, change it where it was issued. Erasing it here does not make it safe again: "
+              "every request that held it sent it to the model's provider, and only exact copies are found, not the "
+              "text encoded, cut short or reworded.")
+    if not r["found"]:
+        return "\n".join(["That text (%s characters) is in none of Claude Code's logs here, nor in ctxtree's own files."
+                          % format(r["chars"], ",")] + tail)
+    head = ("Erased that text (%s characters, shown nowhere), [erased] in its place:"
+            if r["done"] else "This would erase that text (%s characters, shown nowhere), [erased] in its place:"
+            ) % format(r["chars"], ",")
+    end = ([] if r["done"] else ["It cannot be undone: nothing is kept anywhere to bring the text back. Every other "
+                                 "word stays as it was.\nTo do it: %s erase --text --yes (and give the text again)" % YOU])
+    return "\n".join([head] + ["  " + p if not p.startswith(" ") else p for p in parts] + tail + [rotate] + end)
+
+
+def erase_text_command(yes=False):
+    """`ctxtree erase --text [--yes]`: what to print. The text is typed or pasted at a prompt that does not show it, or
+    comes in on a pipe: never as an argument, which the shell's history keeps, other programs can read while it
+    runs, and a session's log would hold. At a prompt, the one run can go on to do it: the text is asked for once."""
+    import getpass
+    typed = sys.stdin.isatty()
+    if typed:
+        text = getpass.getpass("The text to erase (it is not shown as you type or paste it): ")
+    else:
+        try:
+            text = sys.stdin.buffer.read().decode("utf-8")
+        except UnicodeDecodeError:
+            sys.exit("that is not text ctxtree can read (UTF-8)")
+        text = text[:-1] if text.endswith("\n") else text  # the line's own end, as echo and a here-document add it
+        text = text[:-1] if text.endswith("\r") else text
+
+    def said(r):  # a file's own name could hold it
+        return say_erase_text(r).replace(text, "[the text]")
+    print("Looking through every session's log and ctxtree's own files, then the other places a session's words can "
+          "reach. This can take a minute.", file=sys.stderr)
+    try:
+        r = erase_text(text, yes=yes)
+        print(said(r))
+        if typed and not yes and r["found"]:
+            if input("Type erase to do it now (anything else leaves everything as it is): ").strip().lower() == "erase":
+                print(said(erase_text(text, yes=True)))
+    except ValueError as e:
+        sys.exit(str(e))
+    return 0
+
+
 NEWEST_WORDS = 3  # the user's newest messages, kept however short; older ones only if they say more than a word or two
 
 
@@ -3247,6 +3787,8 @@ def main(argv):
     p = sub.add_parser("erase", help="take a turn's words out of the log itself, for good")
     p.add_argument("args", nargs="*", metavar="[SESSION] NODE WHY")
     p.add_argument("--yes", action="store_true", help="do it: without this it only says what it would do")
+    p.add_argument("--text", action="store_true", help="one exact text (a key, a password) out of every session on "
+                   "this machine: typed at a prompt that does not show it, or piped in, never given here")
     sub.add_parser("standing").add_argument("session", nargs="?")
     p = sub.add_parser("search", parents=[upto])
     p.add_argument("args", nargs="+", metavar="[SESSION] PATTERN")
@@ -3446,6 +3988,11 @@ def main(argv):
         print(masked(aside_command(a.args, a.back)))
         return 0
     if a.verb == "erase":
+        if a.text:
+            if a.args:
+                sys.exit("the text is never given on the command line (the shell keeps it, and so would a session's "
+                         "log): run `%s erase --text` and type or paste it at the prompt, or pipe it in" % YOU)
+            return erase_text_command(a.yes)
         print(masked(erase_command(a.args, a.yes)))
         return 0
     if a.verb == "fold":

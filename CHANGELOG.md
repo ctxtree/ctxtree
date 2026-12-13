@@ -5,6 +5,37 @@ heading, and posts that section as the GitHub release.
 
 ## 0.3.1 (unreleased)
 
+- **Erase one exact text, wherever it spread: `ctxtree erase --text`.** `erase` takes a turn's words. But a key
+  pasted in one turn doesn't stay there: a command prints it again, a subagent is handed it, another session reads
+  the file it sits in, and erasing each of those turns would take all their other words too. `ctxtree erase --text`
+  takes the text itself out of every session on the machine and puts `[erased]` where it stood. Every other word
+  stays.
+  - **The text is never on the command line**, where the shell's history, other programs and a session's log would
+    keep it. It is typed or pasted at a prompt that doesn't show it, or piped in; given as an argument, the command
+    refuses. At least 8 characters. Without `--yes` it says where the text is (each session, its folder, its turns)
+    and changes nothing; at the prompt it then asks you to type `erase` before it writes.
+  - **What it rewrites.** Every session's log in every folder: each row where it lies, as long as it was, so nodes
+    and line numbers hold and a session still writing is not disturbed. A thinking block that held the text becomes
+    `[erased]` whole. A rewritten log keeps the time it had, so an old session doesn't become its folder's newest.
+    Then the files Claude Code keeps beside the logs (subagents' logs, tool output, its notes on a project), the
+    prompt history and pasted text, each copy overwritten at its own length; ctxtree's own openings, notes, titles,
+    archives and index; and runwatch's record of each session that held it (`runwatch forget`).
+  - **What it names and leaves.** Other files that hold the text: the rest of `~/.claude` and `~/.claude.json`
+    (file backups, your settings), Codex's files, runwatch's, the temporary folder Claude Code writes to, the
+    shells' histories. A folder there with more than 20,000 files is read that far and named (on the author's
+    machine one held two million, and reading them all took five minutes). Also left, and said: a log that would
+    read as other turns or tool calls without the text, and a row that holds it in a field that names the row.
+  - **Tried live** on Claude Code 2.1.340, twice: an interactive session with four random markers (one typed, one
+    pasted, one printed by a command, one handed to a subagent), each erased by its text, once after the session was
+    closed and once while it was open. Every line of the log stayed as long as it was. Afterwards no file written
+    that day in Claude Code's folder (its jobs folder aside), ctxtree's, runwatch's or the temporary folder held a
+    marker, nor after the open session's next turn. Both sessions resumed and still knew their folder. Not tried
+    live: a thinking block that holds the text (the model's thinking quoted no marker) and an archive of a kept
+    session; unit tests cover both.
+  - It finds exact copies only (not the text encoded, cut short or reworded), a session that is open still holds
+    the text in its window until it is cleared, and a key that got out must be changed where it was issued. It says
+    all three each time.
+  - Tests: 10 added, none changed.
 - **A fold stops waiting once its session folds in place.** A session folded for a `/clear` that went on instead,
   and then folded in place (a compaction answered with the fold, or past `fold_at`), was still called "folded and
   waiting": after time away it was told again to `/clear`, for a window by then a few thousand tokens, and

@@ -41,3 +41,9 @@ private data: run `ctxtree erase <node> "why"` to show them what it would do, an
 said, about that turn, to erase it. It cannot be undone. What it prints names later turns that still hold a piece
 (the reply to a subagent's report, a quote) and what it does not reach: tell them, since each of those turns is
 its own to erase.
+
+A secret that has spread (a key a command printed again, one another session read from a file) is one text in many
+turns. For that the user runs `ctxtree erase --text` in a terminal of their own: it asks for the text at a prompt
+that does not show it, says where it is in every session on the machine, and asks before it writes. Tell them so
+rather than running it: a command line of yours that holds the text is one more copy of it, in this session's log
+and in your window. After it they should clear this session too, since your window still holds the text.

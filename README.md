@@ -153,6 +153,7 @@ ctxtree search --here 'queue'  # every session in this folder from the last 30 d
 ctxtree pin t21               # keep a node in view: put back after every compaction, carried in every opening
 ctxtree aside t21 "..."       # set a wrong turn aside, with what is right instead (see below)
 ctxtree erase t21 "..." --yes # take its words out of the log for good: a pasted secret, private data (see below)
+ctxtree erase --text          # take one exact text (a key) out of every session, wherever it spread (see below)
 ctxtree standing             # what a compaction leaves in view: your latest words, the pins, the files edited
 ctxtree status --json        # warm or cold, and what each way back costs, read fast from the end of each log
 ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
@@ -300,6 +301,43 @@ and what another tool recorded of the session (a hook that keeps what was said).
 that repeat a line or a key-like token of it are named, each its own to erase. A turn's newest rows are not erased
 while the session is still writing them.
 
+**When a secret has spread: one exact text, out of every session.** A key pasted in one turn rarely stays there. A
+command prints it again, a subagent is handed it, another session reads the file it sits in. Erasing each of those
+turns would take all their other words too. So there is a second way to erase, by the text itself:
+
+```sh
+ctxtree erase --text                      # asks for the text at a prompt that does not show it
+some-command | ctxtree erase --text       # or takes it on a pipe: says where it is, and changes nothing
+some-command | ctxtree erase --text --yes # does it
+```
+
+The text is never given on the command line: the shell's history would keep it, other programs could read it while
+the command runs, and a session's log would hold it. It must be at least 8 characters. At the prompt, ctxtree says
+where the text is (each session, its folder and its turns) and asks you to type `erase` before it writes anything.
+Then `[erased]` stands wherever the text stood, and every other word is as it was:
+
+- in every session's log, in every folder: each row that holds it is rewritten where it lies, as long as it was, so
+  line numbers and nodes hold and a session still writing to its log is not disturbed. Claude Code's own notes in
+  the log lose the text too (a project's instructions, if the key sat in them). A thinking block that held it
+  becomes `[erased]` whole, since a thinking block can't be changed in part. A log that would read as other turns
+  or tool calls without the text is left, and named;
+- in the subagents' logs, the files of tool output beside a log, the prompt history, what was pasted with a prompt,
+  and Claude Code's notes on a project: each copy is overwritten where it stands;
+- in ctxtree's own files: its openings, notes and titles lose it, its archives of kept sessions are packed again
+  without it, and its index of a session is made again from the log;
+- in runwatch's record of each session that held it, which `runwatch forget` clears.
+
+Other files that hold the text are named and never changed: the rest of `~/.claude` (file backups, shell snapshots,
+your settings), another agent's sessions, runwatch's files, the output of background commands, the shells'
+histories. They are another tool's or your own. A folder there with more than 20,000 files is read only that far,
+and named. A row that holds the text in a field that names the row (its folder, its branch) keeps it, and is
+counted.
+
+Three limits, said each time. Only exact copies are found: not the text encoded, cut short, or reworded. A session
+that is open still holds the text in its window and can write it again, so clear or quit it and run the command once
+more. And erasing a key does not make it safe: every request that held it sent it to the model's provider, so
+change it where it was issued.
+
 Only you know a turn was wrong, so only your word sets one aside: say so and Claude runs the command (the plugin's
 skills tell it how). A session already running still holds the turn in its window, since that is Claude Code's to
 change. It leaves there at the next fold: a fold in place (`ctxtree compact fold`) never leaves a turn set aside
@@ -308,8 +346,10 @@ whole, and a fold and `/clear` starts from the correction.
 ## What it touches
 
 - **It reads** Claude Code's session logs in `~/.claude/projects` (and Codex's in `~/.codex/sessions`, when you name
-  one) and prints. One command changes a log, and only when you run it with `--yes`: `ctxtree erase`, which takes a
-  turn's words out of the log, its subagents' logs and Claude Code's prompt history (above). It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
+  one) and prints. One command changes a log, and only on your word (`--yes`, or `erase` typed at its own prompt):
+  `ctxtree erase`. By turn, it takes a turn's words out of the log, its subagents' logs and Claude Code's prompt
+  history; by text (`--text`), it takes one text out of every session's log and the files Claude Code keeps beside
+  them (above). It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
   work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command.
 - **It writes** a few small things:
   - the level and the switches you save (folding compactions, the fold tip), in `~/.config/ctxtree/config`
