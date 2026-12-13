@@ -78,6 +78,19 @@ heading, and posts that section as the GitHub release.
     most once in six hours for a process, and not on top of the stale-hooks word.
   - Nothing for a checkout linked in as the plugin, or for pip and npm alone: there is nothing to switch on.
   - Tests: 12 added for both, none changed.
+- **A Claude Code restarted in place is no longer taken for an old one, and the restart is one word.** Claude
+  Code's `/restart` runs it again in the same process and keeps the session: it reads today's hooks, and the
+  system's start time for the process stays where it was. ctxtree told an old Claude Code by that time alone, so a
+  session restarted that way stayed `hooks-stale` for good and went on being told to restart. Found before any
+  release held it.
+  - When a Claude Code read its hooks is now the later of when its process began and when it last started, which
+    Claude Code's own record of the session holds. Tried on 2.1.340: after `/restart` the session, the process and
+    its start time are the same, and the record holds the restart's time by the time the start hook runs. A `/clear`
+    leaves it where it was, so an old Claude Code is still told from one that isn't.
+  - `health` gains `"started"`, and judges `hooks-stale` and `old-version` by it.
+  - Every restart line now says `/restart` first, to wait until nothing is running there (it stops commands and
+    agents), and `/exit`, then `claude --resume <id>` for a Claude Code without it.
+  - Tests: 3 added, none changed.
 
 ## 0.3.1 (2026-12-13)
 
