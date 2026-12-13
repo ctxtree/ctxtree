@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-12)
 
 - **The fill is gone, and ctxtree never touches a message you send.** The fill (opt-in, `ctxtree fill on`) searched
   a session's history as each message was sent and added what it found to the message, from a hook that ran on
