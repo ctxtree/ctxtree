@@ -4576,18 +4576,38 @@ class ClearLeavesATrail(unittest.TestCase):
     def test_a_row_written_again_under_an_old_date_does_not_stand_for_the_fold(self):
         a = self.session("aaaa1111", 30)
         self.fold(a, at=self.now - 600)
-        old = iso(self.now - 3000)                                    # after a compaction, rows come dated before it
+        old = iso(self.now - 3000)                                    # after a compaction, rows come dated before it:
+        again = [dict(human("This session is being continued from a previous one.", 0), timestamp=old, isCompactSummary=True),
+                 dict(human("Base directory for this skill: /skills/fold", 0), timestamp=old, isMeta=True),
+                 {"type": "attachment", "timestamp": old, "attachment": {"type": "file"}}]   # its summary, a skill, a file
         rows = [dict(human("and the tray icon too", 0), timestamp=iso(self.now - 310))] \
             + [dict(says("m-long-%d" % i, "x" * 60000, 0), timestamp=iso(self.now - 300 + i)) for i in range(20)] \
-            + [dict(human("This session is being continued from a previous one.", 0), timestamp=old, isCompactSummary=True),
-               {"type": "attachment", "timestamp": old, "attachment": {"type": "file"}},
-               dict(says("m-after", "On it.", 0), timestamp=iso(self.now - 200))]
+            + again + [dict(says("m-after", "On it.", 0), timestamp=iso(self.now - 200))]
         with open(a, "a", encoding="utf-8") as f:                     # typed into, a long turn, a compaction, more work
             f.write("".join(json.dumps(e) + "\n" for e in rows))
         self.assertIsNone(ctxtree.typed_since(a, self.now - 600))     # the typed message is over a megabyte back
-        self.assertIs(ctxtree.went_on(a, self.now - 600), True)       # the summary's old date did not stop the reading
-        size = sum(len(json.dumps(e)) + 1 for e in rows[-2:]) + 10    # read from the attachment on: its old date is
-        self.assertEqual(ctxtree.typed_back(a, self.now - 600, size), (None, False))   # no proof the fold is reached
+        self.assertIs(ctxtree.went_on(a, self.now - 600), True)       # an old date after it did not stop the reading
+        for n in (4, 3, 2):                                           # read from the summary on, the skill, the file:
+            size = sum(len(json.dumps(e)) + 1 for e in rows[-n:]) + 10
+            self.assertEqual(ctxtree.typed_back(a, self.now - 600, size), (None, False))   # none is the fold reached
+
+    def test_went_on_counts_a_command_that_began_a_turn_and_a_message_with_a_line_break_in_it(self):
+        a, b, c = self.session("aaaa1111", 30), self.session("bbbb2222", 30), self.session("cccc3333", 30)
+        for path in (a, b, c):
+            self.fold(path, at=self.now - 600)
+        ran = '<command-message>ctxtree:sweep</command-message>\n<command-name>/ctxtree:sweep</command-name>'
+        with open(a, "a", encoding="utf-8") as f:                     # a skill's command, and its turn
+            f.write(json.dumps(dict(human(ran, 0), timestamp=iso(self.now - 300))) + "\n"
+                    + json.dumps(dict(says("m-sweep", "Two loose ends.", 0), timestamp=iso(self.now - 290))) + "\n")
+        with open(b, "a", encoding="utf-8") as f:                     # a command no reply follows: no work went on
+            f.write(json.dumps(dict(human('<command-name>/model</command-name>', 0), timestamp=iso(self.now - 300))) + "\n"
+                    + json.dumps(dict(human('<local-command-stdout>Set model</local-command-stdout>', 0),
+                                      timestamp=iso(self.now - 299))) + "\n")
+        with open(c, "a", encoding="utf-8") as f:                     # pasted words, the line separator kept as it is
+            f.write(json.dumps(dict(human("look\u2028at this", 0), timestamp=iso(self.now - 300)), ensure_ascii=False) + "\n")
+        went = {r["session"]: r["went_on"] for r in ctxtree.folds_waiting(now=self.now, went=True)}
+        self.assertEqual(went, {"aaaa1111": True, "bbbb2222": False, "cccc3333": True})
+        self.assertIsNone(ctxtree.typed_since(a, self.now - 600))     # the turn-end hook's own reading is as it was
 
     def test_a_sessions_status_says_whether_the_work_went_on_too(self):
         a, b = self.session("aaaa1111", 30), self.session("bbbb2222", 20)

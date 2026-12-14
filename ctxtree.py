@@ -3800,18 +3800,19 @@ def hook_seen(event, now):
 FOLD_AGAIN = 1800  # seconds: in the folded session, a message after this long away hears again that the fold waits
 
 
-def typed_back(path, since, size=1 << 20):
+def typed_back(path, since, size=1 << 20, commands=False):
     """What typed_since finds in the last `size` bytes of a log, and whether those rows reach back to `since` (or to
     the log's start). Where they don't, none found means not looked, not none typed. They reach back when the first
     message among them is dated at or before `since`. A row dated so anywhere else proves nothing: after a compaction
     Claude Code writes rows again under their first dates (its summary, attachments, the messages it keeps, and those
-    in one run, oldest first: so a first message that old has every later one after it)."""
+    in one run, oldest first: so a first message that old has every later one after it). `commands`: a command the
+    person typed counts too, when a reply followed it (a skill's turn, not /model or /compact)."""
     with open(path, "rb") as f:
         f.seek(0, 2)
         end = f.tell()
         f.seek(max(0, end - size))
-        lines = f.read().decode("utf-8", "replace").splitlines()
-    found, before, reached = None, None, None if end > size else True
+        lines = f.read().decode("utf-8", "replace").split("\n")  # not splitlines: a message can hold U+2028
+    found, before, reached, asked = None, None, None if end > size else True, None
     for line in lines[1:] if end > size else lines:  # the first line of a cut chunk is half a line
         try:
             e = json.loads(line)
@@ -3821,8 +3822,13 @@ def typed_back(path, since, size=1 << 20):
             continue
         if reached is None and e.get("type") in ("user", "assistant") and not (e.get("isCompactSummary") or e.get("isMeta")):
             reached = when(e) <= since
-        if when(e) > since and ((e.get("type") == "user" and starter(e) == "you") or (queued(e) or ("",))[0] == "you"):
+        who = starter(e) if e.get("type") == "user" else None
+        if when(e) > since and (who == "you" or (queued(e) or ("",))[0] == "you"):
             found = (when(e), before)
+        if who:  # a turn begins: by a command typed after `since`, it counts once a reply follows
+            asked = (when(e), before) if commands and who == "command" and when(e) > since else None
+        elif asked and e.get("type") == "assistant":
+            found, asked = asked, None
         before = when(e)
     return found, bool(reached)
 
@@ -3835,13 +3841,13 @@ def typed_since(path, since, size=1 << 20):
 
 
 def went_on(path, since, size=1 << 20, most=64 << 20):
-    """Whether a person typed into a session after `since`: True, False, or None where that can't be told. Its log
-    can't be read, or more than `most` bytes of it were written since and none of them holds a typed message. The log
-    is read from its end, four times as far back each time, until the rows reach `since`: one turn often writes more
-    than a megabyte, and "no one typed" must never mean "not looked"."""
+    """Whether a person typed into a session after `since` (a message, or a command that began a turn): True, False,
+    or None where that can't be told. Its log can't be read, or more than `most` bytes of it were written since and
+    none of them holds a typed message. The log is read from its end, four times as far back each time, until the
+    rows reach `since`: one turn often writes more than a megabyte, and "no one typed" must never mean "not looked"."""
     try:
         while True:
-            found, reached = typed_back(path, since, size)
+            found, reached = typed_back(path, since, size, commands=True)
             if found or reached:
                 return bool(found)
             if size >= most:
