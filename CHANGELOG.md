@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.6 (unreleased)
+## 0.3.6 (2026-12-14)
 
 - **A session whose cache has lapsed folds before its next request.** With a size set
   (`ctxtree compact fold --at 200k`), a session folded only as a turn ended past that size. But the dearest request
