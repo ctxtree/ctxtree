@@ -211,6 +211,17 @@ at a turn's end, so one very long turn can still pass the size. If a fold can't 
 doesn't fold at every turn: it folds again once the session has grown a quarter of the size past what the fold left
 (20k tokens at least).
 
+**It also folds a session whose cache has lapsed.** Claude's prompt cache lasts an hour on a Claude plan (five minutes
+on an API key). The first request after that writes the whole window to the cache again, at the price of writing, so a
+fold just before it costs nothing more and leaves much less to write. With a size set, the plugin waits until a
+session's cache has ended and a minute more, then folds it if it holds at least half the size (100k for 200k) and has
+grown 20k tokens since its last fold. A session you resume cold is folded the same way, a few seconds after it starts.
+It folds only when the last turn ended on Claude's answer, so never in the middle of work, and never a session folded
+since its last request. On screen it is the fold's line and a `/compact` that nobody typed, with ctxtree's words after
+it saying why: that is how the plugin asks. Replayed over 14 days of the author's own sessions, this came to 10.7%
+less than folding at 200k at a turn's end alone. It runs on a timer in the plugin, not on a hook: nothing runs as you
+send a message.
+
 The size is read as each turn ends, so setting it, changing it or turning it off reaches a session that is already
 running, and one a `/clear` started. Before 0.2.19 it was read once, when Claude Code started, and a Claude Code runs
 for days: on the author's machine the size had been set for a day and none of seven running sessions, each over
@@ -428,7 +439,8 @@ whole, and a fold and `/clear` starts from the correction.
 - **It never touches a message you send.** No hook runs as you send a message: ctxtree sees none on its way to
   Claude, and adds nothing to one. The plugin's two hooks run when a session starts and when a turn ends. What you
   typed is in the session's log with the rest of the conversation, and ctxtree reads that log, on your machine, at
-  those two moments and when you or Claude ask it to (a fold, a search, `recall`).
+  those two moments and when you or Claude ask it to (a fold, a search, `recall`). With a size to fold at set, it
+  also reads the end of the log once a session's cache has lapsed, on a timer, to see whether to fold it.
 - **Limits:** it knows Claude Code's and Codex CLI's log formats. Prices are list prices for current Claude models.
 
 ## License
