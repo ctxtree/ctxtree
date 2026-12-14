@@ -208,7 +208,8 @@ It does this only in a session where it can fold, so a session that couldn't is 
 Claude Code itself compacts is left as it is. In a trial the window went from 73k tokens to its fold and its last
 reply in 56 ms. It works in a session with a person at the prompt (a `claude -p` run can't compact from a plugin),
 at a turn's end, so one very long turn can still pass the size. If a fold can't bring a session under the size, it
-stops there and doesn't fold at every turn.
+doesn't fold at every turn: it folds again once the session has grown a quarter of the size past what the fold left
+(20k tokens at least).
 
 The size is read as each turn ends, so setting it, changing it or turning it off reaches a session that is already
 running, and one a `/clear` started. Before 0.2.19 it was read once, when Claude Code started, and a Claude Code runs
