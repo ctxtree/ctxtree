@@ -1080,7 +1080,7 @@ def inplace_file(sid):
 def inplace(sid):
     """What is known of the fold in place in one session: {"ready": when the plugin's hooks module said it is loaded
     there, "folded": when it last folded, "tokens": about what that left; and of the size it folds at by itself
-    (fold_told): "told": the size the module was last told, "shift": 1 while that is a token more than the size,
+    (fold_told): "told": the size the module was last told, "shift": how many tokens over the size that was,
     "left": the window of the first request after its last fold, "since": 1 from a fold to the next turn's end},
     or {}"""
     try:
@@ -1157,7 +1157,8 @@ def module_hook(event, now=None):
 def left_by_fold(path):
     """The window of the first request after a log's last compaction: what that compaction left, with the system
     prompt, the tools and the message that came next. None where there is no compaction, or no reply after it yet.
-    A reply the compaction kept is written again after it with its old time and its old window: not that one."""
+    A reply the compaction kept is written again after it with its old time and its old window: not that one. So
+    None too where the compaction's own time can't be read: a kept reply could not be told from a new one."""
     cut = left = None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -1172,7 +1173,7 @@ def left_by_fold(path):
                 if not isinstance(e, dict) or e.get("isSidechain"):
                     continue
                 if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
-                    cut, left = when(e) or 0, None
+                    cut, left = when(e), None
                 elif cut is not None and e.get("type") == "assistant" and (when(e) or 0) >= cut:
                     usage = (e.get("message") or {}).get("usage") if isinstance(e.get("message"), dict) else None
                     if isinstance(usage, dict):
@@ -1184,31 +1185,43 @@ def left_by_fold(path):
 
 
 FOLD_GROWN = 20000  # tokens: a session folds by itself again only once it has grown this much past its last fold
+FOLD_SHIFTS = 999   # the size told is 1 to this many tokens over, another at each turn's end
 
 
 def fold_told(sid, path, size):
     """The size the hooks module is told to fold at as a turn ends, and what to note of it.
 
-    The module (hooks/register.ts, since 0.2.19) remembers the size it last asked for a fold at, until a turn ends
-    under that size, and reads a second turn's end past it as "the fold could not get under the size": it then
-    never folds that session by itself again. But the turn after a fold can itself be long. On 2026-12-13 a session
-    folded at 337k, its next turn alone ended at 214k, and its next thirteen turns ended with no fold, up to 359k.
-    So both questions are answered here, where the log is.
+    The module as shipped from 0.2.19 (hooks/register.ts) remembers the size it last asked for a fold at, until a
+    turn ends under that size, and reads a second turn's end past it as "the fold could not get under the size": it
+    then never folds that session by itself again. But the turn after a fold can itself be long (2026-12-13: a
+    session folded at 337k, its next turn alone ended at 214k, and its next thirteen turns ended with no fold, up to
+    359k), and a fold it asks for may not come at all. So that question is answered here, where the log is, and the
+    module's memory is given nothing to match: the size told is another one at every turn's end, a token more each
+    time (FOLD_SHIFTS of them, then round again: at worst one turn's end in that many is passed by). To the module
+    another size starts anew.
     What a fold left is the first request after it, not the next turn's end. Where that is already near the size or
     past it (a size smaller than what a session starts with, or a long message straight after the fold), the size
     told is what it left and a quarter of the size more (FOLD_GROWN at least): it folds again once it has grown that
-    much, not at every turn's end, and not never.
-    And the size told is one token more, or less, after each fold: to the module that is another size, which starts
-    anew, so what it remembers never stands in a fold's way.
+    much, not at every turn's end, and not never. It is read from the log at the first turn's end a note sees (a
+    session folded before this, or a note lost), and after each fold: at each turn's end until the log shows it,
+    since a turn can end with no reply after the fold yet. Until then the size is told as set, and a size no fold
+    gets under folds at each turn's end past it. A compaction ctxtree was not asked about (in a Claude Code where
+    the module is not loaded) leaves the last reading.
     Decided here and not in the module because a Claude Code runs the module it started with: this reaches every
-    session at its next turn's end, one that had stopped folding too (a note from before this has no "told"). When
-    the module next changes, its own memory can go."""
+    session at its next turn's end, one that had stopped folding too. A module with no memory of its own is not
+    harmed by the counting: when the module next changes, its memory can go, and it can say which module it is.
+    Not another size after each fold alone (0.3.4 as first written: a token more, then a token less): a module
+    that had stopped at the size as set heard that size again after its next fold, and stopped again when that
+    turn was long; and a fold asked for that did not come left the same size told, which the module took for a
+    fold that could not get under it."""
     note = inplace(sid)
-    shift, left = 1 if note.get("shift") else 0, note.get("left")
-    if note.get("since") or ("told" not in note and "folded" in note):  # a fold since a turn last ended here
-        shift, left = 1 - shift, left_by_fold(path)
+    left, shift = note.get("left"), note.get("shift")
+    if note.get("since") or "told" not in note:  # a fold since a turn last ended here, or the note's first turn's end
+        left = left_by_fold(path)
+    shift = (shift if isinstance(shift, int) else 0) % FOLD_SHIFTS + 1  # (a note is a file: anything can be in it)
     told = max(size, left + max(FOLD_GROWN, size // 4) if isinstance(left, int) else 0) + shift
-    return told, {"told": told, "shift": shift or None, "left": left, "since": None}
+    again = 1 if note.get("since") and left is None else None  # the fold's first reply is not in the log yet
+    return told, {"told": told, "shift": shift, "left": left, "since": again}
 
 
 def fold_compactions():

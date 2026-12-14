@@ -11,16 +11,21 @@ heading, and posts that section as the GitHub release.
   by itself again. But one turn can add that much. On the author's machine a session folded at 337k, its next turn
   alone ended at 214k, and its next thirteen turns ended with no fold, up to 359k. A replay of 14 days of that
   machine's logs puts the cost at 14% more than folding at 200k costs. Now ctxtree.py answers the question, from
-  the log: what a fold left is the first request after it, not the next turn's end. And after each fold the module
-  is told the size one token off, which it takes for another size, so what it remembers never stands in a fold's
-  way. The module's own files are unchanged, so a Claude Code that already runs them needs no restart for this: a
-  session that had stopped folding starts again at its next turn's end.
+  the log: what a fold left is the first request after it, not the next turn's end. And the module is told
+  another size at every turn's end (the size set and 1 to 999 tokens more), so what it remembers is never what it
+  is told, and never stands in a fold's way. The module's own files are unchanged, so a Claude Code that already
+  runs them needs no restart for this: a session that had stopped folding starts again at its next turn's end.
+- **A fold asked for that did not come is asked for again.** The module notes the size before it asks Claude Code
+  to compact. Where Claude Code returned and had compacted nothing, the next turn's end past that size was taken
+  for a fold that could not get under it, and the session never folded by itself again.
 - **A size no fold can get under: folds again after growth, not never.** A fold leaves the system prompt, the
   tools, the map and the newest messages, which can be more than a small size (`--at 60k`). ctxtree stopped
   folding such a session by itself, for good. Now it folds again once the session has grown a quarter of the size
-  (20k tokens at least) past what the fold left: still not at every turn's end.
-  Tests: 4 added, none changed. One of them is the module's memory line for line, since `register.ts` has no tests
-  of its own.
+  (20k tokens at least) past what the fold left: still not at every turn's end. Replayed over the same 14 days at
+  60k: stopping for good cost $4,717, a fold at every turn's end $2,740 in 2,567 folds, this rule $2,218 in 884.
+  Tests: 8 added, 1 changed: the size told as a turn ends is now a token or two over the size set, so the test
+  that a size set while a session runs reaches it expects 200,001 and 150,002 where it expected 200,000 and
+  150,000. The module's memory is in them line for line, since `register.ts` has no tests of its own.
 
 ## 0.3.3 (2026-12-13)
 
