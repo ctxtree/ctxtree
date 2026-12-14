@@ -1010,6 +1010,122 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         write_session(self.path, self.rows + [dict(boundary, timestamp=None)] + after[1:])
         self.assertIsNone(ctxtree.left_by_fold(self.path))
 
+    def asked_about(self, rows, minutes_on, seconds=0):
+        """What the module is told when it asks about the session, its log as given, so long after 10:00"""
+        write_session(self.path, rows)
+        return ctxtree.hook({"hook_event_name": "session.idle", "transcript_path": self.path},
+                            now=ctxtree.when({"timestamp": ts(minutes_on)}) + seconds)
+
+    @staticmethod
+    def request(mid, m, window, uuid, **made):
+        """A reply as the log holds it: the window its request carried, and what it wrote to the cache for how long"""
+        e = says(mid, "ok", m)
+        e["message"]["model"] = "claude-opus-5-5"
+        e["message"]["usage"] = {"input_tokens": 2, "cache_read_input_tokens": window - 2000,
+                                 "cache_creation_input_tokens": 1998, "output_tokens": 5,
+                                 "cache_creation": made or {"ephemeral_1h_input_tokens": 1998}}
+        return row(e, uuid)
+
+    def test_a_session_whose_cache_has_lapsed_folds_from_half_the_size(self):
+        # the next request after the cache has lapsed writes the whole window again: a fold before it costs nothing
+        # more. The module waits out the cache's life and asks; ctxtree reads the log and says
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        big = self.rows + [row(human("go on", 29), "c1"), self.request("m4", 30, 150000, "c2")]
+        # its cache lives an hour from its last request, and it is taken for lapsed a minute after that
+        self.assertEqual(self.asked_about(big, 30 + 10), {"wait": 3000 + 60 + 1})
+        self.assertEqual(self.asked_about(big, 30 + 60, seconds=59), {"wait": 2})
+        self.assertEqual(self.asked_about(big, 30 + 60, seconds=60), {"fold": True})
+        self.assertEqual(self.asked_about(big, 30 + 600), {"fold": True})
+        # from half the size: a fold leaves the system prompt, the tools, the map and the newest messages, so a
+        # smaller window would gain little (the window is what the request carried and its reply)
+        small = self.rows + [row(human("go on", 29), "c1"), self.request("m4", 30, 99994, "c2")]
+        self.assertIsNone(self.asked_about(small, 30 + 600))
+        half = self.rows + [row(human("go on", 29), "c1"), self.request("m4", 30, 99995, "c2")]
+        self.assertEqual(self.asked_about(half, 30 + 600), {"fold": True})
+        os.environ["CTXTREE_FOLD_AT"] = "400k"    # someone who set a larger size is not folded far below it
+        self.assertIsNone(self.asked_about(big, 30 + 600))
+        os.environ.pop("CTXTREE_FOLD_AT")          # no size: nothing folds by itself, a lapsed cache or not
+        self.assertIsNone(self.asked_about(big, 30 + 600))
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        os.environ.pop("CTXTREE_COMPACT")          # and where compactions don't fold, nothing does
+        self.assertIsNone(self.asked_about(big, 30 + 600))
+        os.environ["CTXTREE_COMPACT"] = "fold"
+        self.assertIsNone(ctxtree.hook({"hook_event_name": "session.idle", "transcript_path": self.path + ".gone"}))
+
+    def test_the_cache_lives_as_long_as_the_last_request_that_wrote_to_it_asked_for(self):
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        at = ctxtree.when({"timestamp": ts(30)})
+        short = self.rows + [self.request("m4", 30, 150000, "c2", ephemeral_5m_input_tokens=1998)]
+        self.assertEqual(self.asked_about(short, 30 + 4), {"wait": 60 + 60 + 1})   # five minutes, on an API key
+        self.assertEqual(self.asked_about(short, 30 + 6), {"fold": True})
+        self.assertEqual(ctxtree.last_request(self.path), (at, 150005, 300))
+        # where none says, or one request asked for both: an hour, the longer, never lapsed while it may live
+        both = self.rows + [self.request("m4", 30, 150000, "c2", ephemeral_5m_input_tokens=998,
+                                         ephemeral_1h_input_tokens=1000)]
+        self.assertEqual(self.asked_about(both, 30 + 6), {"wait": 54 * 60 + 60 + 1})
+        none = self.request("m4", 30, 150000, "c2")
+        del none["message"]["usage"]["cache_creation"]
+        self.assertEqual(self.asked_about(self.rows + [none], 30 + 6), {"wait": 54 * 60 + 60 + 1})
+        # a request that only read the cache keeps the life the one before it wrote for
+        read = self.request("m5", 31, 150000, "c3")
+        read["message"]["usage"]["cache_creation"] = {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}
+        self.assertEqual(self.asked_about(short + [read], 31 + 6), {"fold": True})
+        self.assertEqual(ctxtree.last_request(self.path)[2], 300)
+
+    def test_a_session_folded_since_its_last_request_is_left_and_one_that_has_hardly_grown_since_too(self):
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        boundary = {"type": "system", "subtype": "compact_boundary", "timestamp": ts(40), "uuid": "x1"}
+        # folded at 10:40: the reply it kept is written again after the fold, with its first time and the window as
+        # it was before. Nothing has been asked of what the fold left: it is that fold, and none of it is cached
+        folded = self.rows + [self.request("m4", 30, 300000, "c2"), boundary, self.request("m4", 30, 300000, "c2")]
+        self.assertIsNone(self.asked_about(folded, 40 + 600))
+        self.assertIsNone(ctxtree.last_request(self.path))
+        # the same where the fold kept so much that the log's last megabyte holds nothing but what it kept: a
+        # megabyte and a half of tool results, written again under their first times
+        kept = [row(result("u9", "x" * 100000, 29), "k%d" % i) for i in range(15)]
+        heavy = self.rows + [self.request("m4", 30, 300000, "c2"), boundary] + kept + [
+            self.request("m4", 30, 300000, "c2")]
+        write_session(self.path, heavy)
+        self.assertEqual(ctxtree.last_request(self.path)[1], 300005)   # the end of the log reads as a request
+        self.assertIsNone(self.asked_about(heavy, 40 + 600))           # and the whole log says it is not one
+        # then it went on: the fold left 116k (the first request after it), and it has grown to 130k
+        on = folded + [row(human("go on", 50), "d1"), self.request("m5", 51, 116000, "d2"),
+                       self.request("m6", 52, 130000, "d3")]
+        self.assertEqual(ctxtree.left_by_fold(self.path if write_session(self.path, on) else self.path), 116000)
+        self.assertIsNone(self.asked_about(on, 52 + 600))         # past half the size, but only 14k past the fold
+        more = on + [self.request("m7", 53, 135995, "d4")]
+        self.assertEqual(self.asked_about(more, 53 + 600), {"fold": True})   # 20k grown: worth folding again
+        self.assertEqual(self.asked_about(more, 53 + 10), {"wait": 3000 + 60 + 1})
+        # a compaction whose time can't be read: a kept reply could not be told from a new one, so it is left
+        untimed = self.rows + [dict(boundary, timestamp=None), self.request("m5", 51, 300000, "d2")]
+        self.assertIsNone(self.asked_about(untimed, 51 + 600))
+        # a subagent's requests are not the conversation's
+        side = self.request("m8", 90, 300000, "s1")
+        side["isSidechain"] = True
+        self.assertEqual(ctxtree.last_request(self.path if write_session(self.path, more + [side]) else self.path)[0],
+                         ctxtree.when({"timestamp": ts(53)}))
+
+    def test_the_newest_request_is_found_however_much_was_written_after_it(self):
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        # a turn's end is read from the last megabyte of the log, then four times as far back each time: an
+        # interrupted turn can leave megabytes of tool results after its last reply
+        tail = [row(result("u9", "x" * 700000, 31), "r%d" % i) for i in range(3)]
+        rows = self.rows + [self.request("m4", 30, 150000, "c2")] + tail
+        write_session(self.path, rows)
+        self.assertEqual(ctxtree.last_request(self.path, size=1 << 20)[1], 150005)
+        # that turn did not end on an answer (it was interrupted, or it still runs): the session is left as it is,
+        # since a fold asked for while a turn runs would come at its end, with the cache warm again
+        self.assertIsNone(self.asked_about(rows, 30 + 600))
+        self.assertEqual(self.asked_about(rows + [row(says("m9", "Done.", 32), "c9")], 30 + 600), {"fold": True})
+        self.assertIsNone(ctxtree.last_request(self.path, size=1 << 20, most=1 << 20))   # not looked that far: not known
+        write_session(self.path, [row(human("hello", 0), "a1")])                          # a session nothing answered
+        self.assertIsNone(ctxtree.last_request(self.path))
+        self.assertIsNone(self.asked_about([row(human("hello", 0), "a1")], 600))
+
     def test_a_session_started_by_a_clear_folds_too_when_the_one_cleared_did(self):
         # the module hears no start after a /clear; the classic start hook knows which session was cleared
         new = os.path.join(self.dir.name, "c1ea0000-0000.jsonl")
@@ -1343,8 +1459,8 @@ class ThePluginsHooksModule(unittest.TestCase):
         # and it asks ctxtree.py beside the manifest, by the names module_hook answers to
         self.assertIn("`${$.plugin.root}/ctxtree.py`, 'hook'", src)
         self.assertEqual(sorted(set(re.findall(r"hook_event_name: '([a-z.]+)'", src))),
-                         ["session.compact", "session.start", "turn.complete"])
-        for name in ("session.start", "session.compact", "turn.complete"):
+                         ["session.compact", "session.idle", "session.start", "turn.complete"])
+        for name in ("session.start", "session.compact", "session.idle", "turn.complete"):
             self.assertIn('"%s"' % name, open(ctxtree.__file__, encoding="utf-8").read())
 
 

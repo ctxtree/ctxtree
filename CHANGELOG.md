@@ -3,6 +3,31 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.6 (unreleased)
+
+- **A session whose cache has lapsed folds before its next request.** With a size set
+  (`ctxtree compact fold --at 200k`), a session folded only as a turn ended past that size. But the dearest request
+  is the first one after the prompt cache has lapsed (an hour on a Claude plan, five minutes on an API key): it
+  writes the whole window to the cache again. A fold just before it costs nothing more, since the window is written
+  again either way, and leaves much less to write.
+  - The plugin's hooks module now waits, after each turn's end, until the session's cache has ended and a minute
+    more. It then asks ctxtree, which reads the log and says to fold, to wait longer, or to leave the session.
+  - It folds a session that holds at least half the size (100k for 200k) and has grown 20k tokens since its last
+    fold, and only when its last turn ended on Claude's answer. A session folded since its last request is left.
+  - A session resumed cold (`claude --resume` the next day) is folded the same way, three seconds after it starts.
+  - On screen it is the fold's line and a `/compact` that nobody typed, with ctxtree's words after it saying why.
+    That is how the module asks: a compaction it asks for from a timer itself would get Claude Code's summary (tried
+    on 2.1.340), and one run as `/compact` gets the fold. If ctxtree has no fold for it, nothing is compacted.
+  - It is a timer in the plugin, not a hook. Nothing runs as you send a message, as before.
+  - Measured: replayed over 14 days of the author's sessions, 10.7% less than folding at 200k at a turn's end alone,
+    in 178 more folds. Other rules on the same sessions: from any window at all, 12.2% in 312 folds; only once grown
+    a quarter of the size, 9.2%.
+  - Tried live on Claude Code 2.1.340, in a session resumed cold and in one left idle: two folds, no summary.
+  - **A session takes it up once it is restarted** (`/exit`, then `ctxtree resume`): a Claude Code keeps the hooks
+    module it started with. Until then it folds at a turn's end as before. `ctxtree health` says which sessions
+    hold the older module ("hooks stale").
+  - `ctxtree compact fold --at off` turns it off with the size. Tests: 4 added, and 9 for the module.
+
 ## 0.3.5 (2026-12-14)
 
 - **`went_on` is `null` where ctxtree can't tell, never `false`.** `ctxtree folds --json` says for each fold waiting

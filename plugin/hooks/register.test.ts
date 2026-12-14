@@ -1,5 +1,5 @@
-import type { RenderElement, SessionCompactResult, SessionMessage } from 'claude-code'
-import { expect, test } from 'claude-code/testing'
+import type { On, RenderElement, SessionCompactResult, SessionMessage } from 'claude-code'
+import { expect, mock, test, type Engine } from 'claude-code/testing'
 
 // The hooks module, with the engine and ctxtree.py both played by the test: `process.run` answers as ctxtree would.
 // Run: claude plugin test plugin  (Claude Code's own test kit; CI has no Claude Code, so it runs where one is installed)
@@ -333,4 +333,246 @@ test('any other message is drawn as the engine draws it', async ($, on) => {
 
   expect((await ui.find({ type: 'Text' }))?.text).toBe(said)
   await ui.unmount()
+})
+
+// A session whose cache has lapsed: the module waits out the cache's life after a turn's end, then asks ctxtree
+// ('session.idle'), which says to fold, to wait longer, or nothing. To fold it runs /compact, and answers that
+// compaction as any other: a compaction asked for from a timer itself would pass this module's own hook by (tried on
+// 2.1.340: the engine summarized). The clock is the test's: it moves when told.
+
+const HOUR = 3600_000
+const MINUTE = 60_000
+type Idle = {
+  idle: unknown[] // what ctxtree says each time it is asked about the idle session
+  ends?: number // when the cache ends by the engine's word; undefined: it does not say
+  warm?: boolean
+  fold?: string // ctxtree's fold when the compaction asks; undefined: it has none
+  size?: number // the size set; 0: none
+  refused?: boolean // the engine refuses to run a command
+  busy?: boolean // a turn began as the fold was asked for: /compact waits for its end
+  reading?: boolean // a turn ended while ctxtree read the log to answer
+}
+// the engine and ctxtree for a session with a size set, and what was asked, run and summarized
+function idleSession($: Engine, on: On, state: Idle) {
+  const clock = mock.clock(on)
+  const seen = { asked: [] as string[], commands: [] as string[], words: [] as string[], summaries: 0 }
+  on('session.info', () => ({ value: { transcriptPath: '/logs/abc.jsonl' } }))
+  on('process.run', async (_, e) => {
+    const name = String(JSON.parse(e.init?.stdin ?? '{}').hook_event_name)
+    seen.asked.push(name)
+    if (name === 'session.compact') return ran(state.fold === undefined ? '' : JSON.stringify({ text: state.fold, keep: null, kept: 0 }))
+    if (name === 'session.idle' && state.reading) await $.turn.complete(TURN)
+    if (name === 'session.idle') return ran(state.idle.length ? JSON.stringify(state.idle.shift()) : '')
+    return ran(JSON.stringify(state.size === 0 ? { compact: 'fold' } : { compact: 'fold', fold_at: state.size ?? 200000 }))
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 0,
+      context: { tokens: 150000, window: 1000000 },
+      rateLimits: {},
+      cost: { usd: 0 },
+      ...(state.ends === undefined ? {} : { promptCache: { isWarm: state.warm ?? true, expiresAt: state.ends, ttl: '1h' } }),
+    },
+  }) as never)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  // /compact as the engine runs it: a compaction of the conversation, which every hook hears
+  on('command.run', async (_, e) => {
+    if (state.refused) throw new Error('not available here')
+    seen.commands.push(e.command)
+    if (state.busy) await $.turn.complete(TURN)
+    seen.words.push(e.args)
+    const out = await $.session.compact({ trigger: 'manual', messages: ROWS, ...(e.args ? { instructions: e.args } : {}) })
+    return { text: typeof out.skip === 'string' ? out.skip : 'Compacted' }
+  })
+  on('session.compact', () => {
+    seen.summaries += 1
+    return summary()
+  })
+  return { clock, seen }
+}
+const idles = (asked: string[]) => asked.filter(name => name === 'session.idle').length
+
+test('a session left until its cache has ended is asked about a minute later, and folds when ctxtree says so', async ($, on) => {
+  const state: Idle = { idle: [{ fold: true }], ends: HOUR, fold: 'THE FOLD' }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN) // 150k: under the size, so nothing folds as the turn ends
+  expect(seen.asked).toEqual(['turn.complete'])
+  await clock.advance(HOUR + MINUTE - 1)
+  expect(seen.asked).toEqual(['turn.complete']) // its cache may still live: not asked yet
+  state.warm = false
+  await clock.advance(1)
+  expect(seen.asked).toEqual(['turn.complete', 'session.idle', 'session.compact']) // asked, told to fold, and it folded
+  expect(seen.commands).toEqual(['compact'])
+  // run with words that say why: on screen, and by them the module knows the compaction for its own
+  expect(seen.words).toEqual(["ctxtree: this session's cache has lapsed, so folding it now costs nothing more"])
+  expect(seen.summaries).toBe(0) // with ctxtree's fold: the engine summarized nothing
+  await clock.advance(10 * HOUR)
+  expect(idles(seen.asked)).toBe(1) // once: nothing is asked again until a turn ends
+})
+
+test('each turn\'s end begins the wait anew, and a fold at a turn\'s end or the size taken off ends it', async ($, on) => {
+  const state: Idle = { idle: [], ends: HOUR }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR / 2)
+  state.ends = HOUR / 2 + HOUR // a turn in between: its cache ends an hour after it
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR / 2 + MINUTE)
+  expect(idles(seen.asked)).toBe(0) // the first wait was ended by the second turn's end
+  state.warm = false
+  await clock.advance(HOUR / 2)
+  expect(idles(seen.asked)).toBe(1)
+
+  state.warm = true
+  state.ends = clock.now() + HOUR
+  await $.turn.complete(TURN)
+  state.size = 0 // `ctxtree compact fold --at off`: nothing folds by itself
+  await $.turn.complete(TURN)
+  await clock.advance(3 * HOUR)
+  expect(idles(seen.asked)).toBe(1)
+
+  state.size = 100000 // past the size: it folds as the turn ends, and what a fold leaves is not cached
+  state.ends = clock.now() + HOUR
+  await $.turn.complete(TURN)
+  expect(seen.summaries).toBe(1) // (the turn's-end fold, which this test's ctxtree left to the engine)
+  await clock.advance(3 * HOUR)
+  expect(idles(seen.asked)).toBe(1)
+  expect(seen.commands).toEqual([])
+})
+
+test('where the engine does not say when the cache ends it waits an hour, and then as long as ctxtree says', async ($, on) => {
+  const state: Idle = { idle: [{ wait: 240 }, { wait: 5 }, {}] }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR + MINUTE - 1)
+  expect(idles(seen.asked)).toBe(0)
+  await clock.advance(1)
+  expect(idles(seen.asked)).toBe(1) // by the log its cache lives four minutes more (ctxtree read the lifetime there)
+  await clock.advance(240000 - 1)
+  expect(idles(seen.asked)).toBe(1)
+  await clock.advance(1)
+  expect(idles(seen.asked)).toBe(2) // five seconds more, it says: never asked again within the minute
+  await clock.advance(MINUTE - 1)
+  expect(idles(seen.asked)).toBe(2)
+  await clock.advance(1)
+  expect(idles(seen.asked)).toBe(3) // and now nothing: the session is left as it is
+  await clock.advance(10 * HOUR)
+  expect(idles(seen.asked)).toBe(3)
+  expect(seen.commands).toEqual([])
+})
+
+test('a request after the turn\'s end moved the cache\'s end: the engine\'s word is waited out before ctxtree is asked', async ($, on) => {
+  const state: Idle = { idle: [{}], ends: HOUR }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN)
+  state.ends = HOUR + 20 * MINUTE // something read the cache twenty minutes on
+  await clock.advance(HOUR + MINUTE)
+  expect(idles(seen.asked)).toBe(0)
+  await clock.advance(20 * MINUTE - 1)
+  expect(idles(seen.asked)).toBe(0)
+  state.warm = false
+  await clock.advance(1)
+  expect(idles(seen.asked)).toBe(1)
+})
+
+test('a compaction asked for in an idle session folds or does nothing: never the engine\'s summary', async ($, on) => {
+  const state: Idle = { idle: [{ fold: true }], ends: HOUR, warm: false } // told to fold, then no fold to be had
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR + MINUTE)
+  expect(seen.asked).toEqual(['turn.complete', 'session.idle', 'session.compact'])
+  expect(seen.commands).toEqual(['compact'])
+  expect(seen.summaries).toBe(0) // nobody is there to wait for a summary, and it would read the whole window cold
+
+  // any other compaction is the engine's when ctxtree says nothing, as before: a person's own /compact too, with
+  // words of their own or none
+  expect((await $.session.compact({ trigger: 'manual', messages: ROWS })).messages?.[0]?.text).toBe('the engine summarized')
+  expect((await $.session.compact({ trigger: 'manual', messages: ROWS, instructions: 'keep the plan' })).messages?.[0]?.text).toBe(
+    'the engine summarized',
+  )
+  expect((await $.session.compact({ trigger: 'auto', messages: ROWS })).messages?.[0]?.text).toBe('the engine summarized')
+  // and the module's own is known by its words whenever it comes, however long the engine held it
+  expect(
+    await $.session.compact({
+      trigger: 'manual',
+      messages: ROWS,
+      instructions: "ctxtree: this session's cache has lapsed, so folding it now costs nothing more",
+    }),
+  ).toEqual({ skip: 'ctxtree has no fold for this session now, so it is left as it is' })
+})
+
+test('where the engine refuses to run a command, the wait ends quietly and leaves no mark', async ($, on) => {
+  const state: Idle = { idle: [{ fold: true }, { fold: true }], ends: HOUR, warm: false, fold: 'THE FOLD', refused: true }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR + MINUTE)
+  expect(seen.asked).toEqual(['turn.complete', 'session.idle'])
+  // and the next compaction, a person's own, is the engine's when ctxtree says nothing: the refusal left no mark
+  state.fold = undefined
+  expect((await $.session.compact({ trigger: 'manual', messages: ROWS })).messages?.[0]?.text).toBe('the engine summarized')
+  state.ends = clock.now() + HOUR // the next turn's end waits again
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR + MINUTE)
+  expect(idles(seen.asked)).toBe(2)
+})
+
+test('a moment after a session\'s start it is asked about, for one resumed cold; with no size set nothing waits', async ($, on) => {
+  const state: Idle = { idle: [{ fold: true }], fold: 'THE FOLD' }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.advance(2999)
+  expect(seen.asked).toEqual(['session.start'])
+  await clock.advance(1)
+  expect(seen.asked).toEqual(['session.start', 'session.idle', 'session.compact'])
+  expect(seen.commands).toEqual(['compact'])
+  expect(seen.summaries).toBe(0)
+
+  state.size = 0
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await clock.advance(10 * HOUR)
+  expect(idles(seen.asked)).toBe(1)
+})
+
+test('a turn that began as the fold was asked for is not folded at its end: its cache is warm again', async ($, on) => {
+  const state: Idle = { idle: [{ fold: true }, { fold: true }], ends: HOUR, warm: false, fold: 'THE FOLD', busy: true }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR + MINUTE)
+  // /compact waited for the turn, whose end was heard, and the compaction that then came was let go
+  expect(seen.asked).toEqual(['turn.complete', 'session.idle', 'turn.complete'])
+  expect(seen.commands).toEqual(['compact'])
+  expect(seen.summaries).toBe(0)
+
+  state.busy = false // left again until its cache has ended: it folds
+  state.ends = clock.now() + HOUR
+  await clock.advance(HOUR + MINUTE)
+  expect(seen.asked).toEqual(['turn.complete', 'session.idle', 'turn.complete', 'session.idle', 'session.compact'])
+  expect(seen.summaries).toBe(0)
+})
+
+test('a turn that ended while ctxtree read the log is not folded: what ctxtree said was of the session before it', async ($, on) => {
+  const state: Idle = { idle: [{ fold: true }, { fold: true }], ends: HOUR, warm: false, fold: 'THE FOLD', reading: true }
+  const { clock, seen } = idleSession($, on, state)
+
+  await $.turn.complete(TURN)
+  await clock.advance(HOUR + MINUTE)
+  // told to fold, but a turn had ended by then: no /compact is run, and that turn's end began the wait anew
+  expect(seen.asked).toEqual(['turn.complete', 'session.idle', 'turn.complete'])
+  expect(seen.commands).toEqual([])
+
+  state.reading = false
+  state.ends = clock.now() + HOUR
+  await clock.advance(HOUR + MINUTE)
+  expect(seen.asked).toEqual(['turn.complete', 'session.idle', 'turn.complete', 'session.idle', 'session.compact'])
+  expect(seen.commands).toEqual(['compact'])
+  expect(seen.summaries).toBe(0)
 })

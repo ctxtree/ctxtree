@@ -1110,7 +1110,9 @@ def module_hook(event, now=None):
     ends: whether compactions are folded and past what size it folds by itself, as they are set now; and ctxtree
     learns that the module is loaded in that session (`status --json` then says so). Asked again because a Claude
     Code runs for days: a setting made after it began, and a session a /clear started in it, are reached at the next
-    turn's end, and turning the fold off stops a session already running. At a compaction:
+    turn's end, and turning the fold off stops a session already running. When it asks about a session that nothing
+    has been asked of for the life of its cache ("session.idle", with a size set): whether to fold it now, or how
+    long its cache lives yet (fold_idle). At a compaction:
     the fold that stands in its place and the row from which the newest messages stay whole, or, of a summary
     computed ahead of time, that none is needed. Nothing when `compact = fold` is not set: the engine then compacts
     as it always did."""
@@ -1130,6 +1132,11 @@ def module_hook(event, now=None):
         if not fold_compactions():
             return None
         return dict({"compact": "fold"}, **({"fold_at": size} if size else {}))
+    if event.get("hook_event_name") == "session.idle":
+        # the module waited out the cache's life after a turn's end (or a moment after a session's start, for one
+        # resumed cold) and nothing was asked since: with a size set, whether to fold now (fold_idle)
+        size = fold_at()
+        return fold_idle(path, size, now) if size and os.path.exists(path) else None
     if not fold_compactions():
         return None
     if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
@@ -1154,12 +1161,11 @@ def module_hook(event, now=None):
     return {"text": text, "keep": kept[0]["uuid"] if kept else None, "kept": len(kept)}
 
 
-def left_by_fold(path):
-    """The window of the first request after a log's last compaction: what that compaction left, with the system
-    prompt, the tools and the message that came next. None where there is no compaction, or no reply after it yet.
-    A reply the compaction kept is written again after it with its old time and its old window: not that one. So
-    None too where the compaction's own time can't be read: a kept reply could not be told from a new one."""
-    cut = left = None
+def last_compaction(path):
+    """Of a log's last compaction: (whether the log holds one, when it was, the window of the first request after
+    it). The whole log is read. (False, None, None) where it holds none, or can't be read. The time is None where
+    the compaction's row has none, and the window None where no reply has come after it yet (left_by_fold)."""
+    seen, cut, left = False, None, None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -1173,15 +1179,23 @@ def left_by_fold(path):
                 if not isinstance(e, dict) or e.get("isSidechain"):
                     continue
                 if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
-                    cut, left = when(e), None
+                    seen, cut, left = True, when(e), None
                 elif cut is not None and e.get("type") == "assistant" and (when(e) or 0) >= cut:
                     usage = (e.get("message") or {}).get("usage") if isinstance(e.get("message"), dict) else None
                     if isinstance(usage, dict):
                         left = sum(usage.get(k) or 0 for k in
                                    ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) or None
     except OSError:
-        return None
-    return left
+        return False, None, None
+    return seen, cut, left
+
+
+def left_by_fold(path):
+    """The window of the first request after a log's last compaction: what that compaction left, with the system
+    prompt, the tools and the message that came next. None where there is no compaction, or no reply after it yet.
+    A reply the compaction kept is written again after it with its old time and its old window: not that one. So
+    None too where the compaction's own time can't be read: a kept reply could not be told from a new one."""
+    return last_compaction(path)[2]
 
 
 FOLD_GROWN = 20000  # tokens: a session folds by itself again only once it has grown this much past its last fold
@@ -1222,6 +1236,103 @@ def fold_told(sid, path, size):
     told = max(size, left + max(FOLD_GROWN, size // 4) if isinstance(left, int) else 0) + shift
     again = 1 if note.get("since") and left is None else None  # the fold's first reply is not in the log yet
     return told, {"told": told, "shift": shift, "left": left, "since": again}
+
+
+CACHE_SHORT = 300   # seconds: how long the cache lives where a request asked for five minutes (TTL: for an hour)
+FOLD_LAPSED = 60    # seconds past the end of its cache's life before a session is taken for cold
+
+
+def last_request(path, size=1 << 20, most=16 << 20):
+    """The newest request of a session's own conversation, read from the end of its log: (when its reply was written,
+    the window it left: what it carried and its reply, how long its cache lives in seconds). None where the end of
+    the log holds none, or none since the log's last compaction: the replies a compaction kept are written again
+    after it under their first times, with the window as it was before, and nothing has been asked of what the
+    compaction left. The newest by its time for the same reason, not the last in the file. The cache lives as long as
+    the newest request that wrote to it asked for, an hour or five minutes: an hour where none says or one asked for
+    both, the longer, so that a cache is never taken for lapsed while it may live. Read from the end, four times as
+    far back each time (`most` bytes at the most), until a request or a compaction is found."""
+    while True:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            end = f.tell()
+            f.seek(max(0, end - size))
+            lines = f.read().decode("utf-8", "replace").split("\n")  # not splitlines: a message can hold U+2028
+        cut, cut_seen, newest, life = None, False, None, None
+        for line in lines[1:] if end > size else lines:  # the first line of a cut chunk is half a line
+            boundary = '"compact_boundary"' in line
+            if not boundary and '"usage"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("isSidechain"):
+                continue
+            if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
+                cut, cut_seen, newest, life = when(e), True, None, None
+                continue
+            message = e.get("message") if isinstance(e.get("message"), dict) else {}
+            usage, t = message.get("usage"), when(e)
+            if e.get("type") != "assistant" or not isinstance(usage, dict) or t is None \
+                    or message.get("model") in (None, "<synthetic>") or (cut_seen and (cut is None or t < cut)):
+                continue
+            num = lambda k, u=usage: u.get(k) if isinstance(u.get(k), int) else 0
+            window = num("input_tokens") + num("cache_read_input_tokens") + num("cache_creation_input_tokens")
+            if not window:
+                continue
+            made = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+            hour, short = made.get("ephemeral_1h_input_tokens") or 0, made.get("ephemeral_5m_input_tokens") or 0
+            if newest is None or t >= newest[0]:
+                newest = (t, window + num("output_tokens"))
+                life = TTL if hour else CACHE_SHORT if short else life
+        if newest or cut_seen or end <= size or size >= most:
+            return (newest[0], newest[1], life or TTL) if newest else None
+        size *= 4
+
+
+def fold_idle(path, size, now):
+    """What the hooks module is told of a session that nothing has been asked of for a while: {"fold": True}, its
+    cache has lapsed and it is worth folding now; {"wait": seconds}, by its log its cache lives that long yet, so ask
+    again then; None, leave it as it is.
+
+    A session's next request after its cache has lapsed writes its whole window to the cache again, at the price of
+    writing. A fold before that request costs nothing more, since the window is written again either way, and the
+    request then writes what the fold left. (At a turn's end a fold gives up a warm cache; here there is none to give
+    up.) In 14 days of the author's sessions to 2026-12-13, 316 requests woke a session after more than an hour, and
+    they were $1,320 of $4,686 at list price.
+    It folds from half the size set, and only once the window has grown FOLD_GROWN past what its last fold left: a
+    fold leaves the system prompt, the tools, the map and the newest messages, tens of thousands of tokens, so a
+    smaller window would gain little, and one that has hardly grown since its last fold nothing. Replayed over the
+    14 days to 2026-12-14 at 200k, against folding at a turn's end alone: 10.7% less in 178 folds; from 100k
+    whatever the size, the same; grown a quarter of the size, as at a turn's end, 9.2%; from any window at all,
+    12.2% in 312 folds, most of which change little. Half the size and not 100k, so that someone who set a larger
+    size is not folded far below it.
+    Only a session whose last turn ended on the agent's answer: the module's fold is queued until the session is
+    idle, so one asked for while a turn waits on a long tool call would come as that turn ends, with its cache warm
+    again. A turn that was interrupted reads the same in the log, and is left too.
+    Decided here, where the log is: the module only waits, by the engine's own word of when the cache ends where it
+    has one, and asks. Nothing is asked of a session folded since its last request: what it holds is that fold, and
+    nothing of it is cached. last_request sees that where the end of the log holds the compaction, and the whole
+    log is read before a fold is asked for, for where it does not.
+    The module asks on a timer, never as a message is sent: no hook of ctxtree's runs then (hook_says)."""
+    try:
+        last = last_request(path)
+    except OSError:
+        return None
+    if last is None:
+        return None
+    at, window, life = last
+    lives = at + life + FOLD_LAPSED - now
+    if lives > 0:
+        return {"wait": int(lives) + 1}
+    if window < size // 2 or not tail(path)["answered"]:
+        return None  # small; or its last turn did not end on an answer: one still running, or one interrupted
+    # the whole log now, as a fold would read it anyway: the end of it can be nothing but the replies a fold kept,
+    # written again after it (megabytes, with tool results in them), and they read as requests of their first times
+    compacted, cut, left = last_compaction(path)
+    if compacted and (cut is None or at < cut):
+        return None  # nothing was asked of it since its last compaction
+    return {"fold": True} if window >= (left or 0) + FOLD_GROWN else None
 
 
 def fold_compactions():
@@ -3389,7 +3500,7 @@ def hook_says(event, now=None):
     word to you about folding, when the session has grown very big or is folded and waiting for its /clear.
     Otherwise nothing. No hook runs as a message is sent: ctxtree reads none on its way, and adds nothing to one."""
     now = now or time.time()
-    if event.get("hook_event_name") in ("session.start", "turn.complete", "session.compact"):  # from the hooks module
+    if event.get("hook_event_name") in ("session.start", "turn.complete", "session.idle", "session.compact"):  # from the hooks module
         return module_hook(event, now)
     if event.get("hook_event_name") == "UserPromptSubmit":
         # a plugin older than 0.3.0, or a session that began under one, still calls as each message is sent. There is
@@ -4860,9 +4971,11 @@ def main(argv):
                   "(/exit, then `%s resume`). `%s status --json` says \"compact\": \"fold\" for a session it holds in. "
                   "%s compact summary turns it off." % (YOU, YOU, YOU))
             at = fold_at()
-            print("A session also folds by itself once its window passes %dk tokens at the end of a turn%s. `%s compact "
-                  "fold --at off` leaves that to when a compaction comes." % (
-                      at // 1000, " (CTXTREE_FOLD_AT)" if os.environ.get("CTXTREE_FOLD_AT") else "", YOU)
+            print("A session also folds by itself once its window passes %dk tokens at the end of a turn%s. One left "
+                  "until its cache has lapsed folds too, from %dk: its next request would write the whole window to "
+                  "the cache again, so the fold costs nothing more. It shows as a /compact nobody typed, and says "
+                  "why. `%s compact fold --at off` leaves both to when a compaction comes." % (
+                      at // 1000, " (CTXTREE_FOLD_AT)" if os.environ.get("CTXTREE_FOLD_AT") else "", at // 2000, YOU)
                   if at else "It folds when a compaction comes: Claude Code's own at its limit, or /compact. To have a "
                   "session fold by itself as it grows: `%s compact fold --at 200k` (its window, in tokens, at a turn's "
                   "end)." % YOU)
