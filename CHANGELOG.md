@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.5 (unreleased)
+## 0.3.5 (2026-12-14)
 
 - **`went_on` is `null` where ctxtree can't tell, never `false`.** `ctxtree folds --json` says for each fold waiting
   whether you typed into its session since (`went_on`), so that another tool does not clear a session whose work
