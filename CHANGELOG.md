@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.4 (unreleased)
+## 0.3.4 (2026-12-13)
 
 - **A long turn after a fold no longer stops a session from folding.** With a size set
   (`ctxtree compact fold --at 200k`), the plugin's hooks module remembers the size it last asked for a fold at, and
@@ -23,7 +23,7 @@ heading, and posts that section as the GitHub release.
   folding such a session by itself, for good. Now it folds again once the session has grown a quarter of the size
   (20k tokens at least) past what the fold left: still not at every turn's end. Replayed over the same 14 days at
   60k: stopping for good cost $4,717, a fold at every turn's end $2,740 in 2,567 folds, this rule $2,218 in 884.
-  Tests: 8 added, 1 changed: the size told as a turn ends is now a token or two over the size set, so the test
+  Tests: 8 added, 1 changed: the size told as a turn ends is now a token or more over the size set, so the test
   that a size set while a session runs reaches it expects 200,001 and 150,002 where it expected 200,000 and
   150,000. The module's memory is in them line for line, since `register.ts` has no tests of its own.
 
