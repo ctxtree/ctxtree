@@ -326,23 +326,17 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
       <div class="free">
         <div><b>0 tokens</b><span>to fold a session</span></div>
         <div><b>0 calls</b><span>to any server</span></div>
-        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "ctxtree fill on" -->
-        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "add the history a message points at" -->
-        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "once a session" -->
-        <!-- claim-source: gh:ctxtree/ctxtree/README.md "nothing is sent anywhere but to Claude, with the message" -->
-        <!-- claim-source: none. Off unless set: fill_on() in ctxtree.py. It reads the message sent, from the prompt hook,
-             not keys: fill_hook(). ctxtree.py imports no network module; the fill writes its log in state_dir() (fill.log)
-             and its index in the cache (cached_nodes), and hands what it adds to Claude Code with the message. With the
-             fill off, fold_nudge and fold_waiting check only whether a message starts with a slash, and
-             plugin/hooks/register.ts whether a row starts with ctxtree's own fold. -->
-        <div><b>Off</b><span>unless you run <code>ctxtree fill on</code>. Then ctxtree reads each message once you send it, not as you type. It does this on your machine, to add the history a message points at. Nothing is sent anywhere but to Claude, with the message. With it off, ctxtree only checks how a message starts, so its tip to fold, shown once a session, skips commands like <code>/clear</code>.</span></div>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "It never touches a message you send." -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "No hook runs as you send a message" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "No hook runs as a message is sent: ctxtree reads none on its way, and adds nothing to one." -->
+        <div><b>Never</b><span>watches what you type</span></div>
         <!-- claim-source: gh:ctxtree/ctxtree/README.md "titles if you ask" -->
         <!-- claim-source: gh:ctxtree/ctxtree/README.md "the turns you set aside" -->
         <!-- claim-source: gh:ctxtree/ctxtree/README.md "the sessions you keep" -->
         <!-- claim-source: gh:ctxtree/ctxtree/README.md "an index of the history it searches" -->
         <!-- claim-source: none. The first message of a fresh start is the opening for resume and /clear. The small notes
-             are the sizes of fresh starts, the fold and nudge marks, the fill's log and the bench's files (state_dir() in
-             ctxtree.py). The index is written for the fill and for recall (cached_nodes in ctxtree.py). -->
+             are the sizes of fresh starts and the marks ctxtree keeps of folds, tips and running sessions (state_dir()
+             in ctxtree.py). The index is written when recall first reads a session (cached_nodes in ctxtree.py). -->
         <div><b>On your disk</b><span>it saves your settings, small notes, the first message of a fresh start, and titles if you ask. It also saves the turns you set aside, the sessions you keep, and an index of the history it searches.</span></div>
       </div>
     </div>
