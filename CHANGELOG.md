@@ -3,6 +3,27 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.5 (unreleased)
+
+- **`went_on` is `null` where ctxtree can't tell, never `false`.** `ctxtree folds --json` says for each fold waiting
+  whether you typed into its session since (`went_on`), so that another tool does not clear a session whose work
+  has gone on. It said `false` where it had not looked, or had looked past what you did. A tool should clear only
+  on `false`.
+  - The session's log could not be read. It now says `null`.
+  - The typed message lay more than a megabyte back in the log, and one turn often writes more than that. In 14 days
+    of the author's logs 231 turns did; replayed on 116 of them, the old reading said `false` after every one and
+    the new one `true`. It now reads back as far as the fold (64 MiB at most, then `null`).
+  - What counts as reaching the fold: the first message read is dated at or before it. A row dated so anywhere else
+    proves nothing, since a compaction writes rows again under their first dates. Checked on those logs as they
+    stood after each row, at each size read: wrong in none of 582,041 readings, where "any row dated before the
+    fold" was wrong in 1,722.
+  - A command you typed that began a turn (a skill's, such as `/ctxtree:sweep`) now counts as typing. One that no
+    reply follows (`/model`, `/compact`) does not. In those logs 20 of 137 commands began a turn, 18 of them the
+    fold's own, which is dated before the fold it makes.
+  - A message holding a line separator (U+2028, which pasted words can carry) was passed over. It is read now.
+- **`ctxtree status --json` carries `went_on` and `pid` too**, in a session's "fold": one call says it for a session.
+  Tests: 5 added.
+
 ## 0.3.4 (2026-12-13)
 
 - **A long turn after a fold no longer stops a session from folding.** With a size set
