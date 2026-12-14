@@ -1079,7 +1079,10 @@ def inplace_file(sid):
 
 def inplace(sid):
     """What is known of the fold in place in one session: {"ready": when the plugin's hooks module said it is loaded
-    there, "folded": when it last folded, "tokens": about what that left}, or {}"""
+    there, "folded": when it last folded, "tokens": about what that left; and of the size it folds at by itself
+    (fold_told): "told": the size the module was last told, "shift": 1 while that is a token more than the size,
+    "left": the window of the first request after its last fold, "since": 1 from a fold to the next turn's end},
+    or {}"""
     try:
         with open(inplace_file(sid), encoding="utf-8") as f:
             m = json.load(f)
@@ -1120,11 +1123,13 @@ def module_hook(event, now=None):
         # Claude Code where this module is not loaded, and must not go on saying that it folds (folds_in_place).
         # Noted where compactions don't fold too: `ctxtree health` then says whether the module is loaded there,
         # before anyone switches the fold on and finds it is not
-        pid = os.environ.get("CLAUDE_PID") or ""
-        inplace_note(sid, ready=int(now), pid=int(pid) if pid.isdigit() else None)
+        pid, size, more = os.environ.get("CLAUDE_PID") or "", fold_at(), {}
+        if size and event.get("hook_event_name") == "turn.complete":
+            size, more = fold_told(sid, path, size)
+        inplace_note(sid, ready=int(now), pid=int(pid) if pid.isdigit() else None, **more)
         if not fold_compactions():
             return None
-        return dict({"compact": "fold"}, **({"fold_at": fold_at()} if fold_at() else {}))
+        return dict({"compact": "fold"}, **({"fold_at": size} if size else {}))
     if not fold_compactions():
         return None
     if event.get("trigger") == "precompute":  # a summary made ahead of a compaction that the fold will answer
@@ -1145,8 +1150,65 @@ def module_hook(event, now=None):
     kept = rows[at:] if at is not None else []
     text = fold_in_place(s, budget(level_in_force(), s), kept=bool(kept), said=[
         (who, t, words) for line, who, t, words in said if kept and line >= kept[0]["line"]])
-    inplace_note(sid, folded=int(now), tokens=(len(text) + sum(r["size"] for r in kept)) // CHARS)
+    inplace_note(sid, folded=int(now), tokens=(len(text) + sum(r["size"] for r in kept)) // CHARS, since=1)
     return {"text": text, "keep": kept[0]["uuid"] if kept else None, "kept": len(kept)}
+
+
+def left_by_fold(path):
+    """The window of the first request after a log's last compaction: what that compaction left, with the system
+    prompt, the tools and the message that came next. None where there is no compaction, or no reply after it yet.
+    A reply the compaction kept is written again after it with its old time and its old window: not that one."""
+    cut = left = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                boundary = '"compact_boundary"' in line
+                if not boundary and (cut is None or left is not None or '"usage"' not in line):
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("isSidechain"):
+                    continue
+                if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
+                    cut, left = when(e) or 0, None
+                elif cut is not None and e.get("type") == "assistant" and (when(e) or 0) >= cut:
+                    usage = (e.get("message") or {}).get("usage") if isinstance(e.get("message"), dict) else None
+                    if isinstance(usage, dict):
+                        left = sum(usage.get(k) or 0 for k in
+                                   ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")) or None
+    except OSError:
+        return None
+    return left
+
+
+FOLD_GROWN = 20000  # tokens: a session folds by itself again only once it has grown this much past its last fold
+
+
+def fold_told(sid, path, size):
+    """The size the hooks module is told to fold at as a turn ends, and what to note of it.
+
+    The module (hooks/register.ts, since 0.2.19) remembers the size it last asked for a fold at, until a turn ends
+    under that size, and reads a second turn's end past it as "the fold could not get under the size": it then
+    never folds that session by itself again. But the turn after a fold can itself be long. On 2026-12-13 a session
+    folded at 337k, its next turn alone ended at 214k, and its next thirteen turns ended with no fold, up to 359k.
+    So both questions are answered here, where the log is.
+    What a fold left is the first request after it, not the next turn's end. Where that is already near the size or
+    past it (a size smaller than what a session starts with, or a long message straight after the fold), the size
+    told is what it left and a quarter of the size more (FOLD_GROWN at least): it folds again once it has grown that
+    much, not at every turn's end, and not never.
+    And the size told is one token more, or less, after each fold: to the module that is another size, which starts
+    anew, so what it remembers never stands in a fold's way.
+    Decided here and not in the module because a Claude Code runs the module it started with: this reaches every
+    session at its next turn's end, one that had stopped folding too (a note from before this has no "told"). When
+    the module next changes, its own memory can go."""
+    note = inplace(sid)
+    shift, left = 1 if note.get("shift") else 0, note.get("left")
+    if note.get("since") or ("told" not in note and "folded" in note):  # a fold since a turn last ended here
+        shift, left = 1 - shift, left_by_fold(path)
+    told = max(size, left + max(FOLD_GROWN, size // 4) if isinstance(left, int) else 0) + shift
+    return told, {"told": told, "shift": shift or None, "left": left, "since": None}
 
 
 def fold_compactions():

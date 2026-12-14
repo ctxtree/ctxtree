@@ -3,6 +3,25 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.4 (unreleased)
+
+- **A long turn after a fold no longer stops a session from folding.** With a size set
+  (`ctxtree compact fold --at 200k`), the plugin's hooks module remembers the size it last asked for a fold at, and
+  took a second turn's end past it for a fold that could not get under the size: it then never folded that session
+  by itself again. But one turn can add that much. On the author's machine a session folded at 337k, its next turn
+  alone ended at 214k, and its next thirteen turns ended with no fold, up to 359k. A replay of 14 days of that
+  machine's logs puts the cost at 14% more than folding at 200k costs. Now ctxtree.py answers the question, from
+  the log: what a fold left is the first request after it, not the next turn's end. And after each fold the module
+  is told the size one token off, which it takes for another size, so what it remembers never stands in a fold's
+  way. The module's own files are unchanged, so a Claude Code that already runs them needs no restart for this: a
+  session that had stopped folding starts again at its next turn's end.
+- **A size no fold can get under: folds again after growth, not never.** A fold leaves the system prompt, the
+  tools, the map and the newest messages, which can be more than a small size (`--at 60k`). ctxtree stopped
+  folding such a session by itself, for good. Now it folds again once the session has grown a quarter of the size
+  (20k tokens at least) past what the fold left: still not at every turn's end.
+  Tests: 4 added, none changed. One of them is the module's memory line for line, since `register.ts` has no tests
+  of its own.
+
 ## 0.3.3 (2026-12-13)
 
 - **The restart line says where to see what is running.** 0.3.2 says to type `/restart` "once nothing is running
