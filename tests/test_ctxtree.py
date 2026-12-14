@@ -807,10 +807,11 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertEqual(ctxtree.status_of(self.path, "auto")["compact"], "fold")   # and the session is known to fold
         with contextlib.redirect_stdout(io.StringIO()):
             ctxtree.main(["compact", "fold", "--at", "200k"])              # set while it runs
-        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 200000})
+        # (the size told is the size set and a token more at each turn's end: fold_told)
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 200001})
         with contextlib.redirect_stdout(io.StringIO()):
             ctxtree.main(["compact", "fold", "--at", "150k"])              # changed
-        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 150000})
+        self.assertEqual(ctxtree.hook(end), {"compact": "fold", "fold_at": 150002})
         os.environ.pop("CTXTREE_COMPACT")
         with contextlib.redirect_stdout(io.StringIO()):
             ctxtree.main(["compact", "summary"])                           # turned off: the module is told nothing
@@ -825,12 +826,16 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
         end = {"hook_event_name": "turn.complete", "transcript_path": self.path}
         told = lambda: ctxtree.hook(end)["fold_at"]
-        self.assertEqual((told(), told()), (200000, 200000))  # no fold yet: the size as it is set
+        # another size at every turn's end, a token more each time: to the module each starts anew, so the one it
+        # remembers is never the one it is told (after each fold alone was not enough: see the two tests below)
+        self.assertEqual((told(), told()), (200001, 200002))
         self.assertTrue(self.ask()["text"])                   # it folds
-        self.assertEqual((told(), told()), (200001, 200001))  # to the module another size, which starts anew
+        self.assertEqual((told(), told()), (200003, 200004))
         self.ask()
         ctxtree.hook({"hook_event_name": "session.start", "transcript_path": self.path})  # a start is no turn's end
-        self.assertEqual((told(), told()), (200000, 200000))  # and so after every fold: never the one it remembers
+        self.assertEqual((told(), told()), (200005, 200006))
+        ctxtree.inplace_note("f01d0000-0000", shift=ctxtree.FOLD_SHIFTS)
+        self.assertEqual((told(), told()), (200001, 200002))  # and round again: never far from the size as set
 
     def test_a_session_that_had_stopped_folding_is_told_another_size_at_its_next_turns_end(self):
         # a Claude Code runs the module it started with, so the way out is in what the module is told: a session whose
@@ -840,7 +845,7 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         end = {"hook_event_name": "turn.complete", "transcript_path": self.path}
         ctxtree.inplace_note("f01d0000-0000", ready=900, folded=950, tokens=20000)  # the note as 0.3.3 left it
         self.assertEqual(ctxtree.hook(end)["fold_at"], 200001)
-        self.assertEqual(ctxtree.hook(end)["fold_at"], 200001)
+        self.assertEqual(ctxtree.hook(end)["fold_at"], 200002)
 
     def test_a_fold_that_left_the_session_past_the_size_is_asked_for_again_once_it_has_grown(self):
         # the module's memory was there for this: a size no fold can get under must not fold at every turn's end.
@@ -855,7 +860,7 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
         end = {"hook_event_name": "turn.complete", "transcript_path": self.path}
         self.assertIsNone(ctxtree.left_by_fold(self.path))             # no compaction in the log
-        self.assertEqual(ctxtree.hook(end)["fold_at"], 60000)
+        self.assertEqual(ctxtree.hook(end)["fold_at"], 60001)
         self.ask()
         boundary = {"type": "system", "subtype": "compact_boundary", "timestamp": ts(20), "uuid": "x1"}
         write_session(self.path, self.rows + [boundary, reply("m3", 13, 300000, "b7")])
@@ -863,59 +868,64 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         write_session(self.path, self.rows + [boundary, reply("m3", 13, 300000, "b7"), row(human("go on", 21), "c1"),
                                               reply("m4", 22, 64000, "c2"), reply("m5", 23, 190000, "c3")])
         self.assertEqual(ctxtree.left_by_fold(self.path), 64000)       # the first request after it, not the turn's end
-        self.assertEqual(ctxtree.hook(end)["fold_at"], 84001)          # 64k left, past 60k: again at 20k more, and
-        self.assertEqual(ctxtree.hook(end)["fold_at"], 84001)          # so not at every turn's end, and not never
+        self.assertEqual(ctxtree.hook(end)["fold_at"], 84002)          # 64k left, past 60k: again at 20k more, and
+        self.assertEqual(ctxtree.hook(end)["fold_at"], 84003)          # so not at every turn's end, and not never
         os.environ["CTXTREE_FOLD_AT"] = "100k"                         # a size the fold did get well under
-        self.assertEqual(ctxtree.hook(end)["fold_at"], 100001)
+        self.assertEqual(ctxtree.hook(end)["fold_at"], 100004)
         os.environ["CTXTREE_FOLD_AT"] = "200k"
-        self.assertEqual(ctxtree.hook(end)["fold_at"], 200001)
+        self.assertEqual(ctxtree.hook(end)["fold_at"], 200005)
+        # where the log shows no compaction after a fold, what it left can't be read: the size as set
+        self.ask()
+        write_session(self.path, self.rows)
+        os.environ["CTXTREE_FOLD_AT"] = "60k"
+        self.assertEqual(ctxtree.hook(end)["fold_at"], 60006)
 
-    def test_the_module_as_it_is_folds_after_a_long_turn_and_not_at_every_turn(self):
-        # hooks/register.ts has no tests of its own, and a Claude Code runs the one it started with: this is its
-        # memory of a fold by itself, line for line (turn.complete there), asking ctxtree what it asks, with the
-        # log written as the engine writes it after a compaction
-        at = [30]
+    def module(self):
+        """hooks/register.ts has no tests of its own, and a Claude Code runs the one it started with: this is its
+        memory of a fold by itself, line for line (turn.complete there, as shipped from 0.2.19), asking ctxtree what
+        it asks, with the log written as the engine writes it after a compaction. A Claude Code that starts, in a
+        session with no fold yet: what it remembers, and a turn's end."""
+        mem = {"folded_at": "", "ended_at": "", "log": list(self.rows), "at": 30}
+        if os.path.exists(ctxtree.inplace_file("f01d0000-0000")):
+            os.remove(ctxtree.inplace_file("f01d0000-0000"))
 
         def reply(window):
-            at[0] += 1
-            e = says("n%d" % at[0], "ok", at[0])
+            mem["at"] += 1
+            e = says("n%d" % mem["at"], "ok", mem["at"])
             e["message"]["usage"] = {"input_tokens": 2, "cache_read_input_tokens": window - 2,
                                      "cache_creation_input_tokens": 0, "output_tokens": 5}
-            return row(e, "n%d" % at[0])
+            return row(e, "n%d" % mem["at"])
 
-        def module():  # a Claude Code that starts, in a session with no fold yet: its memory, and a turn's end
-            mem = {"folded_at": "", "ended_at": "", "log": list(self.rows)}
-            if os.path.exists(ctxtree.inplace_file("f01d0000-0000")):
-                os.remove(ctxtree.inplace_file("f01d0000-0000"))
-
-            def turn_ends(*windows):  # the windows of the turn's requests; True if it asked for a fold
-                mem["log"] += [reply(w) for w in windows]
-                write_session(self.path, mem["log"])
-                told = ctxtree.hook({"hook_event_name": "turn.complete", "transcript_path": self.path}) or {}
-                fold_at, tokens = told.get("fold_at") or 0, windows[-1]
-                if fold_at <= 0:
-                    return False
-                here = "%s at %d" % (self.path, fold_at)
-                if tokens < fold_at:
-                    mem["folded_at"] = "" if mem["folded_at"] == here else mem["folded_at"]
-                    mem["ended_at"] = "" if mem["ended_at"] == here else mem["ended_at"]
-                elif mem["ended_at"] == here:
-                    pass  # past the size, and a fold could not bring it under: left alone
-                elif mem["folded_at"] == here:
-                    mem["ended_at"] = here
-                else:
-                    mem["folded_at"] = here
-                    self.assertTrue(self.ask()["text"])
-                    at[0] += 1
-                    mem["log"].append({"type": "system", "subtype": "compact_boundary", "timestamp": ts(at[0]),
-                                       "uuid": "x%d" % at[0]})
-                    return True
+        def turn_ends(*windows, comes=True):  # the windows of the turn's requests; True if it asked for a fold
+            mem["log"] += [reply(w) for w in windows]
+            write_session(self.path, mem["log"])
+            told = ctxtree.hook({"hook_event_name": "turn.complete", "transcript_path": self.path}) or {}
+            fold_at, tokens = told.get("fold_at") or 0, windows[-1]
+            if fold_at <= 0:
                 return False
-            return mem, turn_ends
+            here = "%s at %d" % (self.path, fold_at)
+            if tokens < fold_at:
+                mem["folded_at"] = "" if mem["folded_at"] == here else mem["folded_at"]
+                mem["ended_at"] = "" if mem["ended_at"] == here else mem["ended_at"]
+            elif mem["ended_at"] == here:
+                pass  # past the size, and a fold could not bring it under: left alone
+            elif mem["folded_at"] == here:
+                mem["ended_at"] = here
+            else:
+                mem["folded_at"] = here
+                if comes:  # (not: the engine returned and compacted nothing)
+                    self.assertTrue(self.ask()["text"])
+                    mem["at"] += 1
+                    mem["log"].append({"type": "system", "subtype": "compact_boundary", "timestamp": ts(mem["at"]),
+                                       "uuid": "x%d" % mem["at"]})
+                return True
+            return False
+        return mem, turn_ends
 
+    def test_the_module_as_it_is_folds_after_a_long_turn_and_not_at_every_turn(self):
         os.environ["CTXTREE_FOLD_AT"] = "200k"
         self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
-        mem, ends = module()
+        mem, ends = self.module()
         self.assertEqual([ends(150000, 210000),          # past the size: it folds
                           ends(70000, 120000, 214000),   # the fold left 70k, and this turn alone passed the size
                           ends(72000, 80000),
@@ -925,16 +935,80 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertEqual(mem["ended_at"], "")            # it never concluded that it can't fold
 
         os.environ["CTXTREE_FOLD_AT"] = "60k"            # a size no fold gets under here: each leaves 64k
-        mem, ends = module()
+        mem, ends = self.module()
         self.assertEqual([ends(40000, 62000), ends(64000, 66000), ends(70000), ends(78000),
                           ends(86000),                   # 20k past what the fold left: again
                           ends(64000, 67000), ends(72000)], [True, False, False, False, True, False, False])
 
         os.environ["CTXTREE_FOLD_AT"] = "200k"           # a module that had concluded it can't, under 0.3.3
-        mem, ends = module()
+        mem, ends = self.module()
         ctxtree.inplace_note("f01d0000-0000", ready=900, folded=950, tokens=20000)
         mem["folded_at"] = mem["ended_at"] = "%s at %d" % (self.path, 200000)
         self.assertEqual([ends(231000), ends(70000, 90000)], [True, False])
+
+    def test_a_session_that_had_stopped_keeps_folding_when_the_turn_after_its_next_fold_is_long(self):
+        # told one token more, then one less, after each fold (as first written), a module that had stopped at the
+        # size as set was told that same size again after its next fold: if that turn was long, it stopped again
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        mem, ends = self.module()
+        ctxtree.inplace_note("f01d0000-0000", ready=900, folded=950, tokens=20000)  # the note as 0.3.3 left it
+        mem["folded_at"] = mem["ended_at"] = "%s at %d" % (self.path, 200000)
+        self.assertEqual([ends(231000),                  # it folds again, with no restart
+                          ends(70000, 120000, 214000),   # and the turn straight after that fold is long
+                          ends(71000, 150000, 230000),   # and the one after
+                          ends(72000), ends(180000, 240000)], [True, True, True, False, True])
+
+    def test_a_fold_asked_for_that_did_not_come_is_asked_for_again(self):
+        # the module notes the size before it asks the engine to compact. When the engine returns and nothing was
+        # compacted, the next turn's end past the same size read as "the fold could not get under it", for good
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        mem, ends = self.module()
+        self.assertEqual([ends(150000, 210000, comes=False), ends(215000, comes=False), ends(221000),
+                          ends(70000, 80000), ends(120000, 205000)], [True, True, True, False, True])
+
+    def test_what_a_fold_left_is_read_from_the_log_once_a_fold_and_not_at_every_turns_end(self):
+        from unittest import mock
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        mem, ends = self.module()
+        with mock.patch.object(ctxtree, "left_by_fold", wraps=ctxtree.left_by_fold) as read:
+            ends(150000, 210000), ends(70000, 90000), ends(95000), ends(110000), ends(150000, 215000), ends(70000)
+        # at the first turn's end the note sees, then once a fold: a log can be hundreds of megabytes
+        self.assertEqual(read.call_count, 3)
+
+    def test_what_a_fold_left_is_read_until_the_log_shows_it_and_again_when_the_note_is_lost(self):
+        from unittest import mock
+
+        def reply(mid, m, window, uuid):
+            e = says(mid, "ok", m)
+            e["message"]["usage"] = {"input_tokens": 2, "cache_read_input_tokens": window - 2,
+                                     "cache_creation_input_tokens": 0, "output_tokens": 5}
+            return row(e, uuid)
+        os.environ["CTXTREE_FOLD_AT"] = "60k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        end = {"hook_event_name": "turn.complete", "transcript_path": self.path}
+        told = lambda: ctxtree.hook(end)["fold_at"]
+        self.assertEqual(told(), 60001)
+        self.ask()
+        # a turn can end with no reply after the fold in the log yet: cleared then, what the fold left was never
+        # read, and a size it can't get under folded at every turn's end
+        boundary = {"type": "system", "subtype": "compact_boundary", "timestamp": ts(20), "uuid": "x1"}
+        write_session(self.path, self.rows + [boundary, reply("m3", 13, 300000, "b7")])
+        self.assertEqual(told(), 60002)
+        after = [boundary, reply("m3", 13, 300000, "b7"), row(human("go on", 21), "c1"), reply("m4", 22, 64000, "c2")]
+        write_session(self.path, self.rows + after)
+        with mock.patch.object(ctxtree, "left_by_fold", wraps=ctxtree.left_by_fold) as read:
+            self.assertEqual((told(), told(), told()), (84003, 84004, 84005))
+        self.assertEqual(read.call_count, 1)             # and once it is read, not again
+        os.remove(ctxtree.inplace_file("f01d0000-0000"))  # the note lost: read again at the next turn's end
+        self.assertEqual(told(), 84001)
+        ctxtree.inplace_note("f01d0000-0000", shift="one")  # a note is a file: what is in it must not cost the answer
+        self.assertEqual(told(), 84001)
+        # a compaction whose own time can't be read: the reply it kept can't be told from a new one
+        write_session(self.path, self.rows + [dict(boundary, timestamp=None)] + after[1:])
+        self.assertIsNone(ctxtree.left_by_fold(self.path))
 
     def test_a_session_started_by_a_clear_folds_too_when_the_one_cleared_did(self):
         # the module hears no start after a /clear; the classic start hook knows which session was cleared
