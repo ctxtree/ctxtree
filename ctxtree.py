@@ -2864,7 +2864,7 @@ def status_of(path, level, now=None):
            "window": i["window"], "model": i["model"], "said": one_line(i["said"], 200),
            "warm_usd": money(i["window"], read), "cold_usd": money(i["window"], write),
            "fresh_tokens": None, "fresh_usd": None,
-           "fold": next((x for x in folds_waiting(now) if x["session"] == os.path.basename(path)[:-len(".jsonl")]), None),
+           "fold": next(iter(folds_waiting(now, went=True, session=os.path.basename(path)[:-len(".jsonl")])), None),
            # "fold": a compaction of this session (/compact) leaves its fold, not a summary: `compact = fold` is set
            # and the plugin's hooks module said it is loaded there. None: a compaction summarizes, as Claude Code's
            # do, and "compact_why" says what is in the way (folds_in_place)
@@ -3704,13 +3704,14 @@ def went_on_in_place(mark):
     return isinstance(folded, (int, float)) and isinstance(at, (int, float)) and folded > at
 
 
-def folds_waiting(now=None, went=False):
+def folds_waiting(now=None, went=False, session=None):
     """Every fold on this machine still waiting for its /clear, newest first, for other tools to show (runwatch,
     deskblock, a tmux tab): its session, folder, when it was folded, where the whole view is and the note's NOW line.
-    `ctxtree folds --json` prints it; `ctxtree status --json` gives a session's own as "fold". Not one whose session
-    has folded in place since: it went on from its own fold, and waits for nothing. `went`: say too whether a person
-    typed into the session after it folded ("went_on": the work has gone past the fold, and a tool should not offer
-    to clear it unasked), and the Claude Code process the fold was made in ("pid")."""
+    `ctxtree folds --json` prints it; `ctxtree status --json` gives a session's own as "fold" (`session`: only that
+    one's). Not one whose session has folded in place since: it went on from its own fold, and waits for nothing.
+    `went`: say too whether a person typed into the session after it folded ("went_on": the work has gone past the
+    fold, and a tool should not offer to clear it unasked; None where that can't be told, which is not a no: went_on),
+    and the Claude Code process the fold was made in ("pid")."""
     now, out = now or time.time(), []
     for f in glob.glob(os.path.join(state_dir(), "fold-*.json")):
         try:
@@ -3718,7 +3719,8 @@ def folds_waiting(now=None, went=False):
                 m = json.load(fh)
         except (OSError, ValueError):
             continue
-        if not isinstance(m, dict) or now - m.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(m.get("path", "")) \
+        if not isinstance(m, dict) or (session and str(m.get("session") or "") != session) \
+                or now - m.get("at", 0) > FOLD_DAYS * 86400 or not os.path.exists(m.get("path", "")) \
                 or went_on_in_place(m):
             continue
         note = fold_note(m.get("note"))
@@ -3726,10 +3728,7 @@ def folds_waiting(now=None, went=False):
                     "folded_at": int(m["at"]), "opening": m.get("opening", ""), "told": m.get("told"),
                     "now": next((ln[4:].strip() for ln in note.splitlines() if ln.startswith("NOW:")), "")})
         if went:
-            try:
-                out[-1].update(went_on=bool(typed_since(m["path"], m["at"])), pid=m.get("pid"))
-            except (OSError, ValueError, TypeError):
-                out[-1].update(went_on=False, pid=m.get("pid"))
+            out[-1].update(went_on=went_on(m["path"], m["at"]), pid=m.get("pid"))
     return sorted(out, key=lambda x: -x["folded_at"])
 
 
@@ -3801,16 +3800,18 @@ def hook_seen(event, now):
 FOLD_AGAIN = 1800  # seconds: in the folded session, a message after this long away hears again that the fold waits
 
 
-def typed_since(path, since, size=1 << 20):
-    """The newest message a person typed into a session after `since`, from the rows at the end of its log: (when it
-    was typed, when the row before it was written), or None when there is none. A command's turn is not one (/compact,
-    the fold run again), nor a message from a program, a task or another session."""
+def typed_back(path, since, size=1 << 20):
+    """What typed_since finds in the last `size` bytes of a log, and whether those rows reach back to `since` (or to
+    the log's start). Where they don't, none found means not looked, not none typed. They reach back when the first
+    message among them is dated at or before `since`. A row dated so anywhere else proves nothing: after a compaction
+    Claude Code writes rows again under their first dates (its summary, attachments, the messages it keeps, and those
+    in one run, oldest first: so a first message that old has every later one after it)."""
     with open(path, "rb") as f:
         f.seek(0, 2)
         end = f.tell()
         f.seek(max(0, end - size))
         lines = f.read().decode("utf-8", "replace").splitlines()
-    found, before = None, None
+    found, before, reached = None, None, None if end > size else True
     for line in lines[1:] if end > size else lines:  # the first line of a cut chunk is half a line
         try:
             e = json.loads(line)
@@ -3818,10 +3819,36 @@ def typed_since(path, since, size=1 << 20):
             continue
         if not isinstance(e, dict) or e.get("isSidechain") or when(e) is None:
             continue
+        if reached is None and e.get("type") in ("user", "assistant") and not (e.get("isCompactSummary") or e.get("isMeta")):
+            reached = when(e) <= since
         if when(e) > since and ((e.get("type") == "user" and starter(e) == "you") or (queued(e) or ("",))[0] == "you"):
             found = (when(e), before)
         before = when(e)
-    return found
+    return found, bool(reached)
+
+
+def typed_since(path, since, size=1 << 20):
+    """The newest message a person typed into a session after `since`, from the rows at the end of its log: (when it
+    was typed, when the row before it was written), or None when there is none. A command's turn is not one (/compact,
+    the fold run again), nor a message from a program, a task or another session."""
+    return typed_back(path, since, size)[0]
+
+
+def went_on(path, since, size=1 << 20, most=64 << 20):
+    """Whether a person typed into a session after `since`: True, False, or None where that can't be told. Its log
+    can't be read, or more than `most` bytes of it were written since and none of them holds a typed message. The log
+    is read from its end, four times as far back each time, until the rows reach `since`: one turn often writes more
+    than a megabyte, and "no one typed" must never mean "not looked"."""
+    try:
+        while True:
+            found, reached = typed_back(path, since, size)
+            if found or reached:
+                return bool(found)
+            if size >= most:
+                return None
+            size *= 4
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def fold_waiting(event, now):

@@ -107,9 +107,9 @@ And a `/clear` with no fold still leaves a trail: the fresh session is told whic
 open it (for a big one just cleared, its folded map), a few lines for Claude and nothing on your screen, so "carry
 on with that" always has somewhere to look.
 `ctxtree folds` lists the folds still waiting on this machine (`--json` for other tools to show, as `status --json`
-does for one session under "fold"). Its `--json` says for each whether you typed into the session after it folded
-(`went_on`: the work has moved past the fold, so a tool should not offer to clear it unasked) and the process it
-was made in (`pid`).
+does for one session under "fold"). Both say for each whether you typed into the session after it folded
+(`went_on`: true when the work has moved past the fold, so a tool should not offer to clear it unasked; `null` when
+ctxtree can't tell, which is not a no) and the process it was made in (`pid`).
 A session that then folds in place (a compaction that leaves the fold, below) has carried itself over: its fold
 stops waiting and is no longer said or listed, though a `/clear` there still brings it over, note and all.
 Once a session's window passes 700k tokens, the

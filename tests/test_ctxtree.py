@@ -4544,6 +4544,63 @@ class ClearLeavesATrail(unittest.TestCase):
             ctxtree.main(["folds", "--json"])
         self.assertTrue(json.loads(out.getvalue())[0]["went_on"])
 
+    def test_went_on_is_null_where_the_log_cannot_be_read(self):
+        a = self.session("aaaa1111", 30)
+        self.fold(a, pid=4242, at=self.now - 600)
+        os.remove(a)
+        os.mkdir(a)                                                   # there, and not to be read
+        row = ctxtree.folds_waiting(now=self.now, went=True)[0]
+        self.assertEqual((row["session"], row["pid"]), ("aaaa1111", 4242))
+        self.assertIsNone(row["went_on"])                             # not False: that says no one typed past the fold
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ctxtree.main(["folds", "--json"])
+        self.assertIn('"went_on": null', out.getvalue())
+
+    def test_went_on_reads_back_as_far_as_the_fold(self):
+        a, b = self.session("aaaa1111", 30), self.session("bbbb2222", 30)
+        self.fold(a, at=self.now - 600)
+        self.fold(b, at=self.now - 590)
+        turn = "".join(json.dumps(dict(says("m-long-%d" % i, "x" * 60000, 0), timestamp=iso(self.now - 300 + i))) + "\n"
+                       for i in range(20))                            # one turn's rows: more than a megabyte
+        with open(a, "a", encoding="utf-8") as f:                     # typed into after the fold, and then that turn
+            f.write(json.dumps(dict(human("and the tray icon too", 0), timestamp=iso(self.now - 310))) + "\n" + turn)
+        with open(b, "a", encoding="utf-8") as f:                     # the same turn with no one typing (a task's)
+            f.write(turn)
+        self.assertGreater(len(turn), 1 << 20)
+        self.assertIsNone(ctxtree.typed_since(a, self.now - 600))     # the log's last megabyte holds no typed message
+        went = {r["session"]: r["went_on"] for r in ctxtree.folds_waiting(now=self.now, went=True)}
+        self.assertEqual(went, {"aaaa1111": True, "bbbb2222": False})  # read back to each fold: typed past, and not
+        self.assertIsNone(ctxtree.went_on(a, self.now - 600, most=1 << 20))    # kept from reading that far: can't tell
+        self.assertIsNone(ctxtree.went_on(b, self.now - 590, most=1 << 20))    # and so not "no one typed"
+
+    def test_a_row_written_again_under_an_old_date_does_not_stand_for_the_fold(self):
+        a = self.session("aaaa1111", 30)
+        self.fold(a, at=self.now - 600)
+        old = iso(self.now - 3000)                                    # after a compaction, rows come dated before it
+        rows = [dict(human("and the tray icon too", 0), timestamp=iso(self.now - 310))] \
+            + [dict(says("m-long-%d" % i, "x" * 60000, 0), timestamp=iso(self.now - 300 + i)) for i in range(20)] \
+            + [dict(human("This session is being continued from a previous one.", 0), timestamp=old, isCompactSummary=True),
+               {"type": "attachment", "timestamp": old, "attachment": {"type": "file"}},
+               dict(says("m-after", "On it.", 0), timestamp=iso(self.now - 200))]
+        with open(a, "a", encoding="utf-8") as f:                     # typed into, a long turn, a compaction, more work
+            f.write("".join(json.dumps(e) + "\n" for e in rows))
+        self.assertIsNone(ctxtree.typed_since(a, self.now - 600))     # the typed message is over a megabyte back
+        self.assertIs(ctxtree.went_on(a, self.now - 600), True)       # the summary's old date did not stop the reading
+        size = sum(len(json.dumps(e)) + 1 for e in rows[-2:]) + 10    # read from the attachment on: its old date is
+        self.assertEqual(ctxtree.typed_back(a, self.now - 600, size), (None, False))   # no proof the fold is reached
+
+    def test_a_sessions_status_says_whether_the_work_went_on_too(self):
+        a, b = self.session("aaaa1111", 30), self.session("bbbb2222", 20)
+        self.fold(a, pid=4242, at=self.now - 600)
+        fold = ctxtree.status_of(a, "auto", now=self.now)["fold"]
+        self.assertEqual((fold["session"], fold["went_on"], fold["pid"]), ("aaaa1111", False, 4242))
+        self.assertIsNone(ctxtree.status_of(b, "auto", now=self.now)["fold"])   # another session's fold is not its own
+        with open(a, "a", encoding="utf-8") as f:
+            f.write(json.dumps(dict(human("and the tray icon too", 0), timestamp=iso(self.now - 10))) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ctxtree.main(["status", "--json", "aaaa1111"])
+        self.assertIs(json.loads(out.getvalue())[0]["fold"]["went_on"], True)
+
 
 class Health(unittest.TestCase):
     """`ctxtree health` says, for each session a Claude Code runs on this machine, whether ctxtree is hooked up in it:
