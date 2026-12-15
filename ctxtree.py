@@ -2873,31 +2873,121 @@ def load_titles(sid):
         return {}
 
 
-def make_titles(s, run=None):
-    """Names for a session's stretches of work, a few words each, from Claude (Haiku) through your own claude command:
-    one call for every stretch not yet named. Opt-in: it sends each stretch's opening words and a few tool calls,
-    masked. Returns (the titles, how many were new, the call's usage)."""
+TITLES_ASK = ("Each block below is a stretch of work from a coding session. Give each a title of 3 to 6 plain words "
+              "that says what was done. Reply with JSON only: an object from the block's name (e1, e2, ...) to its title.")
+# A small local model asked the above names a topic ("Release and Versioning"); asked this, it names what was done and
+# to what ("Release v0.2.16 after approval"), with no number that isn't in the block: measured on 91 stretches of 12
+# sessions against Haiku, 2026-12-15
+TITLES_LIKE = ("Merge PR 41 and tag 1.2.0", "Fix the sweep test for moved logs", "Write a brief to runwatch on the bar",
+               "Release lane 0.9.0 after approval")
+TITLES_UNLIKE = ("Release and Versioning", "Code Review and Analysis")
+TITLES_ASK_LOCAL = (
+    "Each block below is a stretch of work from a coding session: what the user said, then the agent's tool calls. "
+    "Give each a title of 3 to 6 words that says what was done in it: start with a verb, and name the thing it was "
+    "done to, with the PR number, version or file the block names. Not a topic, and not the user's words. Like these: "
+    + ", ".join('"%s"' % t for t in TITLES_LIKE) + ". Not like these: " + ", ".join('"%s"' % t for t in TITLES_UNLIKE)
+    + ". Reply with JSON only: an object from the block's name (e1, e2, ...) to its title.")
+TITLES_BATCH = 10  # stretches in one ask of a local model: a session's 57 would outrun its window, and it drops the start
+
+
+def ollama_ask(name, text, timeout=300):
+    """One answer from a model on an Ollama server (OLLAMA_HOST, else this machine's default), shaped like claude -p's
+    JSON so make_titles reads both alike. A server that isn't there, or that won't answer (a model it doesn't have),
+    is a ConnectionError: so it is for every ask after."""
+    import http.client
+    import urllib.parse
+    host = os.environ.get("OLLAMA_HOST") or "127.0.0.1:11434"
+    at = urllib.parse.urlsplit(host if "://" in host else "http://" + host)
+    if at.scheme not in ("http", "https") or not at.hostname:
+        raise ValueError("OLLAMA_HOST is %r: a server's http:// or https:// address, or host:port" % host)
+    body = {"model": name, "prompt": text, "stream": False, "think": False, "format": "json", "keep_alive": "5m",
+            "options": {"temperature": 0, "num_ctx": 16384}}
+    talk = (http.client.HTTPSConnection if at.scheme == "https" else http.client.HTTPConnection)(
+        at.hostname, at.port, timeout=timeout)
+    try:
+        talk.request("POST", at.path.rstrip("/") + "/api/generate", json.dumps(body), {"Content-Type": "application/json"})
+        r = talk.getresponse()
+        reply = r.read()
+    finally:
+        talk.close()
+    if r.status != 200:
+        raise ConnectionError("it answered %d: %s" % (r.status, one_line(reply.decode("utf-8", "replace"), 160)))
+    return json.dumps({"result": json.loads(reply).get("response") or ""})
+
+
+def titles_model(given=None):
+    """The model that names stretches: given, else the `titles` setting, else Haiku through your claude command"""
+    model = given or config_get("titles") or "haiku"
+    if model != "haiku" and not (model.startswith("ollama:") and len(model) > len("ollama:")):
+        sys.exit("titles knows haiku (through your claude command) and ollama:<name> (a model on your Ollama), not %r"
+                 % model)
+    return model
+
+
+def make_titles(s, run=None, model=None, finished=False, now=None):
+    """Names for a session's stretches of work, a few words each: from Claude (Haiku) through your own claude command,
+    in one call for every stretch not yet named; or, with a model "ollama:<name>" (the `titles` setting), from that
+    model on your Ollama, TITLES_BATCH stretches a call. Opt-in: it sends each stretch's opening words and a few tool
+    calls, masked. `finished`: leave out the last stretch while the session may still add to it (a stretch is named by
+    its first and last turn, so one still growing would be named again each time). Returns (the titles, how many were
+    new, the calls' usage)."""
+    model, now = titles_model(model), now or time.time()
     have = load_titles(s.id)
-    todo = [(i, ep) for i, ep in enumerate(s.episodes(), 1) if span(ep) not in have]
+    eps = s.episodes()
+    if finished and eps and now - s.last_active() < GAP:
+        eps = eps[:-1]
+    todo = [(i, ep) for i, ep in enumerate(eps, 1) if span(ep) not in have]
     if not todo:
         return have, 0, {}
-    blocks = []
+    said_in = {}
     for i, ep in todo:
         said = [one_line(heading_words(t), 200) for t in ep if t.who == "you"][:5]
         calls = [gist(c) for t in ep for c in t.calls()][:8]
-        blocks.append("## e%d\n%s" % (i, masked("\n".join(said + calls))[:1500]))
-    ask = ("Each block below is a stretch of work from a coding session. Give each a title of 3 to 6 plain words that "
-           "says what was done. Reply with JSON only: an object from the block's name (e1, e2, ...) to its title.\n\n"
-           + "\n\n".join(blocks))
+        said_in[i] = masked("\n".join(said + calls))[:1500]
+    # A stretch with nothing said by you and no tool call (claude -p's own turns, say) has nothing to be named by: a
+    # model asked anyway makes a title up (a local one copied the ask's first example onto 320 such, 2026-12-15)
+    todo = [(i, ep) for i, ep in todo if said_in[i].strip()]
+    if not todo:
+        return have, 0, {}
+    blocks = ["## e%d\n%s" % (i, said_in[i]) for i, _ in todo]
+    local = model.startswith("ollama:")
+    if local:
+        run = run or (lambda text: ollama_ask(model[len("ollama:"):], text))
+        got, usage = {}, {}
+        for at in range(0, len(blocks), TITLES_BATCH):
+            got.update(titles_read(run(TITLES_ASK_LOCAL + "\n\n" + "\n\n".join(blocks[at:at + TITLES_BATCH])))[0])
+        got = {k: v for k, v in got.items() if k[1:].isdigit() and title_holds(str(v), said_in.get(int(k[1:]), ""))}
+        return titles_keep(s, todo, got), len([1 for i, _ in todo if got.get("e%d" % i)]), usage
+    ask = TITLES_ASK + "\n\n" + "\n\n".join(blocks)
     run = run or (lambda text: subprocess.run(
         # no tools and no MCP servers: with tools off, Claude Code sends every MCP tool's full description instead of
         # loading them on demand (measured here: 247k tokens for a two-word prompt, 4.5k without them)
         ["claude", "-p", "--model", "claude-haiku-5-5", "--no-session-persistence", "--tools", "", "--strict-mcp-config",
          "--mcp-config", '{"mcpServers":{}}', "--output-format", "json"],
         input=text, capture_output=True, text=True, timeout=300, cwd=os.path.expanduser("~")).stdout)
-    reply = json.loads(run(ask))
+    got, usage = titles_read(run(ask))
+    return titles_keep(s, todo, got), len([1 for i, _ in todo if got.get("e%d" % i)]), usage
+
+
+def title_holds(title, block):
+    """A small model's title kept only if it is its own: not an example from the ask, copied, and with no number its
+    stretch doesn't hold (a PR, a version: one made up would send you to the wrong one). Left out, the stretch keeps
+    its opening words, and is asked about again the next time."""
+    if title.strip().lower() in [t.lower() for t in TITLES_LIKE + TITLES_UNLIKE]:
+        return False
+    return all(n in block for n in re.findall(r"\d+(?:\.\d+)*", title))
+
+
+def titles_read(out):
+    """A model's answer (claude -p's JSON, or ollama_ask's alike): (the titles by block name, its usage)"""
+    reply = json.loads(out)
     text = reply.get("result") or ""
     got = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    return (got if isinstance(got, dict) else {}), reply.get("usage") or {}
+
+
+def titles_keep(s, todo, got):
+    """The titles got for `todo`, kept beside the session's others: all of the session's, after"""
     new = {span(ep): one_line(str(got["e%d" % i]), 60) for i, ep in todo if got.get("e%d" % i)}
     try:
         with open(titles_file(), encoding="utf-8") as f:
@@ -2908,7 +2998,30 @@ def make_titles(s, run=None):
     os.makedirs(os.path.dirname(titles_file()), mode=0o700, exist_ok=True)
     with os.fdopen(os.open(titles_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(everything, f)  # titles say what was worked on: for you only
-    return everything[s.id], len(new), reply.get("usage") or {}
+    return everything[s.id]
+
+
+def titles_all(paths, model, now=None):
+    """Names for the finished stretches of every session in `paths` not yet named, by a local model only (so naming
+    them all spends no tokens): (sessions named, stretches named, sessions that failed)"""
+    named = stretches = 0
+    failed = []
+    for path in paths:
+        try:
+            if os.path.getsize(path) <= 2000:
+                continue
+            s = Session(path)
+            if not any(t.who == "you" for t in s.turns) or s.cwd and scratch(s.cwd):
+                continue  # a tool's own claude -p runs, and throwaway sessions: what the sweep passes over, too
+            _, new, _ = make_titles(s, model=model, finished=True, now=now)
+        except ConnectionError:  # no server there, or no such model: so for every session after
+            raise
+        except (OSError, ValueError, KeyError, TypeError):  # a log gone, a call timed out, an answer not the JSON asked
+            failed.append(os.path.basename(path)[:8])  # for: the next one may do
+            continue
+        named += bool(new)
+        stretches += new
+    return named, stretches, failed
 
 
 def cache_file():
@@ -4737,7 +4850,13 @@ def main(argv):
     p.add_argument("--days", type=float, default=7)
     p.add_argument("--project")
     p.add_argument("--min", type=float, default=1.0, help="leave out sessions under this many million characters")
-    sub.add_parser("titles", parents=[prev]).add_argument("session", nargs="?")
+    p = sub.add_parser("titles", parents=[prev])
+    p.add_argument("session", nargs="?")
+    p.add_argument("--model", help="haiku (through your claude command), or ollama:<name> for a model on your Ollama "
+                                    "(OLLAMA_HOST); else the `titles` setting, else haiku")
+    p.add_argument("--all", action="store_true", help="every session of the last --days, finished stretches only; "
+                                                      "with a local model only")
+    p.add_argument("--days", type=float, default=1)
     sub.add_parser("statusline")
     sub.add_parser("mcp")
     sub.add_parser("init").add_argument("--write", action="store_true")
@@ -5043,6 +5162,20 @@ def main(argv):
         return 1 if bad else 0
 
     rest = None
+    if a.verb == "titles" and a.all:
+        model = titles_model(a.model)
+        if not model.startswith("ollama:"):
+            sys.exit("titles --all names every session's stretches, so it runs only with a local model, which spends no "
+                     "tokens: --model ollama:<name>, or `titles = ollama:<name>` in %s" % config_path())
+        try:
+            named, stretches, failed = titles_all(recent_paths(a.days), model)
+        except ConnectionError as e:
+            sys.exit("titles --all: %s didn't answer at %s (%s)" % (model, os.environ.get("OLLAMA_HOST") or
+                                                                  "127.0.0.1:11434", e))
+        print("Named %d stretch%s of work in %d session%s, by %s%s." % (
+            stretches, "" if stretches == 1 else "es", named, "" if named == 1 else "s", model,
+            "; %d failed (%s)" % (len(failed), ", ".join(failed[:6])) if failed else ""))
+        return 0
     if a.verb in ("open", "search", "pin", "unpin"):
         if len(a.args) > 2:
             sys.exit("give at most a session and a %s" % ("pattern" if a.verb == "search" else "node"))
@@ -5093,9 +5226,10 @@ def main(argv):
     elif a.verb == "standing":
         print(masked(standing(s, chars=10 ** 9)) or "Nothing yet: no words of yours, no pins, no files edited.")
     elif a.verb == "titles":
-        if not shutil.which("claude"):
+        model = titles_model(a.model)
+        if not model.startswith("ollama:") and not shutil.which("claude"):
             sys.exit("titles asks Claude through your claude command, and it isn't on your PATH")
-        titles, new, usage = make_titles(s)
+        titles, new, usage = make_titles(s, model=model)
         print("Named %d stretch%s of work (%d named in all)%s." % (
             new, "" if new == 1 else "es", len(titles), ", with %dk tokens in and %d out on Haiku" % (
                 (usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)

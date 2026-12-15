@@ -3637,6 +3637,156 @@ class Titles(unittest.TestCase):
         self.assertIn("Moved billing webhooks to queue", line)
         self.assertIn('"move the billing webhooks', line)
 
+    @staticmethod
+    def stretches(path, n, pad=0):
+        """A session of n stretches of work, an hour apart (a pause over GAP starts a stretch)"""
+        rows = []
+        for k in range(n):
+            rows += [human("step %d of the release%s" % (k, " now" * pad), 60 * k), says("m%d" % k, "done %d" % k, 60 * k + 1)]
+        return write_session(path, rows)
+
+    @staticmethod
+    def answer(text):
+        """A local model's answer to an ask: a title for each block in it, naming the step its block names"""
+        import re
+        return json.dumps({"result": json.dumps({b: "Ship " + step for b, step in
+                                                 re.findall(r"^## (e\d+)\n(step \d+)", text, re.M)})})
+
+    def test_a_local_model_names_stretches_in_batches_with_its_own_ask(self):
+        from unittest import mock
+        sent = []
+
+        def local(text):
+            sent.append(text)
+            return self.answer(text)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            s = self.stretches(os.path.join(d, "abcdef12.jsonl"), 12)
+            later = s.last_active() + ctxtree.GAP + 60
+            titles, new, usage = ctxtree.make_titles(s, run=local, model="ollama:qwen3:8b", now=later)
+            self.assertEqual((new, len(titles), usage), (12, 12, {}))
+            # in batches its window holds, each with the ask that makes a small model name what was done
+            self.assertEqual([t.count("\n## e") for t in sent], [10, 2])
+            self.assertTrue(all(t.startswith(ctxtree.TITLES_ASK_LOCAL) for t in sent))
+            self.assertEqual(titles[ctxtree.span(s.episodes()[11])], "Ship step 11")
+            self.assertEqual(ctxtree.make_titles(s, run=local, model="ollama:qwen3:8b", now=later)[1], 0)
+            self.assertEqual(len(sent), 2)  # nothing new: no call
+
+    def test_a_stretch_still_growing_is_named_once_it_is_finished(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            s = self.stretches(os.path.join(d, "abcdef12.jsonl"), 3)
+            busy = s.last_active() + 60  # the last stretch may still grow, and change its name
+            titles, new, _ = ctxtree.make_titles(s, run=self.answer, model="ollama:m", finished=True, now=busy)
+            self.assertEqual(new, 2)
+            self.assertNotIn(ctxtree.span(s.episodes()[2]), titles)
+            titles, new, _ = ctxtree.make_titles(s, run=self.answer, model="ollama:m", finished=True,
+                                                 now=s.last_active() + ctxtree.GAP + 60)
+            self.assertEqual((new, len(titles)), (1, 3))
+
+    def test_titles_for_all_take_a_local_model_and_stop_when_it_is_not_there(self):
+        import io
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            # big enough to be a session: under 2000 bytes, a log is passed over as `keep` passes it
+            paths = [self.stretches(os.path.join(d, "%s.jsonl" % sid), 2, 300).path for sid in ("aaaa1111", "bbbb2222")]
+            odd = self.stretches(os.path.join(d, "cccc3333.jsonl"), 2, 300).path
+            self.stretches(os.path.join(d, "dddd4444.jsonl"), 2)  # too small: never asked about
+            paths.insert(1, os.path.join(d, "dddd4444.jsonl"))
+            late = time.time() + 86400
+            # each session asked in turn: one whose answer isn't JSON is passed over, not the rest
+            two = self.answer("## e1\nstep 0\n\n## e2\nstep 1")
+            answers = iter([two, "not json", two])
+            with mock.patch.object(ctxtree, "ollama_ask", side_effect=lambda name, text: next(answers)):
+                self.assertEqual(ctxtree.titles_all(paths[:2] + [odd] + paths[2:], "ollama:m", now=late),
+                                 (2, 4, ["cccc3333"]))
+            # no server there: stopped at once, said plainly
+            os.remove(ctxtree.titles_file())
+            with mock.patch.object(ctxtree, "ollama_ask", side_effect=ConnectionRefusedError("refused")), \
+                    mock.patch.object(ctxtree, "recent_paths", return_value=paths), \
+                    self.assertRaises(SystemExit) as stop:
+                ctxtree.main(["titles", "--all", "--model", "ollama:m"])
+            self.assertIn("ollama:m didn't answer", str(stop.exception))
+            # Haiku for every session would spend tokens unasked: refused
+            with self.assertRaises(SystemExit) as stop, mock.patch("sys.stdout", io.StringIO()):
+                ctxtree.main(["titles", "--all", "--model", "haiku"])
+            self.assertIn("only with a local model", str(stop.exception))
+            with self.assertRaises(SystemExit) as stop:
+                ctxtree.titles_model("sonnet")
+            self.assertIn("not 'sonnet'", str(stop.exception))
+
+    def test_a_small_models_copied_example_or_made_up_number_is_left_out(self):
+        from unittest import mock
+        replies = {"e1": "Merge PR 41 and tag 1.2.0", "e2": "Land PR 88 for the sweep", "e3": "Land PR 62 and update main",
+                   "e4": "fix the sweep test for moved logs"}
+
+        def local(text):
+            return json.dumps({"result": json.dumps({b: replies[b] for b in re.findall(r"^## (e\d+)$", text, re.M)})})
+        import re
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}):
+            rows = []
+            for k, words in enumerate(["tag the release", "land the sweep fix", "land PR 62 please", "fix that test"]):
+                rows += [human(words, 60 * k), says("m%d" % k, "done", 60 * k + 1)]
+            s = write_session(os.path.join(d, "abcdef12.jsonl"), rows)
+            titles, new, _ = ctxtree.make_titles(s, run=local, model="ollama:m", now=s.last_active() + ctxtree.GAP + 60)
+            # an example copied (in any case) and a PR its stretch never names are left out; one it names is kept
+            self.assertEqual((new, list(titles.values())), (1, ["Land PR 62 and update main"]))
+
+    def test_a_stretch_with_nothing_in_it_and_sessions_nobody_typed_in_are_not_asked_about(self):
+        from unittest import mock
+        sent = []
+
+        def local(name, text):
+            sent.append(text)
+            return self.answer(text)
+        scratchpad = os.path.join(tempfile.gettempdir(), "claude-1000", "s", "1", "scratchpad")
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
+                mock.patch.object(ctxtree, "ollama_ask", side_effect=local):
+            asked = {"type": "user", "timestamp": ts(0), "promptSource": "sdk",
+                     "message": {"role": "user", "content": "Classify each pane's state " + "now " * 600}}
+            tool = write_session(os.path.join(d, "aaaa1111.jsonl"), [asked, says("m1", "working", 1)])
+            self.assertEqual(ctxtree.make_titles(tool, model="ollama:m", now=time.time())[1], 0)
+            self.assertEqual(sent, [])  # nothing said by you, no tool call: nothing to name it by
+            trial = self.stretches(os.path.join(d, "bbbb2222.jsonl"), 2, 300)
+            with open(trial.path, "a", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(dict(human("a trial step " + "now " * 300, 200), cwd=scratchpad)) + "\n")
+            work = self.stretches(os.path.join(d, "cccc3333.jsonl"), 2, 300)
+            self.assertEqual(ctxtree.titles_all([tool.path, trial.path, work.path], "ollama:m", now=time.time() + 86400),
+                             (1, 2, []))
+            self.assertEqual(list(ctxtree.load_titles("cccc3333")), [ctxtree.span(ep) for ep in work.episodes()])
+
+    def test_ollama_is_asked_where_ollama_host_says_for_json_without_thinking(self):
+        import http.server
+        import threading
+        from unittest import mock
+        seen = []
+
+        def answer(handler):
+            body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
+            seen.append((handler.path, body))
+            known = body["model"] == "qwen3:8b"
+            reply = {"response": '{"e1": "Land PR 7"}'} if known else {"error": "model 'gone' not found"}
+            handler.send_response(200 if known else 404)
+            handler.end_headers()
+            handler.wfile.write(json.dumps(reply).encode())
+        ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("Ollama", (http.server.BaseHTTPRequestHandler,), {
+            "do_POST": answer, "log_message": lambda *a: None}))
+        threading.Thread(target=ollama.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.dict(os.environ, {"OLLAMA_HOST": "127.0.0.1:%d" % ollama.server_address[1]}):
+                out = ctxtree.ollama_ask("qwen3:8b", "an ask")
+                with self.assertRaises(ConnectionError) as refused:  # a model it hasn't got: so for every ask after
+                    ctxtree.ollama_ask("gone", "an ask")
+        finally:
+            ollama.shutdown()
+            ollama.server_close()
+        self.assertEqual(json.loads(out), {"result": '{"e1": "Land PR 7"}'})
+        self.assertIn("404", str(refused.exception))
+        self.assertEqual(seen[0][0], "/api/generate")
+        self.assertEqual({k: seen[0][1][k] for k in ("model", "prompt", "stream", "think", "format")},
+                         {"model": "qwen3:8b", "prompt": "an ask", "stream": False, "think": False, "format": "json"})
+        with mock.patch.dict(os.environ, {"OLLAMA_HOST": "file:///etc/passwd"}), self.assertRaises(ValueError):
+            ctxtree.ollama_ask("qwen3:8b", "an ask")  # a server's address only, never a file
+
 
 class Codex(unittest.TestCase):
     def test_a_codex_log_reads_like_a_claude_one_and_opens_exactly(self):
