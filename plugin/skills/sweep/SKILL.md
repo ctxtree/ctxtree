@@ -37,8 +37,10 @@ to about two minutes. You guide it; the user decides.
      path and the ask, in a first line that says what it wants. Then it doesn't wait for the user to open that
      session. If two sessions fit, pick the one whose tmux session is named for the project, and say which you
      picked. If none is running, tell the user which session to open. Don't ask a session to do what was refused here.
-   Then let go of what is done with `ctxtree sweep clear <numbers>` (the numbers from the sweep you showed). What is
-   let go stays away until it changes.
+   Then let go of what is done with `ctxtree sweep clear <ids>`, each loose end's `id` from `ctxtree sweep --json`
+   (`cooled:…`, `handoff-out:…`). A number means that number in the last sweep shown in this folder, and a sweep
+   another session showed since may have numbered them anew: use numbers only straight after showing the sweep
+   yourself. What is let go stays away until it changes.
 
 4. **The score.** Run `ctxtree sweep` again and say it in one line: how many were let go, what is left, and when a
    next sweep would be worth it.

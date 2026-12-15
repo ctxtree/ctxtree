@@ -16,3 +16,25 @@ quote from it) and checks that the source still holds the quote. This repo is pu
 too: a file here (`gh:ctxtree/ctxtree/README.md`), an npm package (`npm:ctxtree#license`) or a public URL. When a
 number, command or setting on a page changes, change its `claim-source` comment with it.
 
+## Working on ctxtree
+
+- **A working tree can be live.** `plugin/ctxtree.py` is a link to `ctxtree.py`. Where a Claude Code install loads
+  `plugin/` from a working tree (a link in `~/.claude/skills/`), every session on that machine runs what is saved
+  there, at each session start and turn end, before any review. Keep that tree on `main`. Build a change to a hook,
+  or to anything that runs on first use (a tidy-up of old files, say), in a git worktree of its own.
+- **Hand runs use folders of their own.** The suite sets its own state, cache and settings folders. A hand run of new
+  code doesn't: point `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME` at a scratch folder. `gh` reads its
+  login from `XDG_CONFIG_HOME`, so run it in a command of its own. Before a change that rewrites or deletes a user's
+  files on first run reaches a real home, copy those files aside.
+- **CI runs the suite on Windows.** There `open(path, "w")` writes CRLF: a fixture whose bytes a test compares is
+  written with `newline="\n"`.
+- **Sawbuck from the main tree, by range.** Sawbuck is attached where the repo was set up, not in a worktree. Check a
+  branch from there without switching: `npx -y sawbuck check --base main --head <branch>`. It runs `main`'s tests
+  against the new source.
+- **A fix that works around code it can't change** (a shipped hooks module, another tool's behaviour) is shown to
+  hold before anyone is asked to merge it. Its own tests cover only the cases its author thought of. So: write down
+  two or three other rules it could follow and run them all on the same inputs, many made-up sessions with faults in
+  them, with the frozen code copied line for line. Trial the hard case live, not only the fault. Have one reviewer
+  read the diff without being told the conclusion. Then say what the workaround leaves in the code, and what makes
+  it go away. A wording fix doesn't need this.
+

@@ -14,6 +14,9 @@ heading, and posts that section as the GitHub release.
     session is on stays off, as runwatch has it. A runwatch without `--all` is read by its plain list.
   - Such a handoff says so on its line ("runwatch sent it to wavecutter and shows it to no session here"), and is a
     loose end apart from the handoffs runwatch does show to that session.
+- **The sweep skill lets go by id.** It cleared by number, and a number means that number in the last sweep shown in
+  the folder: another session's sweep had numbered them anew within a minute. It now clears by each loose end's id
+  from `ctxtree sweep --json`.
 
 ## 0.3.7 (2026-12-14)
 
