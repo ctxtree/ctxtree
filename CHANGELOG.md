@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## 0.3.7 (unreleased)
+## 0.3.7 (2026-12-14)
 
 - **The sweep says what a cold session left open, and never lets one with anything open go by itself.** A cold
   session was listed as "pick it up folded, or let it go" with no word on what it had left, and one that had ended
