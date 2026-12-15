@@ -6506,8 +6506,17 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     for n, x in enumerate(kept, 1):
         x["n"] = n
     lapses = report(7, root=root, now=now, only=where)
+    # another session running in this folder may be on one of these moves already (a release it drives, a handoff it
+    # acts on): name it, so a call is checked against it before it is made. One the list shows already is left out.
+    mine = me or os.path.basename(this_session()[0] or "")[:-len(".jsonl")]
+    shown = {x.get("session") for x in kept}
+    here_too = [{"session": sid, "name": str(r.get("name") or ""), "state": str(r.get("state") or ""),
+                 "since": r.get("since") if isinstance(r.get("since"), (int, float)) else None,
+                 "where": where_it_runs(r), "said": one_line(masked(str(r.get("said") or "")), 90)}
+                for sid, r in sorted(running.items()) if sid != mine and sid not in shown and r.get("cwd")
+                and os.path.realpath(str(r["cwd"])) == os.path.realpath(folder)]
     return {"project": name, "folder": folder, "now": now, "leaves": kept, "muted": st["muted"],
-            "cleared_before": len([x for x in leaves if gone(x)]), "let_go": let_go,
+            "live_here": here_too, "cleared_before": len([x for x in leaves if gone(x)]), "let_go": let_go,
             "last": st["runs"][-1] if st["runs"] else None,
             "numbers": {"lapses": lapses["lapses"], "lapse_usd": lapses["lapse_usd"], "spend_usd": lapses["spend_usd"],
                         "looking": lapses["looking"]}}
@@ -6617,6 +6626,14 @@ def say_sweep(r):
                         ["      and %d more (%s sweep --json has them all)" % (len(notes) - 6, YOU)] if len(notes) > 6 else [])
                     out.append("      → %s" % (cooled_play(x["pick"], x["left"], x["unread"], listed=True)
                                                if x.get("left") or x.get("unread") else x["play"]))
+        if r.get("live_here"):
+            out += ["", " ALSO LIVE IN THIS FOLDER: before making a move, check it isn't one of theirs already"]
+            for s in r["live_here"]:
+                held = r["now"] - s["since"] if s["since"] else 0
+                held = " for %s" % ago(held).replace(" ago", "") if held >= 120 else ""
+                out.append("      %s%s: %s%s, %s%s" % (
+                    s["session"][:8], ' "%s"' % s["name"] if s["name"] else "", s["state"] or "running", held,
+                    s["where"], '; last said: "%s"' % s["said"] if s["said"] else ""))
     lk = num["looking"]
     if lk.get("sessions"):
         out += ["", " THE NUMBERS   this week here: agents looked back in %d of %d session%s%s" % (

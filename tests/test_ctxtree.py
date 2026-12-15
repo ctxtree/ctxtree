@@ -2732,6 +2732,26 @@ class Sweep(unittest.TestCase):
         self.assertEqual((his["play"], his["waits"]), ("open https://github.com/o/r/pull/6 (Approve o/r#6)",
                                                        "owner https://github.com/o/r/pull/6"))
 
+    def test_another_session_live_in_this_folder_is_named_so_a_move_is_checked_against_it(self):
+        # 2026-12-13: a sweep offered to release again while another session in the same folder was driving that release
+        running = {
+            "9999aaaa-live": {"session": "9999aaaa-live", "cwd": self.app, "name": "release-run", "state": "done-running",
+                              "since": self.now - 600, "said": "Released 0.2.0;\nCI on the tag is running.",
+                              "reach": {"kind": "tmux", "target": "app:1"}},
+            "8888bbbb-away": {"session": "8888bbbb-away", "cwd": os.path.join(self.dir.name, "other"), "state": "working"},
+            # the list names this one already (it asked something unanswered), so it isn't named twice
+            "aaaa1111": {"session": "aaaa1111", "cwd": self.app, "state": "done", "reach": {"kind": "tmux", "target": "app:2"}}}
+        r = ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=self.handoffs, running=running)
+        self.assertEqual(["9999aaaa-live"], [s["session"] for s in r["live_here"]])
+        text = ctxtree.say_sweep(r)
+        self.assertIn("ALSO LIVE IN THIS FOLDER", text)
+        self.assertIn('9999aaaa "release-run": done-running for 10 minutes, in tmux session app; last said: "Released 0.2.0;'
+                      ' CI on the tag is running."', text)
+        self.assertNotIn("8888bbbb", text)
+        r = self.run_sweep()  # nothing else running here: no such line
+        self.assertEqual([], r["live_here"])
+        self.assertNotIn("ALSO LIVE", ctxtree.say_sweep(r))
+
     def test_a_session_continued_in_another_is_not_a_loose_end(self):
         usage = {"input_tokens": 0, "cache_read_input_tokens": 250000, "cache_creation_input_tokens": 0, "output_tokens": 10}
 
