@@ -24,7 +24,14 @@ to about two minutes. You guide it; the user decides.
      sent it says (`runwatch handoff done <id>`, for runwatch).
    - **The user's:** give them exactly what they need to do it: the command, the link, or the session to open.
      Never answer a question for them, and never write a yes for them.
-     A cold session they let go needs nothing done to it: letting it go from the sweep is the whole act.
+     A cold session's line says what it left open, each on a "left open:" line (uncommitted files in a working
+     tree, a branch or a pull request main doesn't hold, a handoff still open, a last reply that says something is
+     left), or "nothing left open". Say those lines to the user with your call: never propose letting one go that
+     you haven't read them for. With nothing left open, letting it go from the sweep is the whole act. With something
+     left open there are three ways on, and the user picks: they pick it up; or you hand off what's open, which is
+     one handoff that names each lead and where it is, to the session that should carry it, and only then let the
+     session go; or, having seen the leads, they say to let it go as it is. Where the line says something couldn't
+     be read, look at it yourself (the working tree, the pull request) and say what you found before anything goes.
    - **Waiting on others:** nothing, unless it has stalled; then tell the session it waits on. If that session is
      running on this machine (`ListAgents` shows it), send it a message (`SendMessage`): the handoff's title, its
      path and the ask, in a first line that says what it wants. Then it doesn't wait for the user to open that
