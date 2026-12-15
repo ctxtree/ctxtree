@@ -2682,6 +2682,27 @@ class Sweep(unittest.TestCase):
         self.assertIn('3 handoffs, waiting for the release of sawbuck 0.2.18: "A read of the settings file stops…"; '
                       '"Say it once, not at the end…" and 1 more', " ".join(x["what"] for x in self.run_sweep()["leaves"]))
 
+    def test_a_target_on_another_machine_is_not_a_session_here(self):
+        # runwatch names a sent handoff's session on the machine it went to; a log here can share that id (one copied
+        # from there), and the sweep showed another project's handoffs as this one's
+        import sys
+        from unittest import mock
+        theirs = {"id": "h7", "to": "deskblock", "target": "aaaa1111", "target_state": "done", "target_machine": "wavecutter",
+                  "sent": "wavecutter", "fits": 0, "from_name": "ctxtree", "state": "new", "there": True,
+                  "at": self.now - 3600, "title": "Lessons kept as memory"}
+        self.handoffs.append(theirs)
+        r = self.run_sweep()
+        self.assertEqual([], [x for x in r["leaves"] if x.get("handoff") == "h7"
+                              or "handoff:h7" in [v["key"] for v in x.get("left") or []]])
+        self.assertIn("h1", [x.get("handoff") for x in r["leaves"]])  # one for a session here still is
+        ran = mock.Mock(stdout=json.dumps({"handoffs": [theirs, dict(theirs, id="h8", fits=1),
+                                                        dict(theirs, id="h9", target_machine=None)]}), returncode=0)
+        with mock.patch.object(ctxtree.shutil, "which", return_value=sys.executable), \
+                mock.patch.object(ctxtree.subprocess, "run", return_value=ran):
+            got = ctxtree.handoffs_now()
+        # kept only where a session here fits it: runwatch's fits, or a target of this machine's that is there
+        self.assertEqual(["h8", "h9"], [h["id"] for h in got])
+
     def test_a_handoff_runwatch_sent_to_another_machine_says_so(self):
         # runwatch marks a handoff sent to another machine and shows it to no session here, even one here that fits it
         out = {"from": "aaaa1111", "from_name": "app"}

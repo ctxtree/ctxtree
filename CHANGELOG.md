@@ -5,6 +5,10 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **A handoff sent to another machine is no longer read as this machine's.** Since runwatch names the session a
+  handoff went to on another machine (`target_machine`), the sweep read that session's id and state as this machine's.
+  It kept every handoff sent away, and claimed 12 of deskblock's handoffs for ctxtree, where a log copied from
+  wavecutter shared that session's id. Now `target` and `target_state` count only when no other machine is named.
 - **The sweep says which projects need one, and which can have one now.** The yard counted loose ends, and
   "22 in framework" didn't say whether a sweep was needed there or safe. Each project now has a verdict.
   - **Due:** a loose end the user or the agent can move that no sweep there has shown yet, or a handoff to another
