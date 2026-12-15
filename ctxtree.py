@@ -5784,21 +5784,38 @@ class Unread(list):
 
 
 def handoffs_now():
-    """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it. Where
-    runwatch is here and didn't answer with its list (it failed, timed out, or said something else), the empty list
-    is an Unread: then no one can say that no handoff is open."""
+    """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it. Read from
+    its whole list (`--all`), keeping each one not done, not closed and whose file is still there: its plain list is
+    that, less every handoff it marked sent to another machine. Most of those went where their session is, and stay
+    off. But it keeps one so marked off the list here for as long as its file is unchanged, even once a session on
+    this machine fits it, and the sweep lost those from "waiting on others" with no reply (ctxtree's replies to
+    framework and runwatch, Dec 2026): so one sent away is kept when runwatch says a session here fits it. A runwatch
+    that won't give `--all` is read by its plain list. Where runwatch is here and didn't answer with a list (it
+    failed, timed out, or said something else), the empty list is an Unread: then no one can say that no handoff is
+    open."""
+
+    def fits_here(h):
+        try:
+            fits = int(h.get("fits") or 0)
+        except (TypeError, ValueError):
+            fits = 0
+        return fits > 0 or str(h.get("target_state") or "") not in ("", "no such session here")
     exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
     if not os.path.exists(exe):
         return []
-    try:
-        ran = subprocess.run([exe, "handoffs", "--json"], capture_output=True, text=True, timeout=8)
-        out = json.loads(ran.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return Unread()
-    rows = out.get("handoffs") if isinstance(out, dict) else out
-    if ran.returncode or not isinstance(rows, list):
-        return Unread()
-    return [h for h in rows if isinstance(h, dict)]
+    for whole in (True, False):
+        try:
+            ran = subprocess.run([exe, "handoffs", "--json"] + (["--all"] if whole else []), capture_output=True,
+                                 text=True, timeout=8)
+            out = json.loads(ran.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        rows = out.get("handoffs") if isinstance(out, dict) else out
+        if ran.returncode or not isinstance(rows, list):
+            continue
+        return [h for h in rows if isinstance(h, dict) and str(h.get("state") or "") != "done" and not h.get("closed")
+                and h.get("there") is not False and (not h.get("sent") or fits_here(h))]
+    return Unread()
 
 
 def waits_on(h):
@@ -6434,17 +6451,22 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             (to == name or (len(to) >= 6 and any(i.startswith(to) for i in ids)))
         ours_from = frm in ids if frm else h.get("from_name") == name
         title = one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 110)
+        # runwatch sent it to that machine, and shows it to no session on this one, though one here fits it
+        far = str(h.get("sent") or "")
         if ours_to and not ours_from:
             leaf("handoff-in", str(h.get("id")), "me", "a handoff for this project from %s: \"%s\"" % (
                 h.get("from_name") or frm[:8], title), h.get("at"), "read it, act on it, mark it done",
                 "read \"%s\"" % first_words(title), handoff=h.get("id"), path=h.get("path"))
         elif ours_from and not ours_to:
-            sent.setdefault((to, waits_on(h)), []).append((h, title))
+            sent.setdefault((to, waits_on(h), far), []).append((h, title))
     # Several handoffs to one session that wait on one thing are one loose end, and one that waits on the person is
     # theirs, with what to open: four lines "waiting on others" hid that all four waited on one approval of theirs.
-    for (to, waits), group in sent.items():
+    # Those runwatch sent to another machine are apart from those it shows here, since only the second are seen.
+    for (to, waits, far), group in sent.items():
         h, title = group[0]
         state = str(h.get("target_state") or "").replace("no such session here", "not on this machine")
+        if far:
+            state = "; ".join(x for x in (state, "runwatch sent it to %s and shows it to no session here" % far) if x)
         ids, n = [str(x.get("id")) for x, _ in group], len(group)
         at = min((x.get("at") for x, _ in group if x.get("at")), default=None)
         source = dict(handoff=h.get("id"), path=h.get("path"), **({"waits": waits} if waits else {}),
