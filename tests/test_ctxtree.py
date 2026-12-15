@@ -2938,6 +2938,221 @@ class Sweep(unittest.TestCase):
                      "The question was answered by the owner."):
             self.assertFalse(ctxtree.ASKS.search(text), text)
 
+    # What a cold session left open: it is listed with that, and only the person lets it go
+
+    def cold(self, sid, hours, *rows, last="Done.", then=None):
+        """A session of 250k tokens, cold: a prompt (a first row that is words), its tool calls (name, input, output),
+        then the agent's last words, `hours` ago; `then` is a prompt typed after them, which no one answered"""
+        at = iso(self.now - 3600 * hours)
+        words = [r for r in rows if isinstance(r, str)]
+        out = [dict(human(words[0] if words else "do it", 0), cwd=self.app, timestamp=at)]
+        for k, (name, args, body) in enumerate(r for r in rows if not isinstance(r, str)):
+            out += [dict(use("c%d" % k, "u%d" % k, name, args, 0), timestamp=at), dict(result("u%d" % k, body, 0), timestamp=at)]
+        end = dict(says("end", last, 0), timestamp=at)
+        end["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": 250000,
+                                                              "cache_creation_input_tokens": 0, "output_tokens": 10})
+        out += [end] + ([dict(human(then, 0), cwd=self.app, timestamp=at)] if then else [])
+        write_session(os.path.join(self.where, sid + ".jsonl"), out)
+        return os.path.join(self.where, sid + ".jsonl")
+
+    def cooled_leaf(self, r, sid):
+        return next((x for x in r["leaves"] if x["kind"] == "cooled" and x["session"] == sid), None)
+
+    def test_a_cold_session_that_left_nothing_says_so_and_is_let_go_as_before(self):
+        r = self.run_sweep()
+        x = self.cooled_leaf(r, "dddd4444")  # ended on an answer five hours ago: listed for a day
+        self.assertEqual((x["left"], x["unread"], x["name"]), ([], [], "let dddd4444 go"))
+        self.assertRegex(x["play"], r"^nothing left open: pick it up folded.*, or let it go$")
+        self.assertIn("→ nothing left open: pick it up folded", ctxtree.say_sweep(r))
+        self.cold("mmmm0001", 30)  # and one a day old goes by itself
+        r = self.run_sweep()
+        self.assertIsNone(self.cooled_leaf(r, "mmmm0001"))
+        self.assertEqual(r["let_go"], 1)
+        self.assertIn("1 cold session let go by itself (ended on an answer; folded, or a day old), with nothing left open",
+                      ctxtree.say_sweep(r))
+        json.dumps(r)  # a tool reads it as JSON
+
+    def test_a_cold_session_that_left_a_worktree_dirty_is_listed_with_it_and_never_let_go_by_itself(self):
+        import subprocess
+        wt = os.path.join(os.path.realpath(self.dir.name), "wt-health")
+        self.git("worktree", "add", "-q", wt, "-b", "feat/health")
+        file = os.path.join(wt, "health.py")
+        with open(file, "w") as f:
+            f.write("one\ntwo\nthree\n")
+        self.cold("jjjj0001", 30, ("Write", {"file_path": file, "content": "one\ntwo\nthree\n"}, "written"))
+        self.cold("jjjj0002", 30)  # as old, and it left nothing
+        r = self.run_sweep()
+        x = self.cooled_leaf(r, "jjjj0001")  # ended on an answer more than a day ago: it would have gone by itself
+        self.assertEqual([v["kind"] for v in x["left"]], ["worktree"])
+        self.assertIn("1 uncommitted file (3 lines) in ", x["left"][0]["what"])
+        self.assertTrue(x["left"][0]["what"].endswith("wt-health"))
+        self.assertIn(", or hand off what's open: 1 uncommitted file (3 lines) in ", x["play"])
+        self.assertNotIn("let it go", x["play"])
+        self.assertEqual(x["name"], "hand off what jjjj0001 left open")
+        self.assertIsNone(self.cooled_leaf(r, "jjjj0002"))
+        self.assertEqual(r["let_go"], 1)
+        said = ctxtree.say_sweep(r)  # the terminal: each lead on a line of its own, then what to do
+        self.assertIn("\n      left open: 1 uncommitted file (3 lines) in ", said)
+        self.assertRegex(said, r"\n      → pick it up folded[^\n]*, or hand off what's open\n")
+        # committed there: what's left is the commit main doesn't hold
+        there = lambda *a: subprocess.run(["git", "-C", wt, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c",
+                                           "commit.gpgsign=false", *a], capture_output=True, text=True, check=True)
+        there("add", "-A")
+        there("commit", "-qm", "health")
+        x = self.cooled_leaf(self.run_sweep(), "jjjj0001")
+        self.assertEqual([(v["kind"], v["what"]) for v in x["left"]],
+                         [("branch", "1 commit on feat/health that main doesn't hold")])
+        # merged: nothing is left, and it goes by itself
+        self.git("merge", "-q", "--no-ff", "feat/health", "-m", "merge health")
+        r = self.run_sweep()
+        self.assertIsNone(self.cooled_leaf(r, "jjjj0001"))
+        self.assertEqual(r["let_go"], 2)
+
+    def test_a_worktree_its_own_command_made_is_its_own_whatever_it_did_there(self):
+        wt = os.path.join(os.path.realpath(self.dir.name), "wt-made")
+        self.git("worktree", "add", "-q", wt, "-b", "feat/made")
+        with open(os.path.join(wt, "new.py"), "w") as f:
+            f.write("x\n")
+        self.cold("rrrr0001", 30, ("Bash", {"command": "W=%s; git worktree add -q \"$W\" -b feat/made && cd \"$W\" && echo x > new.py" % wt}, ""))
+        self.cold("rrrr0002", 30, ("Bash", {"command": "git worktree list"}, wt))  # it only looked
+        r = self.run_sweep()
+        self.assertIn("1 uncommitted file (1 line) in ", self.cooled_leaf(r, "rrrr0001")["left"][0]["what"])
+        self.assertIsNone(self.cooled_leaf(r, "rrrr0002"))
+
+    def test_in_a_shared_checkout_only_the_files_it_edited_are_its_own(self):
+        mine, theirs = os.path.join(self.app, "mine.py"), os.path.join(self.app, "theirs.py")
+        for p in (mine, theirs):
+            with open(p, "w") as f:
+                f.write("x\n")
+        self.cold("pppp0001", 30, ("Edit", {"file_path": mine, "old_string": "", "new_string": "x"}, "ok"))
+        self.cold("pppp0002", 30, ("Bash", {"command": "ls"}, "mine.py theirs.py"))
+        r = self.run_sweep()
+        self.assertEqual([v["kind"] for v in self.cooled_leaf(r, "pppp0001")["left"]], ["worktree"])
+        self.assertIn("1 uncommitted file (1 line) in ", self.cooled_leaf(r, "pppp0001")["left"][0]["what"])
+        self.assertIsNone(self.cooled_leaf(r, "pppp0002"))
+        self.assertEqual(r["let_go"], 1)
+
+    def test_a_branch_its_own_command_made_is_left_open_while_main_lacks_its_commits(self):
+        self.git("checkout", "-q", "-b", "feat/x")
+        self.git("commit", "-q", "--allow-empty", "-m", "wip")
+        self.git("checkout", "-q", "-")
+        self.cold("qqqq0001", 30, ("Bash", {"command": "git checkout -b feat/x && git commit -qm wip --allow-empty"}, ""))
+        self.cold("qqqq0002", 30, ("Bash", {"command": "git log --oneline feat/x"}, "abc wip"))  # it only read the branch
+        r = self.run_sweep()
+        self.assertEqual([(v["kind"], v["key"], v["what"]) for v in self.cooled_leaf(r, "qqqq0001")["left"]],
+                         [("branch", "branch:feat/x", "1 commit on feat/x that main doesn't hold")])
+        self.assertIsNone(self.cooled_leaf(r, "qqqq0002"))
+
+    def test_a_pull_request_it_opened_is_left_open_until_main_holds_its_merge(self):
+        self.git("remote", "add", "origin", "https://github.com/o/app.git")
+        log = self.cold("kkkk0001", 30, ("Bash", {"command": "git push -u origin feat/x && gh pr create --fill"},
+                                         "https://github.com/o/app/pull/7\n"))
+        self.assertEqual(ctxtree.touched(log)["prs"], ["https://github.com/o/app/pull/7"])
+        x = self.cooled_leaf(self.run_sweep(), "kkkk0001")
+        self.assertEqual([(v["kind"], v["url"]) for v in x["left"]], [("pr", "https://github.com/o/app/pull/7")])
+        self.assertEqual(x["left"][0]["what"], "its pull request #7 is not merged into main, as this checkout last fetched it")
+        self.git("commit", "-q", "--allow-empty", "-m", "Merge pull request #7 from o/feat/x")
+        r = self.run_sweep()
+        self.assertIsNone(self.cooled_leaf(r, "kkkk0001"))
+        self.assertEqual(r["let_go"], 1)
+        # one in a repository with no checkout among what it touched can't be read: it stays, and says so
+        self.cold("kkkk0002", 30, ("Bash", {"command": "gh pr create --fill -R o/else"}, "https://github.com/o/else/pull/3\n"))
+        x = self.cooled_leaf(self.run_sweep(), "kkkk0002")
+        self.assertEqual((x["left"], x["unread"]),
+                         ([], ["pull request #3 (no checkout of o/else is among what it touched)"]))
+        self.assertIn("what it left open isn't known (couldn't read: pull request #3 ", x["play"])
+
+    def test_an_open_handoff_it_ran_or_one_for_it_is_left_open(self):
+        self.cold("llll0001", 30, "runwatch queue: this conversation was started for one handoff. Read it: "
+                                  "`~/.local/bin/runwatch handoff show abcdef12`.")
+        self.cold("llll0002", 30)
+        frm = {"from": "ffff0000", "from_name": "framework", "at": self.now - 7200}
+        self.handoffs += [dict(frm, id="abcdef123456", to="other", target="ffff0000", title="Take over health"),
+                          dict(frm, id="h9", to="app", target="llll0002", title="One for that session")]
+        r = self.run_sweep()
+        self.assertEqual([(v["kind"], v["what"], v["handoff"]) for v in self.cooled_leaf(r, "llll0001")["left"]],
+                         [("handoff", 'a handoff it ran is still open: "Take over health"', "abcdef123456")])
+        self.assertEqual(self.cooled_leaf(r, "llll0002")["left"][0]["what"],
+                         'a handoff for it is still open: "One for that session"')
+        self.assertEqual(r["let_go"], 0)
+        self.handoffs = self.handoffs[:-2]  # both closed since: nothing is left, and they go
+        self.assertEqual(self.run_sweep()["let_go"], 2)
+
+    def test_a_last_reply_that_says_something_is_left_keeps_it_listed(self):
+        self.cold("oooo0001", 30, last="Fixed, and the tests pass.\n\n- **Not tested:** the Windows path. I can't run it here.")
+        self.cold("oooo0002", 30, last="The fix is merged. It is not released yet; it rides the next release.")
+        self.cold("oooo0003", 30, last="One that waits on you is now listed under yours.")  # it describes: nothing is left
+        r = self.run_sweep()
+        self.assertEqual([(v["kind"], v["what"]) for v in self.cooled_leaf(r, "oooo0001")["left"]],
+                         [("reply", 'its last reply says something is left: "Not tested: the Windows path."')])
+        self.assertEqual(self.cooled_leaf(r, "oooo0002")["left"][0]["what"],
+                         'its last reply says something is left: "It is not released yet; it rides the next release."')
+        self.assertIsNone(self.cooled_leaf(r, "oooo0003"))
+        self.assertEqual(r["let_go"], 1)
+
+    def test_what_cannot_be_read_lets_nothing_go_by_itself(self):
+        from unittest import mock
+        self.cold("nnnn0001", 30)
+        self.assertEqual(self.run_sweep()["let_go"], 1)
+        with mock.patch.object(ctxtree, "git_out", return_value=None):  # git is gone, or says no
+            r = self.run_sweep()
+        x = self.cooled_leaf(r, "nnnn0001")
+        self.assertEqual((r["let_go"], x["left"], len(x["unread"])), (0, [], 1))
+        self.assertTrue(x["unread"][0].startswith("git in "))
+        self.assertIn("; what it left open isn't known (couldn't read: git in ", x["play"])
+        self.assertTrue(x["play"].endswith(", so it stays until you let it go"))
+        self.assertIn("\n      couldn't read: git in ", ctxtree.say_sweep(r))
+        self.handoffs = ctxtree.Unread()  # runwatch is here and didn't answer
+        r = self.run_sweep()
+        self.assertEqual((r["let_go"], self.cooled_leaf(r, "nnnn0001")["unread"]),
+                         (0, ["the handoffs (runwatch didn't answer)"]))
+        os.remove(os.path.join(self.where, "nnnn0001.jsonl"))  # and a log that is gone is no session at all
+        self.assertIsNone(self.cooled_leaf(self.run_sweep(), "nnnn0001"))
+
+    def test_a_cold_session_let_go_comes_back_only_for_something_new_left_open(self):
+        r = self.run_sweep()
+        ctxtree.remember_sweep(r)
+        x = self.cooled_leaf(r, "dddd4444")
+        self.assertIn("Let go of 1", ctxtree.sweep_act(self.app, "clear", [str(x["n"])]))
+        self.assertIsNone(self.cooled_leaf(self.run_sweep(), "dddd4444"))
+        # a handoff for it opens: that wasn't there when the person let the session go
+        self.handoffs.append({"id": "h9", "to": "app", "target": "dddd4444", "from": "ffff0000", "from_name": "framework",
+                              "at": self.now, "title": "One more thing"})
+        r = self.run_sweep()
+        x = self.cooled_leaf(r, "dddd4444")
+        self.assertEqual([v["key"] for v in x["left"]], ["handoff:h9"])
+        ctxtree.remember_sweep(r)
+        said = ctxtree.sweep_act(self.app, "clear", [str(x["n"])])  # letting it go says what it left, and keeps it
+        self.assertIn('\n      it left open: a handoff for it is still open: "One more thing"', said)
+        self.assertEqual(ctxtree.sweep_state(self.app)["cleared"][x["id"]]["leads"], ["handoff:h9"])
+        self.assertIsNone(self.cooled_leaf(self.run_sweep(), "dddd4444"))  # let go with that seen: it stays away
+        # one let go before leads were read was shown only how it ended: anything else it left brings it back,
+        st = ctxtree.sweep_state(self.app)
+        del st["cleared"][x["id"]]["leads"]
+        ctxtree.save_sweep(self.app, st)
+        self.assertIsNotNone(self.cooled_leaf(self.run_sweep(), "dddd4444"))
+        # and a turn that never finished does not: that much was plain then
+        self.cold("ssss0001", 30, then="and the tests?")
+        hung = self.cooled_leaf(self.run_sweep(), "ssss0001")
+        self.assertEqual([v["what"] for v in hung["left"]], ["its last turn never finished"])
+        st = ctxtree.sweep_state(self.app)
+        st["cleared"][hung["id"]] = {"at": self.now, "what": hung["what"]}
+        ctxtree.save_sweep(self.app, st)
+        self.assertIsNone(self.cooled_leaf(self.run_sweep(), "ssss0001"))
+
+    def test_what_a_log_says_it_touched_is_read_once_and_kept(self):
+        from unittest import mock
+        log = self.cold("tttt0001", 30, ("Edit", {"file_path": os.path.join(self.app, "a.py")}, "ok"))
+        with mock.patch.object(ctxtree, "touched", wraps=ctxtree.touched) as read:
+            self.run_sweep()
+            first = read.call_count
+            self.run_sweep()
+            self.assertEqual(read.call_count, first)  # every cold log was read the first time, none again
+            os.utime(log, (self.now, self.now - 5))  # the log changed: read again
+            self.run_sweep()
+            self.assertEqual(read.call_count, first + 1)
+        self.assertGreater(first, 0)
+
 
 def glob_paths(folder):
     import glob

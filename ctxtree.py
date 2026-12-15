@@ -5703,9 +5703,9 @@ KINDS = ("ask", "cooled", "release", "path", "handoff-in", "handoff-out")
 LET_GO = 86400  # seconds: a cooled session whose last turn ended on the agent's answer is a loose end this long
 
 
-def last_ask(path, size=262144):
-    """The question a session's last words from the agent ended on, if no one answered it: (the question, when), else
-    None. Read from the end of the log, fast."""
+def last_reply(path, size=262144):
+    """The agent's last words in a session and when, if no one spoke after them: else (None, None). Read from the end
+    of the log, fast."""
     with open(path, "rb") as f:
         f.seek(0, 2)
         end = f.tell()
@@ -5726,6 +5726,13 @@ def last_ask(path, size=262144):
                 said, at = texts[-1].strip(), when(e)
         elif (e.get("type") == "user" and starter(e) in ("you", "command")) or (queued(e) or ("",))[0] == "you":
             said = None  # someone answered
+    return said, at if said else None
+
+
+def last_ask(path, size=262144):
+    """The question a session's last words from the agent ended on, if no one answered it: (the question, when), else
+    None."""
+    said, at = last_reply(path, size)
     if not said or not ASKS.search(said[-600:]):
         return None
     asking = [ln for ln in said.splitlines() if ASKS.search(ln)] or [said.splitlines()[-1]]
@@ -5772,13 +5779,20 @@ def release_state(folder):
             "path": os.path.exists(os.path.join(top, "release.json"))}
 
 
+class Unread(list):
+    """An empty answer that means it couldn't be read, not that there are none"""
+
+
 def handoffs_now():
-    """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it"""
+    """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it. Where
+    runwatch is here and didn't answer, the empty list is an Unread: then no one can say that no handoff is open."""
     exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
+    if not os.path.exists(exe):
+        return []
     try:
         out = json.loads(subprocess.run([exe, "handoffs", "--json"], capture_output=True, text=True, timeout=8).stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return []
+        return Unread()
     return [h for h in (out.get("handoffs") if isinstance(out, dict) else out) or [] if isinstance(h, dict)]
 
 
@@ -5834,6 +5848,353 @@ def save_sweep(folder, st):
         json.dump(st, f)
 
 
+# What a cold session left open. All of it is read on this machine: the session's own log, git in the working trees
+# it touched, and runwatch's handoffs where runwatch is installed. Nothing is asked of GitHub.
+MADE = re.compile(r"\bgit\b[^\n;&|]*?\b(?:worktree\s+add|checkout\s+-[bB]|switch\s+-[cC]|branch|push)\b")
+PR_MADE = re.compile(r"\bgh\s+pr\s+create\b")
+PR_URL = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
+PR_MERGED = re.compile(r"^Merge pull request #(\d+) |\(#(\d+)\)$")  # GitHub's own subjects: a merge's, a squash's
+RAN = re.compile(r"\bhandoff\s+(?:show|done)\s+([0-9a-f]{6,40})\b")
+ROW_CWD = re.compile(rb'"cwd":\s*"((?:[^"\\]|\\.)*)"')
+# a line of a last reply that names something not done: a label of its own ("Left undone:", "**Not checked:**"), or
+# the words in a sentence
+LEFT = re.compile(
+    r"^[\s>*_#-]*(?:left undone|not done|still open|still to do|still yours|still waiting|what(?:'s| is) left|"
+    r"left to do|remaining|not finished|unfinished|not checked|not verified|not tested|untested|not pushed|"
+    r"not merged|not released|not committed|next steps?|follow-?ups?|to-?do|waiting on you|waits on you)\b[^.\n]{0,60}:"
+    r"|\b(?:left undone|(?:is|are|was|were) not (?:yet )?(?:done|finished|pushed|merged|committed|released|landed)\b"
+    r"|not yet (?:done|finished|pushed|merged|committed|released|landed)\b|unpushed\b|uncommitted\b"
+    r"|still (?:open|unmerged|has to|have to|needs?|to be done|waiting on you|waits on you)\b)", re.I)
+LEFT_V = 1  # what `touched` keeps: raise it when that changes, so what was kept is read again
+
+
+def left_undone(said):
+    """The sentence of an agent's last reply that says something is left, None if none does"""
+    for line in (said or "").splitlines():
+        m = LEFT.search(line)
+        if m:
+            a, b = line.rfind(". ", 0, m.start()), line.find(". ", m.end())
+            return re.sub(r"[*_`#>]+", "", line[a + 2 if a >= 0 else 0:b + 1 if b >= 0 else len(line)]).strip(" -")
+    return None
+
+
+def touched(path):
+    """What a session's log says it touched: the files it edited, the folders it ran in, its git commands that make
+    or push a branch or a worktree, the pull requests its `gh pr create` printed, and the handoffs it was started for
+    or read by id. Its subagents' logs are its own. Only the rows that can say any of it are parsed: a cold session's
+    log is long, and the sweep reads it once."""
+    edits, dirs, made, prs, ran, creating = [], [], [], [], [], set()
+
+    def add(seq, x, most):
+        if x and x not in seq and len(seq) < most:
+            seq.append(x)
+    for log in [path] + sorted(glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "agent-*.jsonl"))):
+        with open(log, "rb") as f:
+            for raw in f:
+                m = ROW_CWD.search(raw)
+                if m:
+                    try:
+                        add(dirs, json.loads(b'"' + m.group(1) + b'"'), 60)
+                    except ValueError:
+                        pass
+                back = b'"tool_result"' in raw
+                if not (b'"tool_use"' in raw or (back and creating and b"/pull/" in raw) or (not back and b"handoff" in raw)):
+                    continue
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                message = e.get("message") if isinstance(e, dict) and isinstance(e.get("message"), dict) else {}
+                content = message.get("content")
+                if isinstance(content, str):
+                    content = [{"type": "text", "text": content}]
+                for x in content if isinstance(content, list) else []:
+                    if not isinstance(x, dict):
+                        continue
+                    if x.get("type") == "text" and e.get("type") == "user":  # a prompt: the queue's names its handoff
+                        for h in RAN.findall(x.get("text") or ""):
+                            add(ran, h, 60)
+                    elif x.get("type") == "tool_use":
+                        args = x.get("input") if isinstance(x.get("input"), dict) else {}
+                        file = args.get(EDITS.get(x.get("name"), ""))
+                        if isinstance(file, str) and os.path.isabs(file):
+                            add(edits, file, 2000)
+                        cmd = args.get("command") if x.get("name") == "Bash" else None
+                        if isinstance(cmd, str):
+                            if MADE.search(cmd):
+                                add(made, cmd[:2000], 200)
+                            if PR_MADE.search(cmd):
+                                creating.add(x.get("id"))
+                            for h in RAN.findall(cmd):
+                                add(ran, h, 60)
+                    elif x.get("type") == "tool_result" and x.get("tool_use_id") in creating and not x.get("is_error"):
+                        for u in PR_URL.finditer(text_of(x.get("content"))):
+                            add(prs, u.group(0), 60)
+    return {"edits": edits, "dirs": dirs, "made": made, "prs": prs, "ran": ran}
+
+
+def left_file(folder):
+    return os.path.join(state_dir(), "left-%s.json" % folder_key(folder)[-80:])
+
+
+def left_kept(folder):
+    """What the sweep keeps of each session's log between runs, by the log's size and time"""
+    try:
+        with open(left_file(folder), encoding="utf-8") as f:
+            kept = json.load(f)
+    except (OSError, ValueError):
+        kept = {}
+    if not isinstance(kept, dict) or kept.get("v") != LEFT_V or not isinstance(kept.get("logs"), dict):
+        kept = {"v": LEFT_V, "logs": {}}
+    return kept
+
+
+def git_out(top, *args):
+    """git's answer in a working tree: None when it can't be asked, or says no"""
+    try:
+        p = subprocess.run(["git", "-C", top, *args], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def git_top(path):
+    """The working tree a path is in, found by its .git with no call to git: (the tree, whether it is a linked
+    worktree, whose .git is a file), or (None, False). A path that is gone is looked for from the nearest folder
+    still there."""
+    d = os.path.abspath(path)
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d, os.path.isfile(os.path.join(d, ".git"))
+        up = os.path.dirname(d)
+        if up == d:
+            return None, False
+        d = up
+
+
+def real(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def status_paths(out):
+    """The paths in `git status --porcelain -z`: a rename's old name, which follows it, is not one"""
+    rows, paths = out.split("\0"), []
+    k = 0
+    while k < len(rows):
+        row = rows[k]
+        k += 1
+        if len(row) < 4:
+            continue
+        paths.append(row[3:])
+        if "R" in row[:2] or "C" in row[:2]:
+            k += 1
+    return paths
+
+
+def lines_in(top, paths, git):
+    """About how many lines a working tree's uncommitted files hold: what git counts in the ones it tracks, and
+    the lines of the new ones (the first hundred paths, a few hundred files at most). 0 when it can't be counted."""
+    n = 0
+    for row in (git(top, "diff", "HEAD", "--numstat", "--", *paths[:100]) or "").splitlines():
+        a, b = (row.split("\t") + ["", ""])[:2]
+        n += (int(a) if a.isdigit() else 0) + (int(b) if b.isdigit() else 0)
+    seen = 0
+    for p in (git(top, "ls-files", "--others", "--exclude-standard", "--", *paths[:100]) or "").splitlines()[:300]:
+        try:
+            with open(os.path.join(top, p), "rb") as f:
+                seen += f.read(2 ** 20).count(b"\n")
+        except OSError:
+            pass
+    return n + seen
+
+
+class Trees:
+    """git, asked once for each thing in one sweep: a project's sessions share its working trees"""
+    def __init__(self, run=None):
+        self.run, self.memo = run or git_out, {}
+
+    def __call__(self, top, *args):
+        key = (top,) + args
+        if key not in self.memo:
+            self.memo[key] = self.run(top, *args)
+        return self.memo[key]
+
+    def mains(self, top):
+        """What counts as main in a working tree's repository: (its default branch's name, the refs that are it:
+        the local branch and origin's as last fetched, its local branches), or None when git can't say"""
+        key = (top, "mains")
+        if key not in self.memo:
+            refs = self(top, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin")
+            if refs is None:
+                self.memo[key] = None
+            else:
+                refs = refs.split()
+                heads = [r[len("refs/heads/"):] for r in refs if r.startswith("refs/heads/")]
+                far = [r[len("refs/remotes/origin/"):] for r in refs if r.startswith("refs/remotes/origin/")]
+                said = (self(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "").strip()
+                first = worktrees(self(top, "worktree", "list", "--porcelain") or "")[:1]
+                name = next((n for n in [said.partition("/")[2], "main", "master"] + [b for _, b in first]
+                             if n and (n in heads or n in far)), None)
+                self.memo[key] = (name, [r for r, have in ((name, heads), ("origin/%s" % name, far)) if name in have],
+                                  heads) if name else None
+        return self.memo[key]
+
+    def ahead(self, top, ref):
+        """How many commits a branch or HEAD holds that main doesn't: None when git can't say"""
+        m = self.mains(top)
+        out = self(top, "rev-list", "--count", ref, "--not", *m[1]) if m else None
+        return int(out) if out and out.strip().isdigit() else None
+
+    def merged(self, top):
+        """The numbers of the pull requests whose merge main holds, by GitHub's own subjects (a merge's, a squash's)"""
+        key = (top, "merged")
+        if key not in self.memo:
+            m = self.mains(top)
+            out = self(top, "log", "--format=%s", "-n", "5000", *m[1]) if m else None
+            self.memo[key] = None if out is None else {a or b for a, b in (
+                x.groups() for x in map(PR_MERGED.search, out.splitlines()) if x)}
+        return self.memo[key]
+
+
+def worktrees(out):
+    """Each working tree in `git worktree list --porcelain` as (its folder, its branch or None), the main one first"""
+    rows = []
+    for block in out.replace("\r\n", "\n").split("\n\n"):
+        path = branch = None
+        for line in block.splitlines():
+            if line.startswith("worktree "):
+                path = os.path.normpath(line[len("worktree "):])
+            elif line.startswith("branch refs/heads/"):
+                branch = line[len("branch refs/heads/"):]
+        if path:
+            rows.append((path, branch))
+    return rows
+
+
+def left_open(sid, path, info, ask, folder, handoffs, git, kept):
+    """What a cold session left open, and what couldn't be read to tell: (its leads, each {"kind", "key", "what"} and
+    where it is; the sources that couldn't be read). A lead is one of:
+    - how it ended: a question to the person no one answered, a turn that never finished, or a last reply that says
+      something is left;
+    - a working tree it edited in, ran in or made, with uncommitted files (in a linked worktree all of them; in a
+      checkout shared with others, only the files it edited itself), or with commits main doesn't hold;
+    - a branch its own git commands made or pushed, with commits main doesn't hold;
+    - a pull request it opened whose merge main doesn't hold (main as this checkout last fetched it);
+    - a handoff it was started for or read by id, or one addressed to it, that is still open.
+    `handoffs` is None where they couldn't be read. Every lead's key holds between runs."""
+    left, unread = [], []
+
+    def lead(kind, key, what, **where):
+        left.append(dict({"kind": kind, "key": ("%s:%s" % (kind, key)).rstrip(":"), "what": what}, **where))
+
+    def s(n):
+        return "" if n == 1 else "s"
+    if ask:
+        lead("ask", "", "it asked you something, unanswered: \"%s\"" % one_line(masked(ask[0]), 110))
+    elif not info["answered"]:
+        lead("turn", "", "its last turn never finished")
+    else:
+        undone = left_undone(last_reply(path)[0])
+        if undone:
+            lead("reply", "", "its last reply says something is left: \"%s\"" % one_line(masked(undone), 110))
+    try:
+        at = os.stat(path)
+        key = [at.st_size, int(at.st_mtime)]
+        row = kept["logs"].get(sid)
+        if not (isinstance(row, dict) and row.get("key") == key and isinstance(row.get("touched"), dict)):
+            row = kept["logs"][sid] = {"key": key, "touched": touched(path)}
+            kept["new"] = True
+        t = row["touched"]
+    except OSError:
+        return left, ["its log"]
+    top = git_top(folder)[0]
+    trees = {}  # each working tree it touched, and the files it edited there
+    for f in t["edits"]:
+        w = git_top(f)[0]
+        if w:
+            trees.setdefault(real(w), (w, set()))[1].add(real(f))
+    for d in t["dirs"]:
+        w, linked = git_top(d)
+        if w and linked and os.path.isdir(d):
+            trees.setdefault(real(w), (w, set()))
+    listed = git(top, "worktree", "list", "--porcelain") if top else None
+    if top and listed is None:
+        unread.append("git in %s" % short(top))
+    adds = [c for c in t["made"] if "worktree" in c]
+    for w, _ in worktrees(listed or "")[1:]:  # one its own command made, whatever it did there after
+        names = {w, w.replace(os.sep, "/"), os.path.relpath(w, top).replace(os.sep, "/")}
+        if adds and any(n in c for n in names for c in adds):
+            trees.setdefault(real(w), (w, set()))
+    seen = set()  # the branches a working tree's own lead already speaks for
+    for _, (w, mine) in sorted(trees.items()):
+        if not os.path.isdir(w):
+            continue
+        linked = os.path.isfile(os.path.join(w, ".git"))
+        status = git(w, "status", "--porcelain", "-z")
+        if status is None:
+            unread.append("git in %s" % short(w))
+            continue
+        changed = status_paths(status)
+        if not linked:  # a checkout others work in too: only what it edited itself is its own
+            rel = {os.path.relpath(f, real(w)).replace(os.sep, "/") for f in mine}
+            changed = [c for c in changed if c in rel or (c.endswith("/") and any(r.startswith(c) for r in rel))]
+        if changed:
+            n = lines_in(w, changed, git)
+            lead("worktree", real(w), "%d uncommitted file%s%s in %s" % (
+                len(changed), s(len(changed)), " (%d line%s)" % (n, s(n)) if n else "", short(w, 70)), path=w)
+        if linked:
+            branch = (git(w, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+            n = git.ahead(w, "HEAD")
+            if n is None:
+                unread.append("git in %s" % short(w))
+            elif n:
+                seen.add(branch)
+                lead("branch", branch if branch not in ("", "HEAD") else real(w), "%d commit%s on %s that main doesn't hold" % (
+                    n, s(n), branch if branch not in ("", "HEAD") else "a detached HEAD in %s" % short(w, 70)), path=w)
+    if top and listed is not None:
+        m = git.mains(top)
+        said = "\n".join(t["made"])
+        if m is None:
+            unread.append("git in %s" % short(top))
+        for b in (m[2] if m and said else []):  # a branch its own commands made or pushed
+            if b == m[0] or b in seen or b not in said or \
+                    not re.search(r"(?<![\w./-])%s(?![\w./-])" % re.escape(b), said):
+                continue
+            n = git.ahead(top, "refs/heads/" + b)
+            if n is None:
+                unread.append("git in %s" % short(top))
+            elif n:
+                lead("branch", b, "%d commit%s on %s that main doesn't hold" % (n, s(n), b), path=top)
+    blind = {}  # the pull requests that couldn't be read, by why
+    for u in t["prs"]:
+        owner, name, num = PR_URL.match(u).groups()
+        # its repository's checkout here, among the working trees it touched and the project's: the one whose origin
+        # is that repository, else one of that name (a repository that changed owner keeps its numbers)
+        near = [(w, git(w, "config", "--get", "remote.origin.url") or "") for w in
+                ([top] if top else []) + [w for w, _ in trees.values()] if os.path.isdir(w)]
+        here = next((w for want in (r"[/:]%s/%s" % (re.escape(owner), re.escape(name)), r"[/:]%s" % re.escape(name))
+                     for w, url in near if re.search(want + r"(?:\.git)?/?\s*$", url, re.I)), None)
+        merged = git.merged(here) if here else None
+        if merged is None:
+            blind.setdefault("git in %s" % short(here) if here else
+                             "no checkout of %s/%s is among what it touched" % (owner, name), []).append(int(num))
+        elif num not in merged:
+            lead("pr", u, "its pull request #%s is not merged into main, as this checkout last fetched it" % num, url=u)
+    for why, nums in blind.items():
+        unread.append("pull request%s %s (%s)" % (s(len(nums)), ", ".join("#%d" % n for n in sorted(nums)[:6]) + (
+            " and %d more" % (len(nums) - 6) if len(nums) > 6 else ""), why))
+    if handoffs is None:
+        unread.append("the handoffs (runwatch didn't answer)")
+    for h in handoffs or []:
+        for_it = h.get("target") == sid
+        if for_it or any(str(h.get("id") or "").startswith(r) for r in t["ran"]):
+            lead("handoff", str(h.get("id")), "a handoff %s is still open: \"%s\"" % (
+                "for it" if for_it else "it ran", one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 90)),
+                handoff=h.get("id"), **({"path": h["path"]} if h.get("path") else {}))
+    return left, sorted(set(unread))
+
+
 def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None, quick=False):
     """A project's loose ends: questions an agent left hanging, big sessions whose cache has cooled, commits not
     released or a package with no release path, and handoffs to or from its sessions. Each has an id that holds what
@@ -5856,6 +6217,8 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     carried = {came_from(p) for p in paths} - {None}
     folded = {x["session"] for x in folds_waiting(now)}  # a fold waits for its /clear there, and says so there
     let_go = 0
+    handoffs = handoffs_now() if handoffs is None else handoffs  # an Unread: runwatch is here and didn't answer
+    git, logs = Trees(), left_kept(folder)
     for p in sorted(paths, key=os.path.getmtime, reverse=True):
         sid = os.path.basename(p)[:-len(".jsonl")]
         i = tail(p)
@@ -5869,19 +6232,35 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             leaf("ask", sid + ask[0], "you", "%s asked you something, unanswered%s: \"%s\"" % (sid[:8], open_in,
                  one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]),
                  "answer %s" % sid[:8], session=sid, **({} if quick else {"node": asked_in(p, ask[0])}))
-        cooled = i["window"] >= 100000 and i["last"] + TTL <= now
-        # Nothing hangs in one whose last turn ended on the agent's answer with no question in it. It is let go
-        # without a word once it is folded or has sat a day: until then, picking it up folded is worth saying.
-        if cooled and i["answered"] and not ask and (sid in folded or now - i["last"] > LET_GO):
+        if not (i["window"] >= 100000 and i["last"] + TTL <= now):
+            continue
+        # A cold session is let go without a word only when nothing is left open in it: its last turn ended on the
+        # agent's answer with no question and nothing said to be left, no working tree, branch or pull request of
+        # its own waits, and no handoff of its own is open. Then it goes once it is folded or has sat a day: until
+        # then, picking it up folded is worth saying. One with anything open, or whose leads couldn't be read, is
+        # listed whatever its age, and only the person lets it go.
+        left, unread = left_open(sid, p, i, ask, folder, None if isinstance(handoffs, Unread) else handoffs, git, logs)
+        if not left and not unread and (sid in folded or now - i["last"] > LET_GO):
             let_go += 1
-        elif cooled and len([x for x in leaves if x["kind"] == "cooled"]) < 6:
+        elif left or unread or len([x for x in leaves if x["kind"] == "cooled" and not (x["left"] or x["unread"])]) < 6:
             st = {} if quick else status_of(p, level_in_force(), now)  # quick: the yard counts, it doesn't price
             prices = " ($%.2f folded, against $%.2f to reopen)" % (st["fresh_usd"], st["cold_usd"]) \
                 if st.get("fresh_usd") is not None and st.get("cold_usd") is not None else ""
+            pick = "pick it up folded%s" % prices
             leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "%s: %dk tokens, cold, on \"%s\"%s" % (
                 sid[:8], i["window"] // 1000, one_line(masked(i["said"]), 70), (", still open " + where_it_runs(running[sid]))
-                if sid in running else ""), i["last"], "pick it up folded%s, or let it go" % prices, "let %s go" % sid[:8],
-                session=sid)
+                if sid in running else ""), i["last"], cooled_play(pick, left, unread),
+                ("hand off what %s left open" if left else "let %s go") % sid[:8], session=sid, pick=pick, left=left,
+                unread=unread)
+    if logs.pop("new", None):  # kept for the next sweep: a cold log doesn't change, and reading one whole is slow
+        logs["logs"] = {k: v for k, v in logs["logs"].items() if k in ids}
+        try:
+            with os.fdopen(os.open(left_file(folder) + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
+                           encoding="utf-8") as f:
+                json.dump(logs, f)
+            os.replace(left_file(folder) + ".new", left_file(folder))
+        except OSError:
+            pass
     rel = release_state(folder)
     if rel and rel["tag"] and rel["since"]:
         n = len(rel["since"])
@@ -5894,7 +6273,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
              "add a release path")
     name = os.path.basename(folder.rstrip(os.sep))
     sent = {}  # this project's handoffs still out, by the session each is for and what it says it waits on
-    for h in handoffs_now() if handoffs is None else handoffs:
+    for h in handoffs:
         to, frm = str(h.get("to") or ""), str(h.get("from") or "")
         # by session id where runwatch gives one; a name only where it can't, since two folders can share a name
         ours_to = h.get("target") in ids if h.get("target") else \
@@ -5938,14 +6317,21 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
                 "nothing to do until then" if on else "nothing yet: tell it again if it stalls",
                 "tell %s again" % to, **source)
     st = sweep_state(folder)
-    kept = [x for x in leaves if x["id"] not in st["cleared"] and x["kind"] not in st["muted"]]
+
+    def gone(x):
+        """Let go before, and nothing new since: a cold session comes back when it shows something left open that
+        it didn't show when it was let go (one let go before leads were read was shown only how it ended)"""
+        was = st["cleared"].get(x["id"])
+        seen = None if was is None else was["leads"] if isinstance(was.get("leads"), list) else ["ask", "turn"]
+        return seen is not None and not any(v["key"] not in seen for v in x.get("left") or [])
+    kept = [x for x in leaves if not gone(x) and x["kind"] not in st["muted"]]
     order = {w: k for k, (w, _) in enumerate(WHO)}
     kept.sort(key=lambda x: (order[x["who"]], -(x["at"] or now)))
     for n, x in enumerate(kept, 1):
         x["n"] = n
     lapses = report(7, root=root, now=now, only=where)
     return {"project": name, "folder": folder, "now": now, "leaves": kept, "muted": st["muted"],
-            "cleared_before": len([x for x in leaves if x["id"] in st["cleared"]]), "let_go": let_go,
+            "cleared_before": len([x for x in leaves if gone(x)]), "let_go": let_go,
             "last": st["runs"][-1] if st["runs"] else None,
             "numbers": {"lapses": lapses["lapses"], "lapse_usd": lapses["lapse_usd"], "spend_usd": lapses["spend_usd"],
                         "looking": lapses["looking"]}}
@@ -6002,10 +6388,28 @@ def say_yard(y):
     return "\n".join(out)
 
 
+def shown_of(x):
+    """What the sweep keeps of a loose end it showed: for a cold session, also what it left open, by key and in words"""
+    return dict({"id": x["id"], "what": x["what"]}, **({"leads": [v["key"] for v in x["left"]],
+                                                       "left": [v["what"] for v in x["left"]]} if "left" in x else {}))
+
+
+def cooled_play(pick, left, unread, listed=False):
+    """What to do about a cold session: with something left open, pick it up or hand that off (`listed`: the leads are
+    on lines of their own above, as the terminal shows them); with nothing, pick it up or let it go. What couldn't
+    be read is said: then it isn't known that nothing is open."""
+    could = " (couldn't read: %s)" % ", ".join(unread) if unread and not listed else ""
+    if left:
+        return "%s, or hand off what's open%s%s" % (pick, "" if listed else ": " + "; ".join(v["what"] for v in left), could)
+    if unread:
+        return "%s; what it left open isn't known%s, so it stays until you let it go" % (pick, could)
+    return "nothing left open: %s, or let it go" % pick
+
+
 def remember_sweep(r):
     """Keep what was shown, so `sweep clear 2` means the 2 the user saw, and one line of each sweep for the trend"""
     st = sweep_state(r["folder"])
-    st["shown"] = {str(x["n"]): {"id": x["id"], "what": x["what"]} for x in r["leaves"]}
+    st["shown"] = {str(x["n"]): shown_of(x) for x in r["leaves"]}
     last = st["runs"][-1] if st["runs"] else None
     if not last or r["now"] - last["at"] > 600 or last["found"] != len(r["leaves"]):
         st["runs"] = (st["runs"] + [{"at": r["now"], "found": len(r["leaves"])}])[-50:]
@@ -6031,7 +6435,12 @@ def say_sweep(r):
                 for x in by[w]:
                     age = ago(r["now"] - x["at"]).replace(" ago", "") if x["at"] else ""
                     out.append("  %2d  %s%s" % (x["n"], x["what"], "   (%s)" % age if age else ""))
-                    out.append("      → %s" % x["play"])
+                    notes = ["left open: %s" % v["what"] for v in x.get("left") or []] + \
+                        ["couldn't read: %s" % v for v in x.get("unread") or []]
+                    out += ["      " + v for v in notes[:6]] + (
+                        ["      and %d more (%s sweep --json has them all)" % (len(notes) - 6, YOU)] if len(notes) > 6 else [])
+                    out.append("      → %s" % (cooled_play(x["pick"], x["left"], x["unread"], listed=True)
+                                               if x.get("left") or x.get("unread") else x["play"]))
     lk = num["looking"]
     if lk.get("sessions"):
         out += ["", " THE NUMBERS   this week here: agents looked back in %d of %d session%s%s" % (
@@ -6041,8 +6450,8 @@ def say_sweep(r):
     if r["cleared_before"]:
         tail_line.append("%d let go before" % r["cleared_before"])
     if r.get("let_go"):
-        tail_line.append("%d cold session%s let go by itself (ended on an answer; folded, or a day old)"
-                         % (r["let_go"], "" if r["let_go"] == 1 else "s"))
+        tail_line.append("%d cold session%s let go by itself (ended on an answer; folded, or a day old), with nothing "
+                         "left open" % (r["let_go"], "" if r["let_go"] == 1 else "s"))
     if r["muted"]:
         tail_line.append("kinds let go here: %s" % ", ".join(r["muted"]))
     if leaves:
@@ -6072,14 +6481,16 @@ def sweep_act(folder, verb, items):
         x = st["shown"].get(str(n)) or next((v for v in st["shown"].values() if v["id"] == n), None)
         if not x and re.fullmatch(r"[a-z-]+:[0-9a-f]{10}", str(n)):  # a leaf's id, as `sweep --json` gives it
             fresh = fresh or sweep(folder)["leaves"]
-            x = next(({"id": v["id"], "what": v["what"]} for v in fresh if v["id"] == n), None)
+            x = next((shown_of(v) for v in fresh if v["id"] == n), None)
         if not x:
             sys.exit("no %r in the last sweep shown here, and no loose end here has that id: run %s sweep first"
                      % (n, YOU))
-        st["cleared"][x["id"]] = {"at": time.time(), "what": x["what"]}
-        done.append(x["what"])
+        st["cleared"][x["id"]] = dict({"at": time.time(), "what": x["what"]},
+                                      **({"leads": x["leads"]} if isinstance(x.get("leads"), list) else {}))
+        done.append("  " + one_line(x["what"], 120) + "".join("\n      it left open: " + one_line(w, 160)
+                                                              for w in x.get("left") or []))
     save_sweep(folder, st)
-    return "Let go of %d:\n%s" % (len(done), "\n".join("  " + one_line(w, 120) for w in done))
+    return "Let go of %d:\n%s" % (len(done), "\n".join(done))
 
 
 def entry():

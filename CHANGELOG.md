@@ -3,6 +3,34 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.7 (unreleased)
+
+- **The sweep says what a cold session left open, and never lets one with anything open go by itself.** A cold
+  session was listed as "pick it up folded, or let it go" with no word on what it had left, and one that had ended
+  on an answer was let go by itself after a day. On one machine, three of four queue conversations let go that way
+  had left something: 987 uncommitted lines in a worktree, 93 in another, and handoffs still open.
+  - Before a cold session is listed or let go, the sweep now reads what it left open:
+    - uncommitted files in a working tree it edited in, ran in or made (in a checkout others share, only the files
+      it edited itself), with about how many lines;
+    - a branch of its own (a worktree's, or one its git commands made or pushed) with commits main doesn't hold;
+    - a pull request its `gh pr create` opened whose merge main doesn't hold, by the merge's or the squash's subject;
+    - a handoff it was started for or read by id, or one addressed to it, that is still open (with runwatch);
+    - how it ended: a question no one answered, a turn that never finished, or a last reply that says something is
+      left ("Not tested: …", "It is not released yet").
+  - Its line names each lead in place of "or let it go", and offers handing them off. One that left nothing says
+    "nothing left open", and is let go as before.
+  - One with any lead is listed whatever its age, and past the six the list otherwise stops at. Only you let it go.
+    `ctxtree sweep clear` says what it left as it goes, and it comes back only if it shows something it didn't show
+    then. One let go before this version comes back once if it left more than how it ended.
+  - Where a source can't be read (git doesn't answer, runwatch doesn't, a pull request's repository has no checkout
+    among what the session touched), the line says which, and the session isn't let go by itself.
+  - Nothing is asked of GitHub: ctxtree still sends nothing anywhere. Main is what your checkout last fetched, so a
+    pull request merged on GitHub reads as merged once you fetch, and one merged by rebase never does.
+  - In `ctxtree sweep --json` a cold session has `left` (each lead's `kind`, `key`, `what` and where it is: `path`,
+    `url` or `handoff`), `unread` (what couldn't be read) and `pick` (the way to pick it up, without the leads).
+  - What each log says it touched is kept between sweeps (`left-<project>.json` in ctxtree's state folder), since a
+    cold log doesn't change: a sweep of a project with a dozen cold sessions takes about a second.
+
 ## 0.3.6 (2026-12-14)
 
 - **A session whose cache has lapsed folds before its next request.** With a size set
