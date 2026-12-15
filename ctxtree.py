@@ -5810,6 +5810,13 @@ class Unread(list):
     """An empty answer that means it couldn't be read, not that there are none"""
 
 
+def target_here(h):
+    """Whether runwatch's `target` (and `target_state`) for a handoff is a session on this machine. For one it sent to
+    another machine, runwatch names the session there and that machine as `target_machine`: a log here can share its
+    id (one copied from that machine), and the sweep claimed deskblock's handoffs for ctxtree by it, Dec 2026."""
+    return not h.get("target_machine")
+
+
 def handoffs_now():
     """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it. Read from
     its whole list (`--all`), keeping each one not done, not closed and whose file is still there: its plain list is
@@ -5826,7 +5833,7 @@ def handoffs_now():
             fits = int(h.get("fits") or 0)
         except (TypeError, ValueError):
             fits = 0
-        return fits > 0 or str(h.get("target_state") or "") not in ("", "no such session here")
+        return fits > 0 or target_here(h) and str(h.get("target_state") or "") not in ("", "no such session here")
     exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
     if not os.path.exists(exe):
         return []
@@ -6382,7 +6389,7 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
     if handoffs is None:
         unread.append("the handoffs (runwatch didn't answer)")
     for h in handoffs or []:
-        for_it = h.get("target") == sid
+        for_it = h.get("target") == sid and target_here(h)
         if for_it or any(str(h.get("id") or "").startswith(r) for r in t["ran"]):
             lead("handoff", str(h.get("id")), "a handoff %s is still open: \"%s\"" % (
                 "for it" if for_it else "it ran", one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 90)),
@@ -6474,7 +6481,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     for h in handoffs:
         to, frm = str(h.get("to") or ""), str(h.get("from") or "")
         # by session id where runwatch gives one; a name only where it can't, since two folders can share a name
-        ours_to = h.get("target") in ids if h.get("target") else \
+        ours_to = h.get("target") in ids if h.get("target") and target_here(h) else \
             (to == name or (len(to) >= 6 and any(i.startswith(to) for i in ids)))
         ours_from = frm in ids if frm else h.get("from_name") == name
         title = one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 110)
