@@ -3258,8 +3258,10 @@ class Sweep(unittest.TestCase):
         self.git("branch", "-m", "work", "develop")  # a usual name
         self.assertEqual(ctxtree.Trees().mains(self.app), ("develop", ["develop"], ["develop", "feat/a"]))
         self.assertEqual(self.run_sweep()["let_go"], 1)
-        lib, _ = self.beside("empty")
-        self.assertIsNotNone(ctxtree.Trees().mains(lib))
+        new = os.path.join(os.path.realpath(self.dir.name), "new")  # a repository with no branch yet holds no commit
+        os.makedirs(new)
+        self.git("-C", new, "init", "-q")
+        self.assertEqual(ctxtree.Trees().mains(new), ("", [], []))
 
     def test_a_pull_request_number_in_a_same_named_repository_of_another_owner_is_not_taken_for_merged(self):
         self.git("remote", "add", "origin", "git@github.com:me/app.git")
