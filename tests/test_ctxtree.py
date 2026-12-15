@@ -2940,14 +2940,16 @@ class Sweep(unittest.TestCase):
 
     # What a cold session left open: it is listed with that, and only the person lets it go
 
-    def cold(self, sid, hours, *rows, last="Done.", then=None):
+    def cold(self, sid, hours, *rows, last="Done.", then=None, cwd=None, branch=None):
         """A session of 250k tokens, cold: a prompt (a first row that is words), its tool calls (name, input, output),
-        then the agent's last words, `hours` ago; `then` is a prompt typed after them, which no one answered"""
+        then the agent's last words, `hours` ago; `then` is a prompt typed after them, which no one answered. Its
+        tool calls were made in `cwd` (the project's folder, unless given), on `branch` where the log names one."""
         at = iso(self.now - 3600 * hours)
         words = [r for r in rows if isinstance(r, str)]
         out = [dict(human(words[0] if words else "do it", 0), cwd=self.app, timestamp=at)]
+        row = dict({"cwd": cwd or self.app, "timestamp": at}, **({"gitBranch": branch} if branch else {}))
         for k, (name, args, body) in enumerate(r for r in rows if not isinstance(r, str)):
-            out += [dict(use("c%d" % k, "u%d" % k, name, args, 0), timestamp=at), dict(result("u%d" % k, body, 0), timestamp=at)]
+            out += [dict(use("c%d" % k, "u%d" % k, name, args, 0), **row), dict(result("u%d" % k, body, 0), timestamp=at)]
         end = dict(says("end", last, 0), timestamp=at)
         end["message"].update(model="claude-opus-5-5", usage={"input_tokens": 0, "cache_read_input_tokens": 250000,
                                                               "cache_creation_input_tokens": 0, "output_tokens": 10})
@@ -3152,6 +3154,169 @@ class Sweep(unittest.TestCase):
             self.run_sweep()
             self.assertEqual(read.call_count, first + 1)
         self.assertGreater(first, 0)
+
+    # From the review of this change: each a way a session that left something could have read as having left nothing
+
+    def beside(self, name="lib"):
+        """A second repository beside the project's, with one commit: (its folder, git run in it)"""
+        import subprocess
+        there = os.path.join(os.path.realpath(self.dir.name), name)
+        os.makedirs(there)
+        git = lambda *a: subprocess.run(["git", "-C", there, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c",
+                                         "commit.gpgsign=false", *a], capture_output=True, text=True, check=True)
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "first")
+        return there, git
+
+    def test_commits_in_another_repository_it_worked_in_are_left_open(self):
+        lib, git = self.beside()
+        for b in ("feat/made", "feat/said", "feat/quiet"):
+            git("checkout", "-q", "-b", b)
+            git("commit", "-q", "--allow-empty", "-m", "wip")
+        git("checkout", "-q", "-b", "feat/read")  # what is checked out there, holding nothing more
+        # a branch its own command made there, from the project's folder: the row's folder never names that repository
+        self.cold("uuuu0001", 30, ("Bash", {"command": "cd %s && git checkout -q -b feat/made && git commit -qm wip" % lib}, ""))
+        # one it only committed on, which no command names: git's own word for the commit names it
+        self.cold("uuuu0002", 30, ("Bash", {"command": "git -C '%s' commit -m wip --allow-empty" % lib}, "[feat/said 1a2b3c4] wip\n"))
+        # a quiet commit on a branch that was there: what that checkout's HEAD holds is the lead
+        self.cold("uuuu0003", 30, ("Bash", {"command": "cd \"%s\" && git add -A && git commit -qm wip" % lib}, ""))
+        self.cold("uuuu0004", 30, ("Bash", {"command": "cd %s && git log --oneline -3" % lib}, "abc wip"))  # it only read there
+        git("checkout", "-q", "feat/quiet")
+        r = self.run_sweep()
+        for sid, branch in (("uuuu0001", "feat/made"), ("uuuu0002", "feat/said"), ("uuuu0003", "feat/quiet")):
+            leads = [v for v in self.cooled_leaf(r, sid)["left"] if " on %s " % branch in v["what"]]
+            self.assertEqual([(v["kind"], v["path"]) for v in leads], [("branch", lib)], sid)
+            self.assertRegex(leads[0]["what"], r"^\d commits? on %s that main doesn't hold in .*lib$" % branch)
+        self.assertEqual(len(self.cooled_leaf(r, "uuuu0003")["left"]), 1)
+        self.assertIsNone(self.cooled_leaf(r, "uuuu0004"))
+        self.assertEqual(r["let_go"], 1)
+        # a quiet commit there says no more than that it was there: with a branch checked out that holds nothing of
+        # its own, nothing is left by it
+        git("checkout", "-q", "main" if "main" in git("branch", "--format=%(refname:short)").stdout.split() else "master")
+        self.assertIsNone(self.cooled_leaf(self.run_sweep(), "uuuu0003"))
+
+    def test_a_branch_whose_worktree_is_gone_is_still_left_open(self):
+        gone = os.path.join(self.app, ".claude", "worktrees", "gone")
+        self.git("worktree", "add", "-q", gone, "-b", "feat/gone")
+        self.git("-C", gone, "commit", "-q", "--allow-empty", "-m", "wip")
+        self.git("worktree", "remove", "--force", gone)
+        # no command of its own made the worktree or names the branch: the log's rows say where it was, and on what
+        self.cold("wwww0001", 30, ("Bash", {"command": "python3 -m pytest -q"}, "1 passed"), cwd=gone, branch="feat/gone")
+        self.cold("wwww0002", 30, ("Bash", {"command": "python3 -m pytest -q"}, "1 passed"), branch="feat/gone")  # in a folder still there
+        r = self.run_sweep()
+        self.assertEqual([(v["kind"], v["what"]) for v in self.cooled_leaf(r, "wwww0001")["left"]],
+                         [("branch", "1 commit on feat/gone that main doesn't hold")])
+        self.assertIsNone(self.cooled_leaf(r, "wwww0002"))
+
+    def test_a_file_it_edited_is_its_own_under_another_spelling_or_a_new_name(self):
+        os.makedirs(os.path.join(self.app, "src"))
+        for name in ("src/mod.py", "old.py"):
+            with open(os.path.join(self.app, name), "w") as f:
+                f.write("x\n")
+        self.git("add", "old.py")
+        self.git("commit", "-qm", "old")
+        self.git("mv", "old.py", "new.py")  # renamed after it edited it, and not committed
+        self.cold("xxxx0001", 30, ("Write", {"file_path": os.path.join(self.app, "SRC", "Mod.py"), "content": "x\n"}, "ok"))
+        self.cold("xxxx0002", 30, ("Edit", {"file_path": os.path.join(self.app, "old.py"), "old_string": "", "new_string": "x"}, "ok"))
+        r = self.run_sweep()
+        for sid in ("xxxx0001", "xxxx0002"):
+            self.assertRegex(self.cooled_leaf(r, sid)["left"][0]["what"], r"^1 uncommitted file(?: \(1 line\))? in ", sid)
+        self.assertEqual(ctxtree.status_rows(" M a.py\0R  new.py\0old.py\0?? b/\0"), [("a.py", None), ("new.py", "old.py"), ("b/", None)])
+        from unittest import mock
+        with mock.patch.object(ctxtree.os.path, "relpath", side_effect=ValueError("path is on mount 'D:'")):
+            self.assertIsNone(ctxtree.path_in("D:\\repo\\a.py", "C:\\repo"))  # another drive: not in it, and no crash
+
+    def test_a_branch_named_late_in_a_long_command_is_still_its_own(self):
+        self.git("checkout", "-q", "-b", "feat/far")
+        self.git("commit", "-q", "--allow-empty", "-m", "wip")
+        self.git("checkout", "-q", "-")
+        long = "cat > /tmp/notes.txt <<'EOF'\n%s\nEOF\ngit checkout -q -b feat/far && git commit -qm wip" % ("words " * 2000)
+        log = self.cold("yyyy0001", 30, ("Bash", {"command": long}, ""))
+        self.assertLess(len(ctxtree.touched(log)["made"][0]), 5000)  # kept short, with the part that names it
+        self.assertEqual([v["what"] for v in self.cooled_leaf(self.run_sweep(), "yyyy0001")["left"]],
+                         ["1 commit on feat/far that main doesn't hold"])
+
+    def test_a_log_that_names_more_than_is_kept_is_not_read_as_the_whole_of_it(self):
+        log = self.cold("zzzz0001", 30, *[("Bash", {"command": "git push origin b%d" % k}, "") for k in range(401)])
+        self.assertEqual(ctxtree.touched(log)["cut"], ["made"])
+        r = self.run_sweep()
+        x = self.cooled_leaf(r, "zzzz0001")
+        self.assertEqual((r["let_go"], x["left"], x["unread"]), (0, [], ["all of its log (it names more than the sweep keeps)"]))
+
+    def test_where_no_branch_is_plainly_main_nothing_reads_as_merged(self):
+        self.git("branch", "-m", "work")  # no origin names a default branch, and neither is a usual name for one
+        git = ctxtree.Trees()
+        self.assertEqual(git.mains(self.app), ("work", ["work"], ["work"]))  # the only branch there is: that's it
+        self.git("branch", "feat/a")
+        self.assertIsNone(ctxtree.Trees().mains(self.app))
+        self.cold("aaab0001", 30)
+        r = self.run_sweep()
+        x = self.cooled_leaf(r, "aaab0001")
+        self.assertEqual(r["let_go"], 0)
+        self.assertEqual(len(x["unread"]), 1)
+        self.assertRegex(x["unread"][0], r"^git in .*app \(which branch is its main\)$")
+        self.git("branch", "-m", "work", "develop")  # a usual name
+        self.assertEqual(ctxtree.Trees().mains(self.app), ("develop", ["develop"], ["develop", "feat/a"]))
+        self.assertEqual(self.run_sweep()["let_go"], 1)
+        lib, _ = self.beside("empty")
+        self.assertIsNotNone(ctxtree.Trees().mains(lib))
+
+    def test_a_pull_request_number_in_a_same_named_repository_of_another_owner_is_not_taken_for_merged(self):
+        self.git("remote", "add", "origin", "git@github.com:me/app.git")
+        self.git("commit", "-q", "--allow-empty", "-m", "Merge pull request #7 from me/fix/own")  # the fork's own #7
+        self.git("commit", "-q", "--allow-empty", "-m", "Merge pull request #8 from up/feat/x")  # up's, as up merged it
+        self.git("commit", "-q", "--allow-empty", "-m", "a squash, whose subject names no owner (#9)")
+        made = lambda n: ("Bash", {"command": "gh pr create --fill"}, "https://github.com/up/app/pull/%d\n" % n)
+        for k, n in enumerate((7, 8, 9, 10)):
+            self.cold("bbbc000%d" % k, 30, made(n))
+        r = self.run_sweep()
+        for k in (0, 2):  # a #7 and a #9 are in main's log, and nothing says they are up's
+            x = self.cooled_leaf(r, "bbbc000%d" % k)
+            self.assertEqual(x["left"], [])
+            self.assertRegex(x["unread"][0], r"^pull request #[79] \(the checkout in .*app is of another owner's app, and its main "
+                                             r"holds a #[79] that could be either's\)$")
+        self.assertIsNone(self.cooled_leaf(r, "bbbc0001"))  # merged from up's own branch: up's, whoever owns the checkout
+        self.assertEqual(self.cooled_leaf(r, "bbbc0003")["left"][0]["what"],
+                         "its pull request #10 is not merged into main, as this checkout last fetched it")
+        self.assertEqual(r["let_go"], 1)
+
+    def test_runwatch_that_answers_with_anything_but_its_list_has_not_answered(self):
+        import sys
+        from unittest import mock
+
+        class Ran:
+            def __init__(self, out, code):
+                self.stdout, self.returncode = out, code
+        with mock.patch.object(ctxtree.shutil, "which", return_value=sys.executable):
+            for out, code, unread in (('{"handoffs": [{"id": "h"}]}', 0, False), ('[{"id": "h"}]', 0, False),
+                                      ('{"handoffs": []}', 0, False), ('{"error": "the store is locked"}', 0, True),
+                                      ('{"handoffs": []}', 1, True), ('"no"', 0, True), ("", 0, True)):
+                with mock.patch.object(ctxtree.subprocess, "run", return_value=Ran(out, code)):
+                    got = ctxtree.handoffs_now()
+                self.assertEqual((isinstance(got, ctxtree.Unread), len(got)), (unread, 0 if unread or out.endswith("[]}") else 1), out)
+
+    def test_a_row_that_is_not_what_a_row_is_stops_nothing(self):
+        from unittest import mock
+        log = os.path.join(self.dir.name, "cccd0001.jsonl")
+        odd = [{"type": "assistant", "cwd": 7, "gitBranch": ["x"],
+                "message": {"content": [{"type": "tool_use", "id": ["u"], "name": ["Edit"], "input": {"command": 3}},
+                                        {"type": "tool_use", "id": {"u": 1}, "name": "Bash", "input": {"command": "git commit -m x"}},
+                                        {"type": "tool_use", "id": "u1", "name": "Bash", "input": ["git push"]}]}},
+               {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": {"a": 1}, "content": [3]},
+                                                        {"type": "tool_result", "tool_use_id": ["u"], "content": None},
+                                                        {"type": "text", "text": ["handoff show abcdef12"]}]}},
+               ["tool_use"], "tool_use", {"type": "user", "message": "tool_use"}, {"message": {"content": [None, 3, "tool_use"]}}]
+        with open(log, "w") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in odd) + '{"tool_use": not json\n')
+            f.write(json.dumps(dict(use("c", "u2", "Edit", {"file_path": os.path.join(self.app, "a.py")}, 0), cwd=self.app)) + "\n")
+        t = ctxtree.touched(log)
+        self.assertEqual((t["edits"], t["dirs"], t["cut"]), ([os.path.join(self.app, "a.py")], [self.app], []))
+        # and whatever else breaks in reading one session, the sweep goes on and that session stays, saying so
+        self.cold("cccd0002", 30)
+        with mock.patch.object(ctxtree, "left_open", side_effect=ValueError("odd")):
+            r = self.run_sweep()
+        x = self.cooled_leaf(r, "cccd0002")
+        self.assertEqual((r["let_go"], x["left"], x["unread"]), (0, [], ["what it left open (ValueError)"]))
 
 
 def glob_paths(folder):

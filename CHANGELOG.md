@@ -10,9 +10,12 @@ heading, and posts that section as the GitHub release.
   on an answer was let go by itself after a day. On one machine, three of four queue conversations let go that way
   had left something: 987 uncommitted lines in a worktree, 93 in another, and handoffs still open.
   - Before a cold session is listed or let go, the sweep now reads what it left open:
-    - uncommitted files in a working tree it edited in, ran in or made (in a checkout others share, only the files
-      it edited itself), with about how many lines;
-    - a branch of its own (a worktree's, or one its git commands made or pushed) with commits main doesn't hold;
+    - uncommitted files in a working tree it edited in or made, a linked worktree it ran in, or one its own
+      commit or branch command went to (in a checkout others share, only the files it edited itself), with about
+      how many lines;
+    - commits main doesn't hold, in any repository it worked in: on a linked worktree's branch, on a branch its
+      git commands made or pushed, on one git said its commits went to, on one the log names in a folder that is
+      gone since (a worktree removed), or on the branch of a shared checkout it added commits in;
     - a pull request its `gh pr create` opened whose merge main doesn't hold, by the merge's or the squash's subject;
     - a handoff it was started for or read by id, or one addressed to it, that is still open (with runwatch);
     - how it ended: a question no one answered, a turn that never finished, or a last reply that says something is
@@ -22,8 +25,12 @@ heading, and posts that section as the GitHub release.
   - One with any lead is listed whatever its age, and past the six the list otherwise stops at. Only you let it go.
     `ctxtree sweep clear` says what it left as it goes, and it comes back only if it shows something it didn't show
     then. One let go before this version comes back once if it left more than how it ended.
-  - Where a source can't be read (git doesn't answer, runwatch doesn't, a pull request's repository has no checkout
-    among what the session touched), the line says which, and the session isn't let go by itself.
+  - Where a source can't be read, the line says which, and the session isn't let go by itself:
+    - git or runwatch doesn't answer, or runwatch answers with something that isn't its list;
+    - a pull request's repository has no checkout among what the session touched, or the only one is a same-named
+      repository of another owner (a fork has numbers of its own) whose main holds that number;
+    - no branch of a repository is plainly its main (origin names none, none has a usual name, and there are several);
+    - the log names more branches, folders or commands than the sweep keeps, or a row of it isn't what a row is.
   - Nothing is asked of GitHub: ctxtree still sends nothing anywhere. Main is what your checkout last fetched, so a
     pull request merged on GitHub reads as merged once you fetch, and one merged by rebase never does.
   - In `ctxtree sweep --json` a cold session has `left` (each lead's `kind`, `key`, `what` and where it is: `path`,

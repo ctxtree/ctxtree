@@ -5785,15 +5785,20 @@ class Unread(list):
 
 def handoffs_now():
     """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it. Where
-    runwatch is here and didn't answer, the empty list is an Unread: then no one can say that no handoff is open."""
+    runwatch is here and didn't answer with its list (it failed, timed out, or said something else), the empty list
+    is an Unread: then no one can say that no handoff is open."""
     exe = shutil.which("runwatch") or os.path.expanduser("~/.local/bin/runwatch")
     if not os.path.exists(exe):
         return []
     try:
-        out = json.loads(subprocess.run([exe, "handoffs", "--json"], capture_output=True, text=True, timeout=8).stdout)
+        ran = subprocess.run([exe, "handoffs", "--json"], capture_output=True, text=True, timeout=8)
+        out = json.loads(ran.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return Unread()
-    return [h for h in (out.get("handoffs") if isinstance(out, dict) else out) or [] if isinstance(h, dict)]
+    rows = out.get("handoffs") if isinstance(out, dict) else out
+    if ran.returncode or not isinstance(rows, list):
+        return Unread()
+    return [h for h in rows if isinstance(h, dict)]
 
 
 def waits_on(h):
@@ -5850,12 +5855,21 @@ def save_sweep(folder, st):
 
 # What a cold session left open. All of it is read on this machine: the session's own log, git in the working trees
 # it touched, and runwatch's handoffs where runwatch is installed. Nothing is asked of GitHub.
-MADE = re.compile(r"\bgit\b[^\n;&|]*?\b(?:worktree\s+add|checkout\s+-[bB]|switch\s+-[cC]|branch|push)\b")
+# a git command that makes or pushes a branch or a worktree, whatever flags stand before the one that says so
+MADE = re.compile(r"\bgit\b[^\n;&|]*?\b(?:worktree\s+add|checkout\b[^\n;&|]*?\s(?:-[bB]|--orphan)"
+                  r"|switch\b[^\n;&|]*?\s(?:-[cC]|--create|--force-create|--orphan)|branch|push)\b")
+ADDS = re.compile(r"\bgit\b[^\n;&|]*?\b(?:commit|cherry-pick|revert|merge|rebase|am)\b")  # a command that adds commits
+ADDED = re.compile(r"(?m)^\[([^\s\]]+) (?:\(root-commit\) )?[0-9a-f]{7,40}\] ")  # git's word for one: [branch sha] subject
 PR_MADE = re.compile(r"\bgh\s+pr\s+create\b")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
-PR_MERGED = re.compile(r"^Merge pull request #(\d+) |\(#(\d+)\)$")  # GitHub's own subjects: a merge's, a squash's
+# GitHub's own subjects: a merge's, which names the owner of the branch it came from, and a squash's
+PR_MERGED = re.compile(r"^Merge pull request #(\d+)(?: from ([^/\s]+)/)?|\(#(\d+)\)$")
 RAN = re.compile(r"\bhandoff\s+(?:show|done)\s+([0-9a-f]{6,40})\b")
 ROW_CWD = re.compile(rb'"cwd":\s*"((?:[^"\\]|\\.)*)"')
+WENT = re.compile(r"""(?:\bcd|\bgit\s+-C)\s+(?:"((?:~?/|[A-Za-z]:[\\/])[^"\n]*)"|'((?:~?/|[A-Za-z]:[\\/])[^'\n]*)'"""
+                  r"""|((?:~?/|[A-Za-z]:[\\/])[^\s"';&|()<>]*))""")  # where a command went: cd <folder>, git -C <folder>
+ROW_BRANCH = re.compile(rb'"gitBranch":\s*"((?:[^"\\]|\\.)*)"')
+MAINS = ("main", "master", "trunk", "develop", "development", "dev")  # a default branch's name, where origin names none
 # a line of a last reply that names something not done: a label of its own ("Left undone:", "**Not checked:**"), or
 # the words in a sentence
 LEFT = re.compile(
@@ -5865,7 +5879,7 @@ LEFT = re.compile(
     r"|\b(?:left undone|(?:is|are|was|were) not (?:yet )?(?:done|finished|pushed|merged|committed|released|landed)\b"
     r"|not yet (?:done|finished|pushed|merged|committed|released|landed)\b|unpushed\b|uncommitted\b"
     r"|still (?:open|unmerged|has to|have to|needs?|to be done|waiting on you|waits on you)\b)", re.I)
-LEFT_V = 1  # what `touched` keeps: raise it when that changes, so what was kept is read again
+LEFT_V = 3  # what `touched` keeps: raise it when that changes, so what was kept is read again
 
 
 def left_undone(said):
@@ -5878,27 +5892,53 @@ def left_undone(said):
     return None
 
 
-def touched(path):
-    """What a session's log says it touched: the files it edited, the folders it ran in, its git commands that make
-    or push a branch or a worktree, the pull requests its `gh pr create` printed, and the handoffs it was started for
-    or read by id. Its subagents' logs are its own. Only the rows that can say any of it are parsed: a cold session's
-    log is long, and the sweep reads it once."""
-    edits, dirs, made, prs, ran, creating = [], [], [], [], [], set()
+def cmd_kept(cmd, pattern, most=4000):
+    """A command as the sweep keeps it: whole when short, else its start and the part around each place the pattern
+    matches, so a branch named after a long heredoc is still in it"""
+    if len(cmd) <= most:
+        return cmd
+    return "\n".join([cmd[:most // 2]] + [cmd[max(m.start() - 200, 0):m.end() + 400] for m in list(pattern.finditer(cmd))[:12]])
 
-    def add(seq, x, most):
-        if x and x not in seq and len(seq) < most:
-            seq.append(x)
+
+def touched(path):
+    """What a session's log says it touched, each a list:
+    - "edits": the files it edited; "dirs": the folders it ran in;
+    - "at": each folder with the branch the log names there, and "on": the branches git said its commits went to;
+    - "made": its git commands that make or push a branch or a worktree;
+    - "went": the folders its commands that change what git holds went to by name (`cd <folder>`, `git -C <folder>`:
+      a command's own cd leaves the row's folder as it was), and "cin": the folders it added commits in;
+    - "prs": the pull requests its `gh pr create` printed; "ran": the handoffs it was started for or read by id;
+    - "cut": which of these the log held more of than is kept, so no one reads the list as the whole of it.
+    Its subagents' logs are its own. Only the rows that can say any of it are parsed: a cold session's log is long,
+    and the sweep reads it once."""
+    t = {k: [] for k in ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran")}
+    most = {"edits": 2000, "dirs": 400, "at": 400, "on": 200, "made": 400, "went": 200, "cin": 200, "prs": 200, "ran": 100}
+    cut = set()
+
+    def add(kind, x):
+        if x and x not in t[kind]:
+            if len(t[kind]) < most[kind]:
+                t[kind].append(x)
+            else:
+                cut.add(kind)
+
+    def word(m):
+        try:
+            return json.loads(b'"' + m.group(1) + b'"') if m else None
+        except ValueError:
+            return None
     for log in [path] + sorted(glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "agent-*.jsonl"))):
+        creating, adding, pending = set(), set(), set()  # this log's calls whose results are still to come
         with open(log, "rb") as f:
             for raw in f:
-                m = ROW_CWD.search(raw)
-                if m:
-                    try:
-                        add(dirs, json.loads(b'"' + m.group(1) + b'"'), 60)
-                    except ValueError:
-                        pass
+                cwd = word(ROW_CWD.search(raw))
+                if isinstance(cwd, str) and cwd:
+                    add("dirs", cwd)
+                    branch = word(ROW_BRANCH.search(raw))
+                    if isinstance(branch, str) and branch not in ("", "HEAD"):
+                        add("at", [cwd, branch])
                 back = b'"tool_result"' in raw
-                if not (b'"tool_use"' in raw or (back and creating and b"/pull/" in raw) or (not back and b"handoff" in raw)):
+                if not (b'"tool_use"' in raw or (back and any(i in raw for i in pending)) or (not back and b"handoff" in raw)):
                     continue
                 try:
                     e = json.loads(raw)
@@ -5912,29 +5952,50 @@ def touched(path):
                     if not isinstance(x, dict):
                         continue
                     if x.get("type") == "text" and e.get("type") == "user":  # a prompt: the queue's names its handoff
-                        for h in RAN.findall(x.get("text") or ""):
-                            add(ran, h, 60)
+                        for h in RAN.findall(x["text"] if isinstance(x.get("text"), str) else ""):
+                            add("ran", h)
                     elif x.get("type") == "tool_use":
                         args = x.get("input") if isinstance(x.get("input"), dict) else {}
-                        file = args.get(EDITS.get(x.get("name"), ""))
+                        name, call = x.get("name"), x.get("id")
+                        file = args.get(EDITS.get(name, "")) if isinstance(name, str) else None
                         if isinstance(file, str) and os.path.isabs(file):
-                            add(edits, file, 2000)
-                        cmd = args.get("command") if x.get("name") == "Bash" else None
+                            add("edits", file)
+                        cmd = args.get("command") if name == "Bash" else None
                         if isinstance(cmd, str):
-                            if MADE.search(cmd):
-                                add(made, cmd[:2000], 200)
-                            if PR_MADE.search(cmd):
-                                creating.add(x.get("id"))
+                            makes, adds, opens = MADE.search(cmd), ADDS.search(cmd), PR_MADE.search(cmd)
+                            # one a variable names can't be followed
+                            went = [os.path.expanduser(w) for w in (m.group(1) or m.group(2) or m.group(3) for m in WENT.finditer(cmd))
+                                    if "$" not in w and "`" not in w] if makes or adds or opens else []
+                            for w in went:
+                                add("went", w)
+                            if makes:
+                                add("made", cmd_kept(cmd, MADE))
+                            for w in (went or [cwd if isinstance(cwd, str) else None]) if adds else []:
+                                add("cin", w)
+                            for kind, said in ((creating, opens), (adding, adds)):
+                                if said and isinstance(call, str):
+                                    kind.add(call)
+                                    pending.add(call.encode("utf-8"))
                             for h in RAN.findall(cmd):
-                                add(ran, h, 60)
-                    elif x.get("type") == "tool_result" and x.get("tool_use_id") in creating and not x.get("is_error"):
-                        for u in PR_URL.finditer(text_of(x.get("content"))):
-                            add(prs, u.group(0), 60)
-    return {"edits": edits, "dirs": dirs, "made": made, "prs": prs, "ran": ran}
+                                add("ran", h)
+                    elif x.get("type") == "tool_result" and isinstance(x.get("tool_use_id"), str):
+                        call = x["tool_use_id"]
+                        pending.discard(call.encode("utf-8"))
+                        said = text_of(x.get("content")) if call in creating or call in adding else ""
+                        if call in creating and not x.get("is_error"):
+                            for u in PR_URL.finditer(said):
+                                add("prs", u.group(0))
+                        if call in adding:  # where git said the commit went: a quiet commit says nothing
+                            for b in ADDED.findall(said):
+                                add("on", b)
+    return dict(t, cut=sorted(cut))
 
 
 def left_file(folder):
     return os.path.join(state_dir(), "left-%s.json" % folder_key(folder)[-80:])
+
+
+TOUCHED = ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran", "cut")
 
 
 def left_kept(folder):
@@ -5947,6 +6008,18 @@ def left_kept(folder):
     if not isinstance(kept, dict) or kept.get("v") != LEFT_V or not isinstance(kept.get("logs"), dict):
         kept = {"v": LEFT_V, "logs": {}}
     return kept
+
+
+def touched_kept(sid, path, kept):
+    """What a session's log says it touched, read once and kept while the log's size and time hold"""
+    at = os.stat(path)
+    key = [at.st_size, int(at.st_mtime)]
+    row = kept["logs"].get(sid)
+    if not (isinstance(row, dict) and row.get("key") == key and isinstance(row.get("touched"), dict)
+            and all(isinstance(row["touched"].get(k), list) for k in TOUCHED)):
+        row = kept["logs"][sid] = {"key": key, "touched": touched(path)}
+        kept["new"] = True
+    return row["touched"]
 
 
 def git_out(top, *args):
@@ -5977,8 +6050,24 @@ def real(path):
     return os.path.normcase(os.path.realpath(path))
 
 
-def status_paths(out):
-    """The paths in `git status --porcelain -z`: a rename's old name, which follows it, is not one"""
+def same(path):
+    """A path folded so two spellings of one file match: its case, its slashes, how its accents are written"""
+    import unicodedata
+    return unicodedata.normalize("NFC", path).replace("\\", "/").casefold()
+
+
+def path_in(path, base):
+    """A path as git names it inside a working tree, folded (`same`): None when it isn't in it"""
+    try:
+        rel = os.path.relpath(path, base)
+    except ValueError:  # on Windows, another drive
+        return None
+    return None if rel == os.pardir or rel.startswith(os.pardir + os.sep) else same(rel)
+
+
+def status_rows(out):
+    """Each path in `git status --porcelain -z`, with the name it had before where it was renamed or copied: (path,
+    old name or None). The old name follows the row it belongs to."""
     rows, paths = out.split("\0"), []
     k = 0
     while k < len(rows):
@@ -5986,9 +6075,9 @@ def status_paths(out):
         k += 1
         if len(row) < 4:
             continue
-        paths.append(row[3:])
-        if "R" in row[:2] or "C" in row[:2]:
-            k += 1
+        moved = "R" in row[:2] or "C" in row[:2]
+        paths.append((row[3:], rows[k] if moved and k < len(rows) else None))
+        k += moved
     return paths
 
 
@@ -6020,9 +6109,20 @@ class Trees:
             self.memo[key] = self.run(top, *args)
         return self.memo[key]
 
+    def repo(self, top):
+        """The repository a working tree is of: (its shared .git folder, the working tree git is asked in for it,
+        which is the first one seen), or None when git can't say"""
+        out = (self(top, "rev-parse", "--git-common-dir") or "").strip()
+        if not out:
+            return None
+        rid = real(os.path.join(top, out))
+        return rid, self.memo.setdefault(("repo", rid), top)
+
     def mains(self, top):
         """What counts as main in a working tree's repository: (its default branch's name, the refs that are it:
-        the local branch and origin's as last fetched, its local branches), or None when git can't say"""
+        the local branch and origin's as last fetched, its local branches). The default branch is the one origin
+        names, else one of the usual names, else the only branch there is. None when git can't say or no branch
+        is plainly it: then nothing can be said to be merged. A repository with no branch yet has ("", [], [])."""
         key = (top, "mains")
         if key not in self.memo:
             refs = self(top, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin")
@@ -6031,29 +6131,33 @@ class Trees:
             else:
                 refs = refs.split()
                 heads = [r[len("refs/heads/"):] for r in refs if r.startswith("refs/heads/")]
-                far = [r[len("refs/remotes/origin/"):] for r in refs if r.startswith("refs/remotes/origin/")]
+                far = [r[len("refs/remotes/origin/"):] for r in refs if r.startswith("refs/remotes/origin/") and
+                       r != "refs/remotes/origin/HEAD"]
                 said = (self(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "").strip()
-                first = worktrees(self(top, "worktree", "list", "--porcelain") or "")[:1]
-                name = next((n for n in [said.partition("/")[2], "main", "master"] + [b for _, b in first]
-                             if n and (n in heads or n in far)), None)
-                self.memo[key] = (name, [r for r, have in ((name, heads), ("origin/%s" % name, far)) if name in have],
-                                  heads) if name else None
+                name = next((n for n in (said.partition("/")[2],) + MAINS if n and (n in heads or n in far)),
+                            heads[0] if len(heads) == 1 else None)
+                self.memo[key] = ("", [], []) if not heads and not far else (
+                    name, [r for r, have in ((name, heads), ("origin/%s" % name, far)) if name in have], heads) if name else None
         return self.memo[key]
 
     def ahead(self, top, ref):
         """How many commits a branch or HEAD holds that main doesn't: None when git can't say"""
         m = self.mains(top)
-        out = self(top, "rev-list", "--count", ref, "--not", *m[1]) if m else None
+        out = self(top, "rev-list", "--count", ref, "--not", *m[1]) if m and m[1] else None
         return int(out) if out and out.strip().isdigit() else None
 
     def merged(self, top):
-        """The numbers of the pull requests whose merge main holds, by GitHub's own subjects (a merge's, a squash's)"""
+        """The pull requests whose merge main holds, by GitHub's own subjects: each number with the owners its merges
+        name as where the branch came from ("" for a squash's subject, which names none). None when git can't say."""
         key = (top, "merged")
         if key not in self.memo:
             m = self.mains(top)
-            out = self(top, "log", "--format=%s", "-n", "5000", *m[1]) if m else None
-            self.memo[key] = None if out is None else {a or b for a, b in (
-                x.groups() for x in map(PR_MERGED.search, out.splitlines()) if x)}
+            out = self(top, "log", "--format=%s", "-n", "5000", *m[1]) if m and m[1] else None
+            if out is not None:
+                found = {}
+                for a, owner, b in (x.groups() for x in map(PR_MERGED.search, out.splitlines()) if x):
+                    found.setdefault(a or b, set()).add((owner or "").lower())
+            self.memo[key] = None if out is None else found
         return self.memo[key]
 
 
@@ -6077,9 +6181,12 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
     where it is; the sources that couldn't be read). A lead is one of:
     - how it ended: a question to the person no one answered, a turn that never finished, or a last reply that says
       something is left;
-    - a working tree it edited in, ran in or made, with uncommitted files (in a linked worktree all of them; in a
-      checkout shared with others, only the files it edited itself), or with commits main doesn't hold;
-    - a branch its own git commands made or pushed, with commits main doesn't hold;
+    - a working tree it edited in or made, a linked worktree it ran in, or one a command of its own that changes
+      what git holds went to, with uncommitted files (in a linked worktree all of them; in a checkout shared with
+      others, only the files it edited itself);
+    - commits main doesn't hold, in any repository it worked in: on a linked worktree's branch, on the branch of a
+      shared checkout it committed in, or on a branch of its own (one its commands made or pushed, one git said its
+      commits went to, one the log names in a folder that is gone since);
     - a pull request it opened whose merge main doesn't hold (main as this checkout last fetched it);
     - a handoff it was started for or read by id, or one addressed to it, that is still open.
     `handoffs` is None where they couldn't be read. Every lead's key holds between runs."""
@@ -6090,6 +6197,9 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
 
     def s(n):
         return "" if n == 1 else "s"
+
+    def named(name, text):  # a branch or a path as a word of its own, not a part of a longer one
+        return name in text and re.search(r"(?<![\w./-])%s(?![\w./-])" % re.escape(name), text)
     if ask:
         lead("ask", "", "it asked you something, unanswered: \"%s\"" % one_line(masked(ask[0]), 110))
     elif not info["answered"]:
@@ -6099,34 +6209,63 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
         if undone:
             lead("reply", "", "its last reply says something is left: \"%s\"" % one_line(masked(undone), 110))
     try:
-        at = os.stat(path)
-        key = [at.st_size, int(at.st_mtime)]
-        row = kept["logs"].get(sid)
-        if not (isinstance(row, dict) and row.get("key") == key and isinstance(row.get("touched"), dict)):
-            row = kept["logs"][sid] = {"key": key, "touched": touched(path)}
-            kept["new"] = True
-        t = row["touched"]
-    except OSError:
+        t = touched_kept(sid, path, kept)
+    except Exception:  # a log that can't be read, or isn't what a log is: then nothing is known of what it touched
         return left, ["its log"]
+    if t["cut"]:
+        unread.append("all of its log (it names more than the sweep keeps)")
     top = git_top(folder)[0]
     trees = {}  # each working tree it touched, and the files it edited there
     for f in t["edits"]:
         w = git_top(f)[0]
         if w:
-            trees.setdefault(real(w), (w, set()))[1].add(real(f))
+            trees.setdefault(real(w), (w, set()))[1].add(f)
     for d in t["dirs"]:
         w, linked = git_top(d)
         if w and linked and os.path.isdir(d):
             trees.setdefault(real(w), (w, set()))
-    listed = git(top, "worktree", "list", "--porcelain") if top else None
-    if top and listed is None:
-        unread.append("git in %s" % short(top))
-    adds = [c for c in t["made"] if "worktree" in c]
-    for w, _ in worktrees(listed or "")[1:]:  # one its own command made, whatever it did there after
-        names = {w, w.replace(os.sep, "/"), os.path.relpath(w, top).replace(os.sep, "/")}
-        if adds and any(n in c for n in names for c in adds):
+    for d in t["went"] + t["cin"]:  # reading in a shared checkout leaves nothing; making a branch or a commit there may
+        w = git_top(d)[0]
+        if w and os.path.isdir(w):
             trees.setdefault(real(w), (w, set()))
+    # The repositories it worked in: each of those working trees', the project's, and each folder's it ran in. A
+    # folder that is gone is looked for from the nearest one still there, which finds the repository a removed
+    # worktree was under.
+    tops, repos = {}, {}
+    for w in ([top] if top else []) + [w for w, _ in trees.values()] + [git_top(d)[0] for d in t["dirs"]]:
+        if w and os.path.isdir(w):
+            tops.setdefault(real(w), w)
+    for w in tops.values():
+        r = git.repo(w)
+        if r is None:
+            unread.append("git in %s" % short(w))
+        else:
+            repos.setdefault(*r)
+    home = (git.repo(top) or (None,))[0] if top else None
+
+    def where(rid, b):  # a branch's key, and its repository where that isn't the project's
+        return (b, "") if rid == home else ("%s@%s" % (b, rid), " in %s" % short(repos[rid], 50))
+    said = "\n".join(t["made"])
+    adds = [c for c in t["made"] if "worktree" in c]
+    # the branches the log names in a folder that is gone since (a worktree it worked in, removed), and the ones git
+    # said its commits went to
+    been = set(t["on"]) | {b for d, b in (x for x in t["at"] if isinstance(x, list) and len(x) == 2) if not os.path.isdir(d)}
+    own = {}  # in each repository, the branches that are its own
+    for rid, w in repos.items():
+        m, listed = git.mains(w), git(w, "worktree", "list", "--porcelain")
+        if m is None or listed is None:
+            unread.append("git in %s%s" % (short(w), "" if listed is None else " (which branch is its main)"))
+            continue
+        own[rid] = {b for b in m[2] if b != m[0] and (b in been or named(b, said))}
+        rows = worktrees(listed)
+        for wt, b in rows[1:]:  # a working tree on a branch of its own, or one its own command made
+            names = {wt, wt.replace(os.sep, "/")} | {
+                os.path.relpath(wt, base).replace(os.sep, "/") for base in {rows[0][0], top or rows[0][0]}
+                if os.path.splitdrive(wt)[0].lower() == os.path.splitdrive(base)[0].lower()}
+            if b in own[rid] or any(n in c for n in names for c in adds) or any(named(os.path.basename(wt), c) for c in adds):
+                trees.setdefault(real(wt), (wt, set()))
     seen = set()  # the branches a working tree's own lead already speaks for
+    added_in = {real(w) for w in (git_top(d)[0] for d in t["cin"]) if w}
     for _, (w, mine) in sorted(trees.items()):
         if not os.path.isdir(w):
             continue
@@ -6135,52 +6274,64 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
         if status is None:
             unread.append("git in %s" % short(w))
             continue
-        changed = status_paths(status)
+        changed = status_rows(status)
         if not linked:  # a checkout others work in too: only what it edited itself is its own
-            rel = {os.path.relpath(f, real(w)).replace(os.sep, "/") for f in mine}
-            changed = [c for c in changed if c in rel or (c.endswith("/") and any(r.startswith(c) for r in rel))]
+            rel = {r for f in mine for r in (path_in(f, w), path_in(os.path.realpath(f), os.path.realpath(w))) if r}
+
+            def its(c, rel=rel):
+                c = same(c) if c else ""
+                return c in rel or (c.endswith("/") and any(r.startswith(c) for r in rel))
+            changed = [(c, old) for c, old in changed if its(c) or its(old)]
         if changed:
-            n = lines_in(w, changed, git)
+            n = lines_in(w, [c for c, _ in changed], git)
             lead("worktree", real(w), "%d uncommitted file%s%s in %s" % (
                 len(changed), s(len(changed)), " (%d line%s)" % (n, s(n)) if n else "", short(w, 70)), path=w)
-        if linked:
+        # What its HEAD holds is its own in a linked worktree, and in a shared checkout it added commits in
+        if linked or real(w) in added_in:
             branch = (git(w, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
-            n = git.ahead(w, "HEAD")
-            if n is None:
+            n, r = git.ahead(w, "HEAD"), git.repo(w)
+            if n is None or r is None:
                 unread.append("git in %s" % short(w))
             elif n:
-                seen.add(branch)
-                lead("branch", branch if branch not in ("", "HEAD") else real(w), "%d commit%s on %s that main doesn't hold" % (
-                    n, s(n), branch if branch not in ("", "HEAD") else "a detached HEAD in %s" % short(w, 70)), path=w)
-    if top and listed is not None:
-        m = git.mains(top)
-        said = "\n".join(t["made"])
-        if m is None:
-            unread.append("git in %s" % short(top))
-        for b in (m[2] if m and said else []):  # a branch its own commands made or pushed
-            if b == m[0] or b in seen or b not in said or \
-                    not re.search(r"(?<![\w./-])%s(?![\w./-])" % re.escape(b), said):
+                seen.add((r[0], branch))
+                if branch in ("", "HEAD"):
+                    lead("branch", real(w), "%d commit%s on a detached HEAD in %s that main doesn't hold" % (
+                        n, s(n), short(w, 70)), path=w)
+                else:
+                    key, there = where(r[0], branch) if r[0] in repos else (branch, "")
+                    lead("branch", key, "%d commit%s on %s that main doesn't hold%s" % (n, s(n), branch, there), path=w)
+    for rid in sorted(own):
+        for b in sorted(own[rid]):
+            if (rid, b) in seen:
                 continue
-            n = git.ahead(top, "refs/heads/" + b)
+            n = git.ahead(repos[rid], "refs/heads/" + b)
             if n is None:
-                unread.append("git in %s" % short(top))
+                unread.append("git in %s" % short(repos[rid]))
             elif n:
-                lead("branch", b, "%d commit%s on %s that main doesn't hold" % (n, s(n), b), path=top)
+                key, there = where(rid, b)
+                lead("branch", key, "%d commit%s on %s that main doesn't hold%s" % (n, s(n), b, there), path=repos[rid])
     blind = {}  # the pull requests that couldn't be read, by why
     for u in t["prs"]:
         owner, name, num = PR_URL.match(u).groups()
-        # its repository's checkout here, among the working trees it touched and the project's: the one whose origin
-        # is that repository, else one of that name (a repository that changed owner keeps its numbers)
-        near = [(w, git(w, "config", "--get", "remote.origin.url") or "") for w in
-                ([top] if top else []) + [w for w, _ in trees.values()] if os.path.isdir(w)]
-        here = next((w for want in (r"[/:]%s/%s" % (re.escape(owner), re.escape(name)), r"[/:]%s" % re.escape(name))
-                     for w, url in near if re.search(want + r"(?:\.git)?/?\s*$", url, re.I)), None)
+        # Its repository's checkout here, among the repositories it worked in: the one whose origin is that
+        # repository. Else one whose origin has that name under another owner: a repository that changed owner
+        # keeps its numbers, and a fork has numbers of its own. There a merge counts only where its subject names
+        # the pull request's owner as where the branch came from; any other #N in main's log could be either's.
+        near = [(w, git(w, "config", "--get", "remote.origin.url") or "") for w in repos.values()]
+        tail = r"(?:\.git)?/?\s*$"
+        exact = next((w for w, url in near if re.search(r"[/:]%s/%s%s" % (re.escape(owner), re.escape(name), tail), url, re.I)), None)
+        here = exact or next((w for w, url in near if re.search(r"[/:]%s%s" % (re.escape(name), tail), url, re.I)), None)
         merged = git.merged(here) if here else None
         if merged is None:
             blind.setdefault("git in %s" % short(here) if here else
                              "no checkout of %s/%s is among what it touched" % (owner, name), []).append(int(num))
         elif num not in merged:
             lead("pr", u, "its pull request #%s is not merged into main, as this checkout last fetched it" % num, url=u)
+        elif not exact and owner.lower() not in merged[num]:
+            blind.setdefault("the checkout in %s is of another owner's %s, and its main holds a #%s that could be either's" % (
+                short(here), name, num) if len(t["prs"]) == 1 else
+                "the checkout in %s is of another owner's %s, whose main holds that number too" % (short(here), name),
+                []).append(int(num))
     for why, nums in blind.items():
         unread.append("pull request%s %s (%s)" % (s(len(nums)), ", ".join("#%d" % n for n in sorted(nums)[:6]) + (
             " and %d more" % (len(nums) - 6) if len(nums) > 6 else ""), why))
@@ -6239,7 +6390,10 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         # its own waits, and no handoff of its own is open. Then it goes once it is folded or has sat a day: until
         # then, picking it up folded is worth saying. One with anything open, or whose leads couldn't be read, is
         # listed whatever its age, and only the person lets it go.
-        left, unread = left_open(sid, p, i, ask, folder, None if isinstance(handoffs, Unread) else handoffs, git, logs)
+        try:
+            left, unread = left_open(sid, p, i, ask, folder, None if isinstance(handoffs, Unread) else handoffs, git, logs)
+        except Exception as err:  # never the whole sweep for one session: it stays listed, and says what broke
+            left, unread = [], ["what it left open (%s)" % type(err).__name__]
         if not left and not unread and (sid in folded or now - i["last"] > LET_GO):
             let_go += 1
         elif left or unread or len([x for x in leaves if x["kind"] == "cooled" and not (x["left"] or x["unread"])]) < 6:

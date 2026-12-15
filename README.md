@@ -151,8 +151,9 @@ agent's last words asked you something. One that ended on the agent's answer is 
 folded is worth saying, and is then let go by itself; one a fold is waiting in is let go at once.
 That holds only for a session that left nothing open. Before a cold session is listed or let go, the sweep reads
 what it left: uncommitted files in a working tree it edited in or made (in a checkout others share, only the files it
-edited itself), a branch of its own with commits main doesn't hold, a pull request it opened whose merge main doesn't
-hold, a handoff it ran or one addressed to it that is still open, and a last reply that says something is left. Its
+edited itself), a branch of its own with commits main doesn't hold in any repository it worked in, a pull request it
+opened whose merge main doesn't hold, a handoff it ran or one addressed to it that is still open, and a last reply
+that says something is left. Its
 line names each ("left open: 1 uncommitted file (987 lines) in …") and offers handing them off in place of letting it
 go; one that left nothing says "nothing left open". A session with anything left open is never let go by itself,
 whatever its age, and one you let go comes back only if it shows something it didn't show then. All of it is read on
