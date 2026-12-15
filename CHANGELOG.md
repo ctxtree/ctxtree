@@ -9,6 +9,21 @@ heading, and posts that section as the GitHub release.
   handoff went to on another machine (`target_machine`), the sweep read that session's id and state as this machine's.
   It kept every handoff sent away, and claimed 12 of deskblock's handoffs for ctxtree, where a log copied from
   wavecutter shared that session's id. Now `target` and `target_state` count only when no other machine is named.
+- **Titles from a model on your own Ollama.** A fold's map labels each stretch of work by its opening words, often
+  "go" or "yes". `ctxtree titles` named stretches only through Claude Haiku, so it was rarely run.
+  - `--model ollama:<name>`, or `titles = ollama:<name>` in the config, asks a local model on the Ollama server
+    `OLLAMA_HOST` names. Nothing goes to Claude, and no tokens are spent.
+  - It uses its own ask: start with a verb, and name the PR, version or file the stretch names. On 91 stretches of
+    12 sessions, qwen3:8b asked this way named a PR, version or count in 23 titles, against 3 with Haiku's ask and
+    31 by Haiku, and invented no number. It asks in batches of 10 stretches, which fit its window.
+  - `ctxtree titles --all [--days 1]` names the finished stretches of every recent session, by a local model only.
+    The last stretch of a session still going waits, since adding to it would change its name. It passes over
+    sessions nobody typed in (a tool's `claude -p` runs) and scratch folders, as the sweep does. A server that isn't
+    there stops it with one line.
+  - A small model given a stretch with little in it makes a title up: on a day's 341 sessions, qwen3:8b copied the
+    ask's first example onto 320 `claude -p` runs. So a stretch with nothing said and no tool call is never asked
+    about, by any model, and a local model's title is left out when it copies an example or names a number its
+    stretch doesn't hold.
 - **The sweep says which projects need one, and which can have one now.** The yard counted loose ends, and
   "22 in framework" didn't say whether a sweep was needed there or safe. Each project now has a verdict.
   - **Due:** a loose end the user or the agent can move that no sweep there has shown yet, or a handoff to another

@@ -191,7 +191,8 @@ ctxtree check --all          # prove nothing is lost: every tool call and result
 ctxtree keep --all           # keep this folder's sessions past the day Claude Code deletes their logs: they still open by id
 ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices
 ctxtree mcp                  # recall, search, open, show and report as an MCP server, for any MCP client
-ctxtree titles               # name each stretch of work in a few words (opt-in: asks Claude Haiku, see below)
+ctxtree titles               # name each stretch of work in a few words (opt-in: asks Claude Haiku, or a model on your Ollama, see below)
+ctxtree titles --all --model ollama:qwen3:8b   # name the finished stretches of every session of the last day, locally
 ```
 
 To build on ctxtree, see [FORMAT.md](https://github.com/ctxtree/ctxtree/blob/main/FORMAT.md): how the node ids are
@@ -443,7 +444,11 @@ whole, and a fold and `/clear` starts from the correction.
   `ctxtree erase`. By turn, it takes a turn's words out of the log, its subagents' logs and Claude Code's prompt
   history; by text (`--text`), it takes one text out of every session's log and the files Claude Code keeps beside
   them (above). It sends nothing anywhere, except `ctxtree titles`, which you run yourself: it sends each stretch of
-  work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command.
+  work's opening words and a few tool calls, masked, to Claude Haiku through your own `claude` command. With
+  `--model ollama:<name>` (or `titles = ollama:<name>` in ctxtree's config), it sends them to that model on the Ollama
+  server `OLLAMA_HOST` names, this machine's by default, and nothing goes to Claude. `titles --all` names every recent
+  session's finished stretches, so it runs only with such a model: it spends no tokens. A fold's map shows a
+  stretch's title beside its opening words once there is one.
 - **It writes** a few small things:
   - the level and the switches you save (folding compactions, the fold tip), in `~/.config/ctxtree/config`
   - the opening message for `resume` and `/clear`, and the turns you set aside with your words about them, in
