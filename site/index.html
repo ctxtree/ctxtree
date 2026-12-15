@@ -326,8 +326,18 @@ Last 7 days, at list price (on a Claude plan, this is usage against your limits,
       <div class="free">
         <div><b>0 tokens</b><span>to fold a session</span></div>
         <div><b>0 calls</b><span>to any server</span></div>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "It never touches a message you send." -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "No hook runs as you send a message" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/ctxtree.py "No hook runs as a message is sent: ctxtree reads none on its way, and adds nothing to one." -->
         <div><b>Never</b><span>watches what you type</span></div>
-        <div><b>A few small files</b><span>it writes: your level, an opening, sizes, and titles if you ask</span></div>
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "titles if you ask" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the turns you set aside" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "the sessions you keep" -->
+        <!-- claim-source: gh:ctxtree/ctxtree/README.md "an index of the history it searches" -->
+        <!-- claim-source: none. The first message of a fresh start is the opening for resume and /clear. The small notes
+             are the sizes of fresh starts and the marks ctxtree keeps of folds, tips and running sessions (state_dir()
+             in ctxtree.py). The index is written when recall first reads a session (cached_nodes in ctxtree.py). -->
+        <div><b>On your disk</b><span>it saves your settings, small notes, the first message of a fresh start, and titles if you ask. It also saves the turns you set aside, the sessions you keep, and an index of the history it searches.</span></div>
       </div>
     </div>
   </div>
