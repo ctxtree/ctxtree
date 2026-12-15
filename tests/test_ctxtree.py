@@ -2682,6 +2682,25 @@ class Sweep(unittest.TestCase):
         self.assertIn('3 handoffs, waiting for the release of sawbuck 0.2.18: "A read of the settings file stops…"; '
                       '"Say it once, not at the end…" and 1 more', " ".join(x["what"] for x in self.run_sweep()["leaves"]))
 
+    def test_a_handoff_runwatch_sent_to_another_machine_says_so(self):
+        # runwatch marks a handoff sent to another machine and shows it to no session here, even one here that fits it
+        out = {"from": "aaaa1111", "from_name": "app"}
+        self.handoffs += [
+            dict(out, id="h4", to="runwatch", target=None, target_state=None, fits=2, sent="wavecutter",
+                 at=self.now - 7200, title="went_on: null where it can't tell"),
+            dict(out, id="h5", to="tools", target="ffff1111", target_state="working", sent="wavecutter",
+                 at=self.now - 3600, title="Three gaps in the release lane"),
+            # to the same session, and shown to it: apart from h5, so neither line says what is true only of the other
+            dict(out, id="h6", to="tools", target="ffff1111", target_state="working", at=self.now - 1800,
+                 title="A fourth gap")]
+        sent = {x["handoff"]: x for x in self.run_sweep()["leaves"] if x["kind"] == "handoff-out"}
+        self.assertEqual(sent["h4"]["what"], 'to runwatch (runwatch sent it to wavecutter and shows it to no session '
+                                             'here): "went_on: null where it can\'t tell"')
+        self.assertEqual(sent["h5"]["what"], 'to tools (working; runwatch sent it to wavecutter and shows it to no '
+                                             'session here): "Three gaps in the release lane"')
+        self.assertEqual(sent["h6"]["what"], 'to tools (working): "A fourth gap"')
+        self.assertEqual((sent["h4"]["who"], sent["h5"]["who"]), ("waiting", "waiting"))
+
     def test_a_wait_runwatch_gives_as_an_object_reads_as_the_headers_line_does(self):
         # runwatch 1.5 gives `waits` parsed: {"on": "owner", "link", "label"}, {"on": "release", "tool", "version"},
         # {"on": "session", "name"} or null. Each is the same wait as the header's own line, and groups with it.
@@ -3296,6 +3315,44 @@ class Sweep(unittest.TestCase):
                 with mock.patch.object(ctxtree.subprocess, "run", return_value=Ran(out, code)):
                     got = ctxtree.handoffs_now()
                 self.assertEqual((isinstance(got, ctxtree.Unread), len(got)), (unread, 0 if unread or out.endswith("[]}") else 1), out)
+
+    def test_runwatch_is_read_whole_and_what_is_open_is_kept(self):
+        # runwatch's plain list leaves out a handoff it marked sent to another machine, even once a session here fits
+        # it, so the sweep reads `--all` and keeps what is open itself: not done, not closed, its file still there,
+        # and if sent away, one a session here fits. One that went where its session is stays off, as runwatch has it.
+        import sys
+        from unittest import mock
+
+        class Ran:
+            def __init__(self, out, code):
+                self.stdout, self.returncode = out, code
+        away = {"state": "new", "sent": "wavecutter", "there": True}
+        rows = [{"id": "plain"}, dict(away, id="fits", fits=2, target_state=None),
+                dict(away, id="target", fits=1, target_state="working"), dict(away, id="there", fits=0),
+                dict(away, id="elsewhere", fits=0, target_state="no such session here"),
+                dict(away, id="odd", fits="many"), {"id": "done", "state": "done"},
+                {"id": "closed", "state": "new", "closed": 1797300000}, {"id": "gone", "state": "new", "there": False},
+                {"id": "here", "state": "new", "there": True}]
+        asked = []
+
+        def run(cmd, **kw):
+            asked.append(cmd[1:])
+            return Ran(json.dumps({"handoffs": rows}), 0)
+        with mock.patch.object(ctxtree.shutil, "which", return_value=sys.executable), \
+                mock.patch.object(ctxtree.subprocess, "run", side_effect=run):
+            got = ctxtree.handoffs_now()
+        self.assertEqual(([h["id"] for h in got], asked),
+                         (["plain", "fits", "target", "here"], [["handoffs", "--json", "--all"]]))
+        # a runwatch that won't give --all is read by its plain list
+        del asked[:]
+
+        def older(cmd, **kw):
+            asked.append(cmd[1:])
+            return Ran("unknown option: --all", 2) if "--all" in cmd else Ran(json.dumps([{"id": "h"}]), 0)
+        with mock.patch.object(ctxtree.shutil, "which", return_value=sys.executable), \
+                mock.patch.object(ctxtree.subprocess, "run", side_effect=older):
+            got = ctxtree.handoffs_now()
+        self.assertEqual(([h["id"] for h in got], asked), (["h"], [["handoffs", "--json", "--all"], ["handoffs", "--json"]]))
 
     def test_a_row_that_is_not_what_a_row_is_stops_nothing(self):
         from unittest import mock

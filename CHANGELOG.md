@@ -3,6 +3,18 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **The sweep keeps a handoff runwatch hides from a session here.** runwatch's plain list leaves out every handoff
+  it marked sent to another machine, and keeps one off for as long as its file is unchanged, even once a session on
+  this machine fits it. The sweep read that list, so such a handoff dropped out of "waiting on others" with no
+  reply: on one machine, ctxtree's replies to framework and runwatch, and 18 handoffs in all.
+  - The sweep now reads runwatch's whole list (`handoffs --all`) and keeps what is open itself: not done, not
+    closed, its file still there, and, if sent away, one that a session here fits. One that went to the machine its
+    session is on stays off, as runwatch has it. A runwatch without `--all` is read by its plain list.
+  - Such a handoff says so on its line ("runwatch sent it to wavecutter and shows it to no session here"), and is a
+    loose end apart from the handoffs runwatch does show to that session.
+
 ## 0.3.7 (2026-12-14)
 
 - **The sweep says what a cold session left open, and never lets one with anything open go by itself.** A cold
