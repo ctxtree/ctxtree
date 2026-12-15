@@ -3,6 +3,23 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **The sweep says which projects need one, and which can have one now.** The yard counted loose ends, and
+  "22 in framework" didn't say whether a sweep was needed there or safe. Each project now has a verdict.
+  - **Due:** a loose end the user or the agent can move that no sweep there has shown yet, or a handoff to another
+    session waiting over two days (to nudge it). What a sweep showed and the user left is due again after three
+    days. A project whose loose ends all wait on other sessions isn't due.
+  - **Wait:** another session is working in the folder, or its own command started there within two hours (a
+    lander, an agent), so a sweep could cross its moves. A command running longer (a watcher) doesn't hold it off.
+  - `ctxtree sweep --due` lists the sweeps due, safe ones first, and where to run the first. `sweep --yard --json`
+    carries each project's `due`, `why`, `safe` and `busy`, for runwatch's bar, page and moves.
+  - Scratch folders and folders in the cache folder aren't projects: runwatch's own sessions in ~/.cache/runwatch
+    showed every handoff to runwatch a second time.
+- **A new session hears what's new at once.** It heard its project's loose ends once a day. Now a loose end that is
+  new since they were said or swept is said at the next session start, read from the yard runwatch keeps fresh, so
+  the start doesn't sweep. It also names the other projects with a sweep due.
+
 ## 0.3.8 (2026-12-15)
 
 - **The sweep names another session live in this folder.** A sweep offered to release again while another session

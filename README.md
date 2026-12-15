@@ -161,8 +161,14 @@ your machine, from the session's log and from git as your checkout last fetched 
 a pull request merged there reads as merged once you fetch. Where something can't be read (git doesn't answer, or
 runwatch doesn't), the line says what, and the session isn't let go by itself either.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
-With the plugin, a new session hears once a day (not on a day you swept) how many of the project's loose ends
-can be done now (yours, or the agent's on your yes), and Claude gets the list, so "what next?" has an answer.
+`ctxtree sweep --due` says which of them need a sweep, and which can have one now. A sweep is due when a project has
+a loose end you or the agent can move that no sweep there has shown yet, or a handoff to another session that has
+waited over two days. What a sweep showed and you left comes back after three days. A project whose loose ends all
+wait on other sessions isn't due. A sweep waits while another session works in that folder, so it can't cross that
+session's moves. Scratch folders and tools' cache folders aren't projects.
+With the plugin, a new session hears how many of the project's loose ends can be done now (yours, or the agent's on
+your yes), and which other projects have a sweep due. It hears it again a day later, or at once when one is new
+since it was said or swept, and not on a day you swept. Claude gets the list, so "what next?" has an answer.
 `nudge = off` turns it off, along with the word about folding a big window. A stalled handoff gets a message to its
 session when that session is running.
 
