@@ -5,6 +5,13 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **The sweep names another session live in this folder.** A sweep offered to release again while another session
+  in the same folder was already driving that release, and the offer got a one-word yes. Where runwatch shows
+  another session running in the folder swept, the sweep now names it under "also live in this folder", with its
+  state, how long it has held it, where it runs and its last words, so a move is checked against it before it is
+  offered. One the list names already (it left a question, say) isn't named twice. `sweep --json` carries the same
+  as `live_here`. The sweep skill says to check a move against such a session, and to ask it when its line doesn't
+  settle it.
 - **The sweep keeps a handoff runwatch hides from a session here.** runwatch's plain list leaves out every handoff
   it marked sent to another machine, and keeps one off for as long as its file is unchanged, even once a session on
   this machine fits it. The sweep read that list, so such a handoff dropped out of "waiting on others" with no

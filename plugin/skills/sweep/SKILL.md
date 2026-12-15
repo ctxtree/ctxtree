@@ -17,6 +17,10 @@ to about two minutes. You guide it; the user decides.
    "1, let e956eb01 go, and 2, release". `ctxtree sweep --json` gives each loose end's `name` for this. Then ask for
    one reply, in words: `all`, `skip`, or which to do, as in `1 let e956eb01 go, 2 release`. If you draft the reply for
    the user, draft it that way too: a reply of bare numbers means nothing to someone who has not just read the list.
+   When the list names a session "also live in this folder", a move may already be that session's: a release it is
+   driving, a handoff it is acting on. Check before you call it. Its line gives its state and its last words. If
+   those don't settle it, ask the session (`SendMessage`, when `ListAgents` shows it). Say what you found with your
+   call.
 
 3. **Carry out their call,** one loose end at a time:
    - **The agent's:** do it. For a release, follow the `release` skill if there is one, else say what releasing takes
