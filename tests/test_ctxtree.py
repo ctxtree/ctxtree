@@ -2752,6 +2752,95 @@ class Sweep(unittest.TestCase):
         self.assertEqual([], r["live_here"])
         self.assertNotIn("ALSO LIVE", ctxtree.say_sweep(r))
 
+    def ask_left(self, sid, folder=None, where=None):
+        """A session whose agent asked something two hours ago, unanswered: a move of the user's"""
+        e = dict(human("ship it", 0), cwd=folder or self.app, timestamp=iso(self.now - 7200))
+        ask = says("m1", "Built and tested. Want me to release it?", 0)
+        ask["timestamp"] = iso(self.now - 7000)
+        write_session(os.path.join(where or self.where, sid + ".jsonl"), [e, ask])
+
+    def test_a_sweep_is_due_for_what_is_new_and_waits_while_a_session_works_there(self):
+        d = ctxtree.sweep_due(self.run_sweep())
+        self.assertEqual((True, "never swept here", True), (d["due"], d["why"], d["safe"]))
+        ctxtree.remember_sweep(self.run_sweep())  # the user saw them all and left them
+        d = ctxtree.sweep_due(self.run_sweep())
+        self.assertFalse(d["due"])
+        self.assertTrue(d["why"].startswith("nothing new since the sweep"), d["why"])
+        self.ask_left("gggg7777")  # a question left since: new, so due
+        d = ctxtree.sweep_due(self.run_sweep())
+        self.assertTrue(d["due"])
+        self.assertTrue(d["why"].startswith("1 new since the sweep"), d["why"])
+        # what the user left at a sweep comes back once SWEEP_AGAIN has passed
+        os.remove(os.path.join(self.where, "gggg7777.jsonl"))
+        ins = [h for h in self.handoffs if h["id"] != "h2"]  # by then the wait on framework would be stalled: new
+        at = lambda t: ctxtree.sweep(self.app, root=self.root, now=t, handoffs=ins, running={})
+        ctxtree.remember_sweep(at(self.now + 7200))  # cccc3333's question hangs by then too: all of it shown
+        self.assertFalse(ctxtree.sweep_due(at(self.now + 7200 + ctxtree.SWEEP_AGAIN - 60))["due"])
+        d = ctxtree.sweep_due(at(self.now + 7200 + ctxtree.SWEEP_AGAIN + 60))
+        self.assertTrue(d["due"])
+        self.assertIn("left at the sweep 3 days ago", d["why"])
+        # a wait on another session past SWEEP_STALL, not shown in a sweep yet, is new: to nudge it
+        stale = [dict(h, at=self.now - ctxtree.SWEEP_STALL - 60, id="h2b") if h["id"] == "h2" else h for h in self.handoffs]
+        d = ctxtree.sweep_due(ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=stale, running={}))
+        self.assertEqual((True, 1), (d["due"], d["stalled"]))
+        # safe only while no other session works here: working, or its own command started lately
+        for state, since, busy in (("working", None, ["release-run (9999aaaa) is working"]),
+                                   ("done-running", self.now - 600, ["release-run (9999aaaa) has a command of its own running"]),
+                                   ("done-running", self.now - ctxtree.BUSY_RUNNING - 60, []),  # a watcher left for hours
+                                   ("done", self.now - 60, [])):
+            running = {"9999aaaa-live": {"session": "9999aaaa-live", "cwd": self.app, "name": "release-run", "state": state,
+                                         "since": since},
+                       "8888bbbb-away": {"session": "8888bbbb-away", "cwd": self.dir.name, "state": "working"}}
+            d = ctxtree.sweep_due(ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=self.handoffs,
+                                                running=running))
+            self.assertEqual((busy, not busy), (d["busy"], d["safe"]), state)
+
+    def test_the_due_list_puts_safe_sweeps_first_and_leaves_out_scratch_and_cache_folders(self):
+        from unittest import mock
+        cache = os.path.join(os.path.realpath(self.dir.name), "cache")
+        mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}).start()
+        self.addCleanup(mock.patch.stopall)
+        other = os.path.join(os.path.realpath(self.dir.name), "other")
+        for n, folder in enumerate((os.path.join(os.path.realpath(self.dir.name), "claude-1000", "s", "1", "scratchpad"),
+                                    os.path.join(cache, "runwatch"), other)):
+            where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(folder)))
+            os.makedirs(where)
+            self.ask_left("hhhh%04d" % n, folder, where)  # each with a question left: a move in a project
+        busy = {"9999aaaa-live": {"session": "9999aaaa-live", "cwd": self.app, "name": "release-run", "state": "working"}}
+        y = ctxtree.sweep_yard(root=self.root, now=self.now, handoffs=self.handoffs, running=busy)
+        self.assertEqual(sorted(p["folder"] for p in y["projects"]), sorted([self.app, other]))  # no scratch, no cache
+        self.assertEqual(["other", "app"], [p["project"] for p in ctxtree.due_first(y["projects"])])  # safe first
+        said = ctxtree.say_due(y)
+        self.assertIn("ctxtree sweep · due · 2 of 2 projects", said)
+        self.assertIn("release-run (9999aaaa) is working there", said)
+        self.assertIn("Next: cd %s && " % ctxtree.short(other, 80), said)
+        ctxtree.remember_sweep(ctxtree.sweep(other, root=self.root, now=self.now, handoffs=self.handoffs, running={}))
+        ctxtree.remember_sweep(self.run_sweep())
+        said = ctxtree.say_due(ctxtree.sweep_yard(root=self.root, now=self.now, handoffs=self.handoffs, running={}))
+        self.assertIn("no sweep is due anywhere", said)
+        self.assertIn("Not due: ", said)
+
+    def test_a_loose_end_new_since_it_was_said_is_said_at_the_next_start(self):
+        from unittest import mock
+        mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli", "CTXTREE_NUDGE": "on"}).start()
+        self.addCleanup(mock.patch.stopall)
+        other = os.path.join(os.path.realpath(self.dir.name), "other")
+        where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(other)))
+        os.makedirs(where)
+        self.ask_left("hhhh0000", other, where)  # a sweep due elsewhere
+        event = {"hook_event_name": "SessionStart", "source": "startup", "cwd": self.app, "session_id": "zzzz9999"}
+        yard = lambda now: ctxtree.sweep_yard(root=self.root, now=now, handoffs=self.handoffs, running={})
+        nudge = lambda now: ctxtree.sweep_nudge(event, now, root=self.root, handoffs=self.handoffs, running={},
+                                                yard=yard(now))
+        out = nudge(self.now)
+        self.assertIn("Sweeps due elsewhere: other (ctxtree sweep --due)".replace("ctxtree", ctxtree.YOU),
+                      out["systemMessage"])
+        self.assertIsNone(nudge(self.now + 600))  # nothing new: not again until tomorrow
+        self.ask_left("gggg7777")
+        out = nudge(self.now + 1200)  # new since it was said: at once, not a day later
+        self.assertIn("gggg7777 asked you something", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIsNone(nudge(self.now + 1800))
+
     def test_a_session_continued_in_another_is_not_a_loose_end(self):
         usage = {"input_tokens": 0, "cache_read_input_tokens": 250000, "cache_creation_input_tokens": 0, "output_tokens": 10}
 

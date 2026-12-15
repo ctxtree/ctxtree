@@ -3591,37 +3591,61 @@ def hook_says(event, now=None):
     return out or None
 
 
-SWEEP_NUDGE = 86400  # a new session hears its project's loose ends at most this often (and not after a sweep there)
+SWEEP_NUDGE = 86400  # a new session hears its project's loose ends again after this (and not after a sweep there);
+#                      one new since they were said or swept, it hears at once
+SWEEP_AGAIN = 3 * 86400  # moves a sweep showed and the user left there: due again after this
+SWEEP_STALL = 2 * 86400  # a wait on another session this old, not shown in a sweep yet, makes a sweep due: to nudge it
+YARD_FRESH = 900  # a yard this recent answers a session's start (runwatch reads one every five minutes)
+BUSY_RUNNING = 7200  # a stopped session's own command running this long or less: it may be mid-move there
 
 
 def sweep_nudge(event, now, **given):
-    """At a new session's start, at most once a day for each project and not on a day it was swept: its loose ends that
-    are someone's move, a line for the person and the list for Claude, so "what next" has an answer. `given` passes
-    root, handoffs and running on to the sweep (for tests)."""
+    """At a new session's start, its project's loose ends that are someone's move: a line for the person and the list
+    for Claude, so "what next" has an answer. Said again a day after they were last said, not on a day it was swept;
+    and at once when one is new since they were said or swept, which a recent yard tells without sweeping here (one
+    runwatch reads every five minutes). `given` passes root, handoffs and running on to the sweep, and a yard (for
+    tests)."""
     if (os.environ.get("CTXTREE_NUDGE") or config_get("nudge") or "on").lower() == "off" or machine_run():
         return None
     folder = os.path.abspath(event.get("cwd") or os.getcwd())
+    y = given.pop("yard") if "yard" in given else yard_seen(now)
+    row = next((p for p in (y or {}).get("projects", []) if same_place(p.get("folder"), folder)), None)
     st = sweep_state(folder)
     last = max([st.get("nudged") or 0] + [x.get("at") or 0 for x in st["runs"] if isinstance(x, dict)])
-    if now - last < SWEEP_NUDGE:
+    new = set((row or {}).get("new") or []) - set(st.get("said") or [])
+    if not new and now - last < SWEEP_NUDGE:
         return None
     r = sweep(folder, now=now, quick=True, **given)
     st = sweep_state(folder)  # read again: the sweep doesn't write it, but another session may have
-    st["nudged"] = int(now)
+    d = sweep_due(r, st)
+    st["nudged"], st["said"] = int(now), [x["id"] for x in r["leaves"]]
     save_sweep(folder, st)
     moves = [x for x in r["leaves"] if x["who"] in ("you", "me")]
-    if not moves:
+    stalled = [x for x in r["leaves"] if x["who"] == "waiting" and x["at"] and now - x["at"] > SWEEP_STALL]
+    if not moves and not stalled:
         return None
     yours, mine = len([x for x in moves if x["who"] == "you"]), len([x for x in moves if x["who"] == "me"])
     oldest = min((x["at"] for x in moves if x["at"]), default=None)
     parts = (["%d yours" % yours] if yours else []) + (["%d the agent's, on your yes" % mine] if mine else [])
-    line = "ctxtree: %d loose end%s in %s can be done now (%s)%s. /ctxtree:sweep goes through them in one pass." % (
+    waits = "%d handoff%s to another session waited over %d days" % (
+        len(stalled), "" if len(stalled) == 1 else "s", SWEEP_STALL // 86400) if stalled else ""
+    line = "ctxtree: %d loose end%s in %s can be done now (%s)%s" % (
         len(moves), "" if len(moves) == 1 else "s", r["project"], ", ".join(parts),
-        ", the oldest from %s" % ago(now - oldest) if oldest else "")
-    note = ("ctxtree's sweep found loose ends in this project (said to the user once today). If the user asks what's "
-            "next, or the session has no other work yet, offer to go through them with the sweep skill:\n" +
-            "\n".join("- %s: %s (to do: %s)" % ({"you": "the user's", "me": "the agent's, on the user's yes"}[x["who"]], x["what"],
-                                              x["play"]) for x in moves[:8]))
+        ", the oldest from %s" % ago(now - oldest) if oldest else "") if moves else "ctxtree: in %s, %s" % (r["project"], waits)
+    if moves and waits:
+        line += "; %s" % waits
+    if d["busy"]:
+        line += ". %s here: sweep once %s" % (" and ".join(d["busy"]), "it stops" if len(d["busy"]) == 1 else "they stop")
+    line += ". /ctxtree:sweep goes through them in one pass."
+    elsewhere = [p["project"] for p in due_first((y or {}).get("projects", [])) if not same_place(p["folder"], folder)]
+    if elsewhere:
+        line += " Sweeps due elsewhere: %s (%s sweep --due)." % (
+            ", ".join(elsewhere[:3]) + (" +%d" % (len(elsewhere) - 3) if len(elsewhere) > 3 else ""), YOU)
+    note = ("ctxtree's sweep found loose ends in this project (said to the user at this session's start). If the user "
+            "asks what's next, or the session has no other work yet, offer to go through them with the sweep skill:\n" +
+            "\n".join("- %s: %s (to do: %s)" % ({"you": "the user's", "me": "the agent's, on the user's yes",
+                                                "waiting": "waiting on another session"}[x["who"]], x["what"], x["play"])
+                      for x in (moves + stalled)[:8]))
     return {"systemMessage": line, "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}
 
 
@@ -4750,6 +4774,7 @@ def main(argv):
     p.add_argument("--days", type=float, default=14)
     p.add_argument("--json", action="store_true")
     p.add_argument("--yard", action="store_true", help="every project with recent sessions, one line each")
+    p.add_argument("--due", action="store_true", help="the sweeps due across every project, safe now first")
     p = sub.add_parser("check", parents=[prev])
     p.add_argument("session", nargs="*")
     p.add_argument("--all", action="store_true")
@@ -4988,9 +5013,11 @@ def main(argv):
                 sys.exit("sweep takes: clear N..., mute KIND or unmute KIND")
             print(sweep_act(os.getcwd(), a.args[0], a.args[1:]))
             return 0
-        if a.yard:
+        if a.yard or a.due:
             y = sweep_yard(days=a.days)
-            print(json.dumps(y) if a.json else say_yard(y))
+            if a.due and a.json:
+                y = dict(y, projects=[p for p in y["projects"] if p.get("due")])
+            print(json.dumps(y) if a.json else say_due(y) if a.due else say_yard(y))
             return 0
         r = sweep(days=a.days)
         if not a.json:  # a tool reading the field is not the person sweeping: `clear 2` keeps meaning the 2 they saw
@@ -6510,13 +6537,17 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     # acts on): name it, so a call is checked against it before it is made. One the list shows already is left out.
     mine = me or os.path.basename(this_session()[0] or "")[:-len(".jsonl")]
     shown = {x.get("session") for x in kept}
-    here_too = [{"session": sid, "name": str(r.get("name") or ""), "state": str(r.get("state") or ""),
-                 "since": r.get("since") if isinstance(r.get("since"), (int, float)) else None,
-                 "where": where_it_runs(r), "said": one_line(masked(str(r.get("said") or "")), 90)}
-                for sid, r in sorted(running.items()) if sid != mine and sid not in shown and r.get("cwd")
-                and os.path.realpath(str(r["cwd"])) == os.path.realpath(folder)]
+    here = [{"session": sid, "name": str(r.get("name") or ""), "state": str(r.get("state") or ""),
+             "since": r.get("since") if isinstance(r.get("since"), (int, float)) else None,
+             "where": where_it_runs(r), "said": one_line(masked(str(r.get("said") or "")), 90)}
+            for sid, r in sorted(running.items()) if sid != mine and r.get("cwd") and same_place(str(r["cwd"]), folder)]
+    # busy: working, or stopped with a command of its own still running that began lately (a lander, an agent); one
+    # left running for hours (a watcher) doesn't hold a sweep off for ever
+    busy = [s for s in here if s["state"] == "working" or s["state"] == "done-running" and s["since"] is not None
+            and now - s["since"] < BUSY_RUNNING]
     return {"project": name, "folder": folder, "now": now, "leaves": kept, "muted": st["muted"],
-            "live_here": here_too, "cleared_before": len([x for x in leaves if gone(x)]), "let_go": let_go,
+            "live_here": [s for s in here if s["session"] not in shown], "busy_here": busy,
+            "cleared_before": len([x for x in leaves if gone(x)]), "let_go": let_go,
             "last": st["runs"][-1] if st["runs"] else None,
             "numbers": {"lapses": lapses["lapses"], "lapse_usd": lapses["lapse_usd"], "spend_usd": lapses["spend_usd"],
                         "looking": lapses["looking"]}}
@@ -6537,18 +6568,125 @@ def sweep_yard(days=14, now=None, root=None, handoffs=None, running=None):
         folder = next((tail(p)["cwd"] for p in paths if tail(p)["cwd"]), None)
         if not folder or folder_key(os.path.abspath(folder)) != os.path.basename(where):
             continue  # a folder whose sessions moved, or a name that doesn't map back: not a project here
+        if scratch(folder):
+            continue
         r = sweep(folder, days=days, now=now, root=root, handoffs=handoffs, running=running, quick=True)
         by = {w: len([x for x in r["leaves"] if x["who"] == w]) for w, _ in WHO}
         oldest = min((x["at"] for x in r["leaves"] if x["at"]), default=None)
-        rows.append({"project": r["project"], "folder": folder, "loose": len(r["leaves"]), "by": by,
-                     "oldest": oldest, "lapse_usd": r["numbers"]["lapse_usd"],
-                     "kinds": sorted({x["kind"] for x in r["leaves"]})})
+        rows.append(dict({"project": r["project"], "folder": folder, "loose": len(r["leaves"]), "by": by,
+                          "oldest": oldest, "lapse_usd": r["numbers"]["lapse_usd"],
+                          "kinds": sorted({x["kind"] for x in r["leaves"]})}, **sweep_due(r)))
     names = [r["project"] for r in rows]
     for r in rows:  # two folders with one name: say which by its parent too
         if names.count(r["project"]) > 1:
             r["project"] = os.path.join(os.path.basename(os.path.dirname(r["folder"].rstrip(os.sep))), r["project"])
     rows.sort(key=lambda x: (-x["loose"], -x["lapse_usd"]))
-    return {"now": now, "days": days, "projects": rows}
+    y = {"now": now, "days": days, "projects": rows}
+    if root == ROOT:  # this machine's own yard: kept, so a session's start reads it rather than sweeping
+        save_yard(y)
+    return y
+
+
+def scratch(folder):
+    """A folder that is never a project: one Claude Code gives a session for scratch work
+    (<temp>/claude-<uid>/.../scratchpad), or one in the cache folder, where a tool runs its own sessions (runwatch's
+    in ~/.cache/runwatch: swept as a project, it showed every handoff to runwatch a second time)"""
+    real = os.path.realpath(folder)
+    parts = real.split(os.sep)
+    cache = os.path.realpath(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"))
+    return real.startswith(cache + os.sep) or "scratchpad" in parts and \
+        any(p.startswith("claude-") for p in parts[:parts.index("scratchpad")])
+
+
+def same_place(a, b):
+    """One folder, links resolved: a session's folder as runwatch gives it, and the folder swept"""
+    return bool(a and b) and os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def sweep_due(r, st=None):
+    """Whether a project's sweep is due, and whether it is safe now. Due: a loose end someone here can move (the user,
+    or the agent on their yes), or a wait on another session past SWEEP_STALL, that no sweep here has shown yet; or
+    moves a sweep showed and the user left, once SWEEP_AGAIN has passed. Not due when all of it waits on others, or
+    nothing is new since the last sweep. Safe: no other session is working in the folder, where a sweep could cross
+    one of its moves (a release it drives, a handoff it acts on); else `busy` names them."""
+    now, st = r["now"], st if st is not None else sweep_state(r["folder"])
+    seen = {v.get("id") for v in st["shown"].values() if isinstance(v, dict)}
+    moves = [x for x in r["leaves"] if x["who"] in ("you", "me")]
+    stalled = [x for x in r["leaves"] if x["who"] == "waiting" and x["at"] and now - x["at"] > SWEEP_STALL]
+    new = [x for x in moves + stalled if x["id"] not in seen]
+    last = r["last"]["at"] if r.get("last") else None
+    since = " since the sweep %s" % ago(now - last) if last else ""
+    if new and last:
+        why = "%d new%s" % (len(new), since)
+    elif new:
+        why = "never swept here"
+    elif moves and last and now - last > SWEEP_AGAIN:
+        why = "%d left at the sweep %s" % (len(moves), ago(now - last))
+    else:
+        why = None
+    busy = ["%s %s" % ("%s (%s)" % (s["name"], s["session"][:8]) if s["name"] else s["session"][:8],
+                       "is working" if s["state"] == "working" else "has a command of its own running")
+            for s in r.get("busy_here") or []]
+    return {"due": bool(why), "why": why or ("nothing new%s" % since if moves or stalled else "nothing to move"),
+            "moves": len(moves), "stalled": len(stalled), "new": [x["id"] for x in new], "safe": not busy, "busy": busy}
+
+
+def yard_file():
+    return os.path.join(state_dir(), "yard.json")
+
+
+def save_yard(y):
+    """Kept whole or not at all: runwatch's poll and a person's run can write at once, each through a file of its own"""
+    path = yard_file()
+    new = "%s.%d.new" % (path, os.getpid())
+    try:
+        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(y, f)
+        os.replace(new, path)
+    except OSError:  # a yard not kept: a session's start sweeps its own folder instead, once a day, as before
+        try:
+            os.remove(new)
+        except OSError:
+            pass
+
+
+def yard_seen(now):
+    """The last yard swept on this machine, if it is recent enough to answer for it (YARD_FRESH), else None"""
+    try:
+        with open(yard_file(), encoding="utf-8") as f:
+            y = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return y if isinstance(y, dict) and isinstance(y.get("now"), (int, float)) and 0 <= now - y["now"] <= YARD_FRESH \
+        else None
+
+
+def due_first(projects):
+    """The projects whose sweep is due: those safe now first, then the most to move"""
+    return sorted((p for p in projects if p.get("due")), key=lambda p: (not p["safe"], -p["moves"], -p["stalled"]))
+
+
+def say_due(y):
+    """The sweeps due across the yard, those safe now first and the fullest first, and where to run the first"""
+    due = due_first(y["projects"])
+    rest = [p for p in y["projects"] if not p.get("due")]
+    out = ["ctxtree sweep · due · %d of %d project%s" % (len(due), len(y["projects"]), "" if len(y["projects"]) == 1 else "s"), ""]
+    if not due:
+        out.append(" 🍂 no sweep is due anywhere.")
+    for p in due:
+        what = ", ".join(n for n in ("%d yours" % p["by"]["you"] if p["by"]["you"] else "",
+                                     "%d the agent's" % p["by"]["me"] if p["by"]["me"] else "",
+                                     "%d waiting over %d days" % (p["stalled"], SWEEP_STALL // 86400) if p["stalled"] else "") if n)
+        out.append("  %-22s %-9s %s: %s%s" % (p["project"][:22], "safe now" if p["safe"] else "wait", what, p["why"],
+                                              "; %s there" % " and ".join(p["busy"]) if p["busy"] else ""))
+    if rest:
+        out += ["", " Not due: %s" % "; ".join("%s (%s)" % (p["project"], p["why"]) for p in rest)]
+    first = next((p for p in due if p["safe"]), None)
+    if first:
+        out += ["", " Next: cd %s && %s sweep (or /ctxtree:sweep in a session there)." % (short(first["folder"], 80), YOU)]
+    elif due:
+        out += ["", " Every sweep due waits for a session working there to stop."]
+    return "\n".join(out)
 
 
 def say_yard(y):
