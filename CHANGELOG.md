@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.3.8 (2026-12-15)
 
 - **The sweep names another session live in this folder.** A sweep offered to release again while another session
   in the same folder was already driving that release, and the offer got a one-word yes. Where runwatch shows
