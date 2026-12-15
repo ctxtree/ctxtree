@@ -1,0 +1,104 @@
+name: site-checks
+# ctxtree.com is the folder site/, which Vercel serves as it is, with no build. These checks run on every pull request
+# to main and after every push to main, but only when the change touches a public page: site/, this file, or
+# .github/site-checks/. Any other change (the tool's code, a release) passes at once, so it never waits on them.
+# .github/site-checks/design-check.sh is a copy of a shared script: change the shared one first, then copy it here.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  site-checks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # the pull request merged into main, and main: enough to list what it changes
+      - name: Does it change a public page?
+        id: changed
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- site .github/workflows/site-checks.yml .github/site-checks; then
+            echo "No public page changed (nothing in site/ or the site checks), so there is nothing to check."
+            echo "site=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "site=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.changed.outputs.site == 'true'
+        with:
+          node-version: '22'
+      - name: Serve site/ as it is
+        if: steps.changed.outputs.site == 'true'
+        run: |
+          python3 -m http.server 4400 -d site --bind 127.0.0.1 > serve.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:4400/ && break; sleep 1; done
+      - name: Design check (Impeccable's checker, every page in the sitemap, 1440 and 390)
+        if: steps.changed.outputs.site == 'true'
+        # Reports without blocking for now. On 2026-12-11 the live site already had findings above an advisory on
+        # both pages: a cream background, a small label above a heading (the eyebrow over the h1, "New in 0.2"), and
+        # an h1 then h3 on /install/. Take this line out in the pull request that clears them.
+        continue-on-error: true
+        run: .github/site-checks/design-check.sh http://127.0.0.1:4400
+      - name: SEO check (titles, descriptions, canonicals, one address per page, links)
+        if: steps.changed.outputs.site == 'true'
+        run: npx -y pageseo@0.1.0 check http://127.0.0.1:4400 --canonical-host https://ctxtree.com
+
+  live:
+    # After a merge to main that changes a public page: wait for Vercel's production deploy of this commit, then check
+    # the live domain.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # this commit and the one before it on main
+      - name: Does it change a public page?
+        id: changed
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- site .github/workflows/site-checks.yml .github/site-checks; then
+            echo "No public page changed (nothing in site/ or the site checks), so there is nothing to check."
+            echo "site=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "site=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.changed.outputs.site == 'true'
+        with:
+          node-version: '22'
+      - name: Wait for Vercel's production deploy of this commit
+        if: steps.changed.outputs.site == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          for i in $(seq 1 90); do
+            s=$(gh api "repos/$REPO/commits/$SHA/status" --jq '[.statuses[] | select(.context == "Vercel") | .state][0] // ""')
+            case "$s" in success) exit 0 ;; failure|error) echo "Vercel: $s"; exit 1 ;; esac
+            sleep 10
+          done
+          echo "no Vercel status after 15 minutes"; exit 1
+      - name: Design check on https://ctxtree.com
+        if: steps.changed.outputs.site == 'true'
+        continue-on-error: true  # as in the pull request job, until the findings there are cleared
+        run: .github/site-checks/design-check.sh https://ctxtree.com
+      - name: SEO check on https://ctxtree.com
+        if: steps.changed.outputs.site == 'true'
+        run: npx -y pageseo@0.1.0 check https://ctxtree.com --canonical-host https://ctxtree.com
