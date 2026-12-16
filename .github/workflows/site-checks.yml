@@ -19,7 +19,7 @@ concurrency:
 jobs:
   site-checks:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -59,7 +59,7 @@ jobs:
     # After a merge to main that changes a public page: wait for Vercel's production deploy of this commit, then check
     # the live domain.
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 30
     permissions:
       contents: read
