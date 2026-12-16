@@ -145,6 +145,42 @@ class Fixture(unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertTrue(hits[0].startswith("t1.1 output:"))
 
+    def test_open_find_gives_each_match_with_the_text_around_it_and_the_node_it_is_in(self):
+        out = ctxtree.find_in(self.s, "t1", "secret_word", around=6)  # a turn: its calls' outputs are searched too
+        self.assertEqual(out.splitlines()[0], "1 match for 'secret_word' in t1, 6 characters around each:")
+        self.assertIn("t1.1 output, at 12 of 29 characters: …line2 SECRET_WORD here", out)
+        out = ctxtree.find_in(self.s, "t1.1", "line", around=10)  # the second is in the first one's text: one place
+        self.assertIn("t1.1 output, at 0 of 29 characters (2 matches): line1 line2 SE…", out)
+        self.assertEqual(ctxtree.find_in(self.s, "t1.1", "zebra"), "nothing in t1.1 matches 'zebra'")
+        self.assertIsNone(ctxtree.find_in(self.s, "t9", "x"))
+
+    def test_open_find_keeps_each_place_short_however_close_the_matches(self):
+        out = ctxtree.find_in(self.s, "t2.2", "x{100}", around=10, most=3)  # 20,000 x's: 200 matches side by side
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "200 matches for 'x{100}' in t2.2, 10 characters around each:")
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(all(len(line) < 200 for line in lines[1:4]), lines[1:4])
+        self.assertEqual(lines[4], "… and 197 more places: narrow the pattern, or look in one of the nodes above")
+
+    def test_a_pattern_that_is_not_a_regular_expression_is_searched_as_plain_text(self):
+        rx, note = ctxtree.pattern_rx("tray (fix")
+        self.assertTrue(rx.search("the Tray (fix) here"))
+        self.assertIn("isn't a regular expression", note)
+        self.assertEqual(ctxtree.pattern_rx("tray|dock")[1], "")
+        self.assertEqual(ctxtree.search(self.s, "SECRET_WORD ("), [])  # once a traceback
+        out = ctxtree.find_in(self.s, "t1.1", "SECRET_WORD (").splitlines()
+        self.assertIn("isn't a regular expression", out[0])
+        self.assertEqual(out[1], "nothing in t1.1 matches 'SECRET_WORD ('")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ctxtree.main(["search", self.path, "SECRET_WORD ["])
+        self.assertEqual(out.getvalue().splitlines()[1], "nothing matches")
+        self.assertIn("so it was searched for as plain text", out.getvalue().splitlines()[0])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            ctxtree.main(["open", self.path, "t1", "--find", "secret_word", "--around", "5"])
+        self.assertIn("t1.1 output, at 12 of 29 characters: …ine2 SECRET_WORD here…", out.getvalue())
+        with self.assertRaises(SystemExit):
+            ctxtree.main(["open", self.path, "t3", "--find", "x", "--upto", "t2"])
+
     def test_sidechains_are_left_out(self):
         self.assertNotIn("u5", [c.id for t in self.s.turns for c in t.calls()])
 
@@ -3892,6 +3928,11 @@ class Agents(unittest.TestCase):
         self.assertIn("019abcde t1", hits)
         self.assertEqual(ctxtree.find_session("019abcde"), self.mine)
         self.assertIn("visibility timeout of 30 seconds", ctxtree.open_node(ctxtree.Session(self.mine), "t1"))
+
+    def test_the_mcp_open_tool_finds_inside_a_node_and_search_takes_any_words(self):
+        out = ctxtree.mcp_call("open", {"session": "019abcde", "node": "t1", "find": "visibility timeout", "around": 4})
+        self.assertIn("…e's visibility timeout of…", out)
+        self.assertIn("isn't a regular expression", ctxtree.mcp_call("search", {"pattern": "retry (storm", "folder": APP}))
 
     def test_recall_as_an_mcp_tool_and_a_command(self):
         import contextlib, io

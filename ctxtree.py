@@ -897,42 +897,102 @@ def export(s, full=False, upto=None):
     }
 
 
-def search(s, pattern, most=50):
-    rx = re.compile(pattern, re.I)
-    hits, tag = [], [""]  # tag: said of every hit in a turn that is set aside, so a wrong turn is not read as a finding
+def pattern_rx(pattern):
+    """`pattern` as a regular expression, case-blind, and what to say if it isn't one: then it is searched for as plain
+    text, so a stray ( or [ in words being looked for finds those words instead of stopping the search."""
+    try:
+        return re.compile(pattern, re.I), ""
+    except re.error as e:
+        return re.compile(re.escape(pattern), re.I), "(%r isn't a regular expression (%s), so it was searched for as " \
+            "plain text)" % (pattern, e)
 
-    def look(node, where, text):
+
+def aside_tag(turn):
+    """What every hit in a turn set aside is marked with, so a wrong turn is not read as a finding"""
+    return " (erased)" if turn.aside and turn.aside.get("erased") else " (set aside)" if turn.aside else ""
+
+
+def texts_of(s, x):
+    """Every text under a node, in order, as (node, part, tag, text): each turn's words, what the agent wrote, each tool
+    call's input and output, what its subagent wrote and did (under that subagent's own calls' nodes), and the notes
+    put into the turn. `x` is what Session.find gives: a stretch's turns (or a session's), a turn, or one call."""
+    def call(c, tag):
+        yield c.node, "input", tag, json.dumps(c.args, ensure_ascii=False)
+        yield c.node, "output", tag, c.result
+        for kind, y in (s.sub(c).items if c.has_sub and s.sub(c) else []):
+            if kind == "text":
+                yield c.node, "subagent", tag, y
+            else:
+                yield from call(y, tag)
+
+    if isinstance(x, Call):
+        yield from call(x, aside_tag(x.turn) if isinstance(x.turn, Turn) else "")  # a subagent's call has its turn too
+        return
+    for turn in x if isinstance(x, list) else [x]:
+        tag = aside_tag(turn)
+        yield turn.node, turn.who, tag, turn.words
+        for kind, y in turn.items:
+            if kind == "text":
+                yield turn.node, "agent", tag, y
+            else:
+                yield from call(y, tag)
+        for _, words in turn.notes:
+            yield turn.node, "note", tag, words
+
+
+def search(s, pattern, most=50):
+    """The first match in each text of the session, with a little around it, each starting with its node and part.
+    A pattern that isn't a regular expression is searched for as plain text (pattern_rx says so)."""
+    rx, hits = pattern_rx(pattern)[0], []
+    for node, part, tag, text in texts_of(s, s.turns):
         m = rx.search(text or "")
         if m:
-            hits.append("%s %s%s: %s" % (node, where, tag[0], one_line(text[max(0, m.start() - 120):m.end() + 120], 300)))
-
-    def look_call(x):
-        look(x.node, "input", json.dumps(x.args, ensure_ascii=False))
-        look(x.node, "output", x.result)
-        for kind, y in (s.sub(x).items if x.has_sub and s.sub(x) else []):  # what its subagent wrote and did
-            if kind == "text":
-                look(x.node, "subagent", y)
-            else:
-                look_call(y)
-
-    for turn in s.turns:
-        tag[0] = " (erased)" if turn.aside and turn.aside.get("erased") else " (set aside)" if turn.aside else ""
-        look(turn.node, turn.who, turn.words)
-        for kind, x in turn.items:
-            if kind == "text":
-                look(turn.node, "agent", x)
-            else:
-                look_call(x)
-        for _, words in turn.notes:
-            look(turn.node, "note", words)
+            hits.append("%s %s%s: %s" % (node, part, tag, one_line(text[max(0, m.start() - 120):m.end() + 120], 300)))
     return hits[:most] + (["… and %d more" % (len(hits) - most)] if len(hits) > most else [])
+
+
+AROUND = 200  # characters `open --find` shows on each side of a match
+
+
+def find_in(s, node, pattern, around=AROUND, most=40):
+    """Every match under a node, each with `around` characters of its text on either side on one line, starting with
+    the node and part it is in (t12.3 output): the words around a match in a node too big to read whole, with no
+    pipe into grep. A match inside the text shown for the one before is counted there. None if there is no such
+    node."""
+    x = s.find(node)
+    if x is None:
+        return None
+    rx, note = pattern_rx(pattern)
+    around, places, matches = max(0, around), [], 0
+    for at, part, tag, text in texts_of(s, x):
+        text, spans = text or "", []
+        for m in rx.finditer(text):
+            if m.end() == m.start():  # an empty match says nothing
+                continue
+            if spans and m.end() <= spans[-1][1]:  # already in the text shown around the one before
+                spans[-1][2] += 1
+            else:  # so no place is longer than a match and `around` on each side, however close they come
+                spans.append([max(0, m.start() - around), min(len(text), m.end() + around), 1, m.start()])
+        for a, b, n, first in spans:
+            matches += n
+            places.append("%s %s%s, at %d of %d characters%s: %s%s%s" % (
+                at, part, tag, first, len(text), " (%d matches)" % n if n > 1 else "", "…" if a else "",
+                " ".join(text[a:b].split()), "…" if b < len(text) else ""))
+    if not places:
+        return "\n".join(filter(None, [note, "nothing in %s matches %r" % (node, pattern)]))
+    head = "%d match%s for %r in %s, %d characters around each:" % (
+        matches, "" if matches == 1 else "es", pattern, node, around)
+    more = ["… and %d more places: narrow the pattern, or look in one of the nodes above" % (len(places) - most)] \
+        if len(places) > most else []
+    return "\n".join(filter(None, [note, head])) + "\n" + "\n".join(places[:most] + more)
 
 
 def prime(s, tokens=8000):
     """The opening message for a new session, in about `tokens` tokens (None: every turn). Returns what fold does."""
     intro = ("You are picking up work from an earlier Claude Code session (%s, in %s). Its whole history is kept. What "
              "follows is a folded view of it: a map of its stretches of work, then its last turns word for word. When "
-             "something from the past matters, open the node it came from rather than guess:\n  %s open %s <node>\n"
+             "something from the past matters, open the node it came from rather than guess:\n"
+             "  %s open %s <node>   (add --find '<regex>' for only the words around each match in it)\n"
              "and search the whole history with:\n  %s search %s '<words or regex>'\n"
              "Files may have changed since, so read them fresh rather than trusting an old copy.\n\n"
              % (s.id[:8], short(s.cwd), ME, s.id[:8], ME, s.id[:8]))
@@ -957,7 +1017,8 @@ def fold_in_place(s, tokens, kept=False, said=()):
     intro = (FOLDED + " Nothing of it is lost and nothing was "
              "summarized: what follows is a map of its stretches of work, then %s word for word, each tool "
              "call folded to one line. %sThe session and its log are the same as before. When something from earlier "
-             "matters, open the node it came from rather than guess:\n  %s open %s <node>\n"
+             "matters, open the node it came from rather than guess:\n"
+             "  %s open %s <node>   (add --find '<regex>' for only the words around each match in it)\n"
              "and search the whole of it with:\n  %s search %s '<words or regex>'\n"
              "Files may have changed since they were read, so read them fresh. Then carry on from where %s the work.\n\n"
              % ("the turns up to its newest messages" if kept else "its last turns",
@@ -4822,7 +4883,12 @@ def main(argv):
     p = sub.add_parser("resume", parents=[lv, upto, prev])
     p.add_argument("session", nargs="?")
     p.add_argument("--dry-run", action="store_true", help="write the opening and print the command, but don't start")
-    sub.add_parser("open", parents=[upto, prev]).add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    p = sub.add_parser("open", parents=[upto, prev])
+    p.add_argument("args", nargs="+", metavar="[SESSION] NODE")
+    p.add_argument("--find", metavar="PATTERN", help="only every match in the node, each with the text around it and "
+                   "the node it's in: a word or regular expression, case-blind")
+    p.add_argument("--around", type=int, default=AROUND, metavar="N",
+                   help="with --find, how many characters to show on each side of a match (default %d)" % AROUND)
     p = sub.add_parser("export", parents=[upto, prev], help="the session's tree as JSON, for other tools (FORMAT.md)")
     p.add_argument("session", nargs="?")
     p.add_argument("--json", action="store_true", help="the only form there is; accepted so scripts can say so")
@@ -4999,7 +5065,7 @@ def main(argv):
                       "place: %s" % restart_line(r["session"]))
         return 0
     if a.verb == "search" and a.here:
-        print(search_here(os.getcwd(), a.args[-1]))
+        print("\n".join(filter(None, [pattern_rx(a.args[-1])[1], search_here(os.getcwd(), a.args[-1])])))
         return 0
     if a.verb == "mcp":
         mcp(sys.stdin, sys.stdout)
@@ -5214,7 +5280,8 @@ def main(argv):
             print("Its window held %dk tokens at the last reply: what reopening it cold reads in again."
                   % (s.window // 1000))
     elif a.verb == "search":
-        print(masked("\n".join(search(s, rest))) or "nothing matches")
+        note = pattern_rx(rest)[1]
+        print("\n".join(filter(None, [note, masked("\n".join(search(s, rest))) or "nothing matches"])))
     elif a.verb in ("pin", "unpin"):
         if s.find(rest) is None:
             sys.exit("no node %r: try e1 (a stretch of work), t1 (a turn) or t1.1 (a tool call)" % rest)
@@ -5237,7 +5304,7 @@ def main(argv):
         for i, ep in enumerate(s.episodes(), 1):
             print(episode_line(i, ep, titles.get(span(ep))))
     else:
-        out = open_node(s, rest)
+        out = find_in(s, rest, a.find, a.around) if a.find is not None else open_node(s, rest)
         if out is None:
             sys.exit("no node %r: try e1 (a stretch of work), t1 (a turn) or t1.1 (a tool call)" % rest)
         print(out)
@@ -5370,10 +5437,13 @@ MCP_TOOLS = [
          "pattern": {"type": "string", "description": "a word or regular expression"},
          "folder": {"type": "string", "description": "the project folder; the server's own folder if left out"}}}},
     {"name": "open", "description": "One part of a session, word for word: e3 a stretch of work, t12 a turn, t12.3 one tool "
-     "call with its full input and output.", "inputSchema": {"type": "object", "required": ["session", "node"],
-                                                             "properties": {
+     "call with its full input and output. With find, only every match in it, each with the text around it and the "
+     "node it's in, for a node too big to read whole.", "inputSchema": {
+         "type": "object", "required": ["session", "node"], "properties": {
          "session": {"type": "string", "description": "a session id, or its first 6 or more characters"},
-         "node": {"type": "string", "description": "e3, t12 or t12.3"}}}},
+         "node": {"type": "string", "description": "e3, t12 or t12.3"},
+         "find": {"type": "string", "description": "a word or regular expression, case-blind"},
+         "around": {"type": "integer", "description": "with find, characters shown on each side (default 200)"}}}},
     {"name": "show", "description": "A session folded: a map of its work, then its last turns word for word. The newest "
      "session in the folder if no session is given.", "inputSchema": {"type": "object", "properties": {
          "session": {"type": "string"}, "folder": {"type": "string"},
@@ -5395,9 +5465,12 @@ def mcp_call(name, args):
     if name == "recall":
         return recall(args.get("folder") or os.getcwd(), str(args.get("question") or ""))
     if name == "search":
-        return search_here(args.get("folder") or os.getcwd(), args["pattern"])
+        return "\n".join(filter(None, [pattern_rx(args["pattern"])[1],
+                                        search_here(args.get("folder") or os.getcwd(), args["pattern"])]))
     if name == "open":
-        out = open_node(Session(locate(session_id(args["session"]))), args["node"])
+        s = Session(locate(session_id(args["session"])))
+        out = find_in(s, args["node"], str(args["find"]), int(args.get("around") or AROUND)) \
+            if args.get("find") is not None else open_node(s, args["node"])
         if out is None:
             raise ValueError("no node %r: try e1 (a stretch of work), t1 (a turn) or t1.1 (a tool call)" % args["node"])
         return out
