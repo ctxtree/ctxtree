@@ -3,6 +3,20 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- **`ctxtree open <node> --find '<regex>'`: only the words around each match in a node.** A node too long to read
+  whole (a turn, a big tool output) was opened and piped into grep for the words around a match. In Claude Code,
+  `grep` is its own ugrep, which refuses a pattern like `.{0,140}renew.{0,140}` ("exceeds complexity limits"),
+  so the agent got an error instead of the words. Now `--find` gives every match under the node, each on one line
+  with 200 characters on either side (`--around N`) and the node and part it is in (`t282.5 output, at 2961 of
+  3750 characters`). It reaches the tool calls and subagents under a turn or stretch, and the MCP `open` tool
+  takes `find` and `around` too. A match already in the text shown for the one before is counted there, so a
+  dense pattern can't print one giant line. The fold's opening and the history skill name it.
+- **A pattern that isn't a regular expression no longer stops `search`.** `ctxtree search 'renew['` ended in a
+  traceback. Now it, `--find`, and the MCP tools say the pattern isn't a regular expression and search for it as
+  plain text.
+
 ## 0.3.9 (2026-12-15)
 
 - **A handoff sent to another machine is no longer read as this machine's.** Since runwatch names the session a
