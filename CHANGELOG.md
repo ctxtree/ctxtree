@@ -3,7 +3,7 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
-## Unreleased
+## 0.3.10 (2026-12-16)
 
 - **`ctxtree open <node> --find '<regex>'`: only the words around each match in a node.** A node too long to read
   whole (a turn, a big tool output) was opened and piped into grep for the words around a match. In Claude Code,
