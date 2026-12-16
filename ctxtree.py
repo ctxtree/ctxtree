@@ -991,7 +991,8 @@ def prime(s, tokens=8000):
     """The opening message for a new session, in about `tokens` tokens (None: every turn). Returns what fold does."""
     intro = ("You are picking up work from an earlier Claude Code session (%s, in %s). Its whole history is kept. What "
              "follows is a folded view of it: a map of its stretches of work, then its last turns word for word. When "
-             "something from the past matters, open the node it came from rather than guess:\n  %s open %s <node>   (add --find '<regex>' for only the words around each match in it)\n"
+             "something from the past matters, open the node it came from rather than guess:\n"
+             "  %s open %s <node>   (add --find '<regex>' for only the words around each match in it)\n"
              "and search the whole history with:\n  %s search %s '<words or regex>'\n"
              "Files may have changed since, so read them fresh rather than trusting an old copy.\n\n"
              % (s.id[:8], short(s.cwd), ME, s.id[:8], ME, s.id[:8]))
@@ -1016,7 +1017,8 @@ def fold_in_place(s, tokens, kept=False, said=()):
     intro = (FOLDED + " Nothing of it is lost and nothing was "
              "summarized: what follows is a map of its stretches of work, then %s word for word, each tool "
              "call folded to one line. %sThe session and its log are the same as before. When something from earlier "
-             "matters, open the node it came from rather than guess:\n  %s open %s <node>   (add --find '<regex>' for only the words around each match in it)\n"
+             "matters, open the node it came from rather than guess:\n"
+             "  %s open %s <node>   (add --find '<regex>' for only the words around each match in it)\n"
              "and search the whole of it with:\n  %s search %s '<words or regex>'\n"
              "Files may have changed since they were read, so read them fresh. Then carry on from where %s the work.\n\n"
              % ("the turns up to its newest messages" if kept else "its last turns",
