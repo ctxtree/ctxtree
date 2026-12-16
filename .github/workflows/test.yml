@@ -14,13 +14,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, python: "3.8" }
-          - { os: ubuntu-latest, python: "3.12" }
-          - { os: ubuntu-latest, python: "3.13" }
-          - { os: macos-latest, python: "3.12" }
-          - { os: windows-latest, python: "3.12" }
-    # Blacksmith's machines; the matrix keeps GitHub's names, so job names and conditions stay as they were
-    runs-on: ${{ fromJSON('{"ubuntu-latest":"blacksmith-2vcpu-ubuntu-2604","ubuntu-22.04":"blacksmith-2vcpu-ubuntu-2204","windows-latest":"blacksmith-2vcpu-windows-2025","macos-latest":"blacksmith-6vcpu-macos-latest"}')[matrix.os] }}
+          - { os: ubuntu-22.04, python: "3.8", runner: blacksmith-2vcpu-ubuntu-2204 }
+          - { os: ubuntu-latest, python: "3.12", runner: blacksmith-2vcpu-ubuntu-2604 }
+          - { os: ubuntu-latest, python: "3.13", runner: blacksmith-2vcpu-ubuntu-2604 }
+          - { os: macos-latest, python: "3.12", runner: blacksmith-6vcpu-macos-latest }
+          - { os: windows-latest, python: "3.12", runner: blacksmith-2vcpu-windows-2025 }
+    name: test (${{ matrix.os }}, ${{ matrix.python }})   # as GitHub names it, so the required checks keep their names
+    # Blacksmith's machines, each leg's named in the matrix (the release lane reads matrix.runner)
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -34,7 +35,7 @@ jobs:
   # and the same line. A build that fails is then seen on the pull request and not after the tag, where it would
   # leave a version that can't be published. The release lane checks that the two files match before it tags.
   build:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -46,7 +47,7 @@ jobs:
         run: python -m pip install build==1.6.1 && python -m build
   # the linter (bugs and security rules, set in pyproject.toml) and a search of the whole history for secrets
   lint:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
