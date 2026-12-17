@@ -3944,6 +3944,124 @@ class Agents(unittest.TestCase):
         self.assertIn("visibility timeout of 30 seconds", out.getvalue())
 
 
+class FirstRun(unittest.TestCase):
+    """What a stranger sees: `ctxtree` in a folder with no sessions points at the folders that have them, or says what
+    ctxtree does and the first step; `report` with nothing in its window says when the last use was"""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.home = os.path.abspath("/home/me")
+        env = mock.patch.dict(os.environ, dict({k: os.path.join(self.dir.name, k) for k in
+                                                ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")},
+                                               HOME=self.home, USERPROFILE=self.home))
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.root, self.codex = os.path.join(self.dir.name, "projects"), os.path.join(self.dir.name, "codex")
+        for name, value in (("ROOT", self.root), ("CODEX", self.codex), ("YOU", "ctxtree")):
+            p = mock.patch.object(ctxtree, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.new = os.path.join(self.home, "new")  # the empty folder it is run in
+        self.now = time.time()
+
+    def claude(self, folder, sid, days, words="x" * 3000):
+        where = os.path.join(self.root, ctxtree.folder_key(folder))
+        os.makedirs(where, exist_ok=True)
+        path = os.path.join(where, sid + ".jsonl")
+        write_session(path, [dict(human("fix the loader", 0), cwd=folder), dict(says("m1", words, 1), cwd=folder)])
+        os.utime(path, (self.now - days * 86400, self.now - days * 86400))
+        return path
+
+    def codex_session(self, folder, sid, days, source="cli"):
+        path = os.path.join(self.codex, "2026", "12", "05", "rollout-2026-12-05T10-00-00-%s.jsonl" % sid)
+        codex_log(path, sid, folder, "why does the retry storm happen?", "The queue's timeout.", source=source)
+        os.utime(path, (self.now - days * 86400, self.now - days * 86400))
+
+    def card(self):
+        from unittest import mock
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(ctxtree.os, "getcwd", lambda: self.new):
+            self.assertEqual(ctxtree.main([]), 0)  # nothing to show is no error
+        return out.getvalue()
+
+    def test_with_no_history_anywhere_it_says_what_ctxtree_does_and_the_first_step(self):
+        out = self.card()
+        lines = out.strip().split("\n")
+        self.assertTrue(lines[0].startswith("No Claude Code sessions for this folder yet, and no Claude Code or Codex "
+                                            "sessions on this machine"), out)
+        self.assertIn("folds a Claude Code session into a map that opens back to the exact words", out)
+        self.assertIn('ctxtree recall "<a question>" finds anything said or run', out)
+        self.assertIn("over MCP (ctxtree init says how to set that up)", out)
+        self.assertEqual(lines[-1], "First step: use Claude Code or Codex in this folder, then run ctxtree here again.")
+        self.assertTrue(3 <= len(lines) <= 6, out)
+        from unittest import mock
+        with mock.patch.object(ctxtree, "YOU", "npx ctxtree"):  # not installed: how to keep it
+            self.assertIn("To keep it installed: pipx install ctxtree", ctxtree.first_run(self.new))
+
+    def test_history_only_in_other_folders_lists_the_newest_five(self):
+        api = os.path.join(self.home, "api")
+        self.claude(api, "aaaa0001", 2)
+        self.claude(api, "aaaa0002", 3)
+        for i in range(4):
+            self.claude(os.path.join(self.home, "p%d" % i), "bbbb000%d" % i, 5 + i)
+        self.claude(os.path.join(self.home, "old"), "cccc0001", 40)
+        self.claude(os.path.join(self.home, "tiny"), "dddd0001", 1, words="ok")    # empty: not counted
+        self.codex_session(os.path.join(self.home, "site"), "019aaaaa-0000-0000-0000-000000000001", 0.2)
+        self.codex_session(os.path.join(self.home, "batch"), "019bbbbb-0000-0000-0000-000000000002", 0.1,
+                           source="exec")                                           # a program's run: not counted
+        self.codex_session(self.new, "019ccccc-0000-0000-0000-000000000003", 0.3)  # this folder's own
+        out = self.card()
+        lines = out.strip().split("\n")
+        self.assertEqual(lines[0], "No Claude Code sessions for this folder yet. Your newest sessions are in these folders:")
+        rows = [x.split()[0] for x in lines[1:-2]]
+        self.assertEqual(rows, ["~" + os.sep + x for x in ("site", "api", "p0", "p1", "p2")])  # five, newest first
+        self.assertIn("1 Codex session, last used", lines[1])
+        self.assertIn("2 sessions, last used 2 days ago", lines[2])
+        for gone in ("tiny", "batch", "old", "p3", "new"):
+            self.assertNotIn("~" + os.sep + gone, out)
+        self.assertEqual(lines[-2], 'This folder has 1 Codex session: ctxtree recall "<a question>" finds what was said '
+                                    'or run in it.')
+        self.assertTrue(lines[-1].startswith("Run ctxtree in one of those folders: where Claude Code ran"), out)
+
+    def test_a_codex_folder_counts_its_claude_code_sessions_too(self):
+        site = os.path.join(self.home, "site")
+        self.codex_session(site, "019aaaaa-0000-0000-0000-000000000001", 4)
+        self.claude(site, "eeee0001", 1)
+        [r] = ctxtree.elsewhere(self.new)
+        self.assertEqual((r["claude"], r["codex"]), (1, 1))
+        self.assertAlmostEqual(r["last"], self.now - 86400, delta=2)
+        self.assertIn("2 sessions, 1 of them Codex's, last used", ctxtree.first_run(self.new))
+
+    def test_report_with_only_older_use_says_when_and_the_flag_that_reaches_it(self):
+        where = os.path.join(self.root, ctxtree.folder_key(os.path.join(self.home, "api")))
+        os.makedirs(where)
+        path = os.path.join(where, "ffff0001.jsonl")
+        t = self.now - 20 * 86400 - 7200
+        rows = [{"type": "assistant", "timestamp": iso(t + 60 * i), "cwd": os.path.join(self.home, "api"),
+                 "message": {"id": "m%d" % i, "role": "assistant", "model": "claude-opus-5-5", "content": [],
+                             "usage": {"input_tokens": 10, "output_tokens": 100, "cache_read_input_tokens": 0,
+                                       "cache_creation_input_tokens": 50000}}} for i in range(3)]
+        with open(path, "w", newline="\n") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in rows))
+        os.utime(path, (t + 3600, t + 3600))
+        r = ctxtree.report(7, now=self.now)
+        said = ctxtree.say_report(r)
+        self.assertTrue(said.startswith("No Claude Code use in the last 7 days to report on. The last was "), said)
+        self.assertIn(", 20 days ago: ctxtree report --days 21 reaches it.", said)
+        self.assertGreater(ctxtree.report(21, now=self.now)["spend_usd"], 0)  # and it does
+        # use in the window that cost nothing it can price: no older use to point at
+        self.assertEqual(ctxtree.say_report(dict(r, last_use=self.now - 3600)),
+                         "No Claude Code use in the last 7 days to report on.")
+
+    def test_report_with_no_use_at_all_says_what_it_shows_and_the_first_step(self):
+        said = ctxtree.say_report(ctxtree.report(7, now=self.now))
+        self.assertEqual(said, "ctxtree report shows how often you went back to a cold Claude Code session and what "
+                               "that cost, but there is no Claude Code use on this machine yet: use Claude Code for a "
+                               "while, then run it again.")
+
+
 class ProjectFixture(unittest.TestCase):
     """What recall's search reaches in a made-up project's long session, public (tests/project_fixture.py): held to
     what it reaches today. A change to the ranking that reaches more raises REACHED; one that reaches fewer fails here."""
