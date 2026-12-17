@@ -20,9 +20,11 @@ Stop there unless they want a fresh session anyway. If it says `"compact": null`
   with. Tell the user the better way first: type `/restart`, once no command or agent is running here (`/tasks`
   shows them: Claude Code refuses to restart over one in the background, or stops it; if you started one that is no
   longer needed, stop it). It runs Claude Code again where it is and keeps this session. On a Claude Code without
-  `/restart`: `/exit`, then `claude --resume <this session's id>`. Either way it is the same session, in a Claude
-  Code that folds in place and whose `/clear` knows what it cleared. If they would rather not restart, go on with
-  the steps below: the fold still carries over.
+  `/restart`: `/exit`, then `claude --resume <this session's id>`, but only where status said `"resumes": true`.
+  Either way it is the same session, in a Claude Code that folds in place and whose `/clear` knows what it cleared.
+  `"resumes": false` means a resume of this session wouldn't come back as it was (an earlier fold left links it
+  can't follow): don't offer `/exit` and `claude --resume` then. If they would rather not restart, or can't, go on
+  with the steps below: the fold still carries over.
 - `"config-off"`: folding in place is not turned on (`ctxtree compact fold` turns it on; a running session takes it
   up when its next turn ends). Go on with the steps below.
 - `"not-ready"`: the plugin's hooks module has not said it is loaded here (a Claude Code too old to run one, or a
