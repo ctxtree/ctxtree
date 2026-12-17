@@ -647,6 +647,10 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         self.assertEqual([r["uuid"] for r in rows], ["c1", "c2"])
         self.assertEqual([(who, words) for _, who, _, words in said], [("you", "wait, the tray first")])
 
+    def test_a_fold_that_keeps_rows_has_them_mended_once_they_are_written(self):
+        self.assertTrue(self.ask()["keep"])
+        self.assertEqual(ctxtree.inplace("f01d0000")["mend"], os.path.getsize(self.path))  # its rows come after this
+
     def test_a_turn_set_aside_is_not_left_whole_in_the_window(self):
         rows = self.rows + [row(human("and the menu bar", 20), "c1"), row(says("m4", "The menu bar is done.", 21), "c2"),
                             row(human("then the settings pane", 30), "d1"), row(says("m5", "The settings pane is done.", 31), "d2")]
@@ -1466,6 +1470,169 @@ class Kept(unittest.TestCase):
         self.assertEqual(ctxtree.kept_list(), [])
         os.remove(self.path)
         self.assertIsNone(ctxtree.find_session("feed0000"))
+
+
+def uid(n):
+    return "00000000-0000-4000-8000-%012d" % n
+
+
+class FoldMend(unittest.TestCase):
+    """A fold in place's kept rows as Claude Code 2.1.340 writes them: a kept tool result's parentUuid and
+    sourceToolAssistantUUID name the call before the boundary, and kept replies have their originals' message ids.
+    fold_mend points each at the kept copy and gives each kept reply an id of its own, in place."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "f01d0001-0000.jsonl")
+        m1, m2 = "msg_01AbCdEfGhIjKlMnOpQrStUv", "msg_01ZyXwVuTsRqPoNmLkJiHgFe"
+
+        def at(e, n, parent):
+            return dict(e, uuid=uid(n), parentUuid=parent, sessionId="f01d0001-0000")
+        call, ok = use(m1, "toolu_1", "Bash", {"command": "make", "description": "Build"}, 2), result("toolu_1", "ok", 3)
+        self.before = [at(human("build it", 1), 1, None), at(call, 2, uid(1)),
+                       at(dict(ok, sourceToolAssistantUUID=uid(2)), 3, uid(2)), at(says(m2, "Built.", 4), 4, uid(3))]
+        self.fold = [{"type": "system", "subtype": "compact_boundary", "timestamp": ts(10), "uuid": uid(10),
+                      "parentUuid": None, "logicalParentUuid": uid(4)},
+                     at(human(ctxtree.FOLDED + " The map.", 10), 11, uid(10)),
+                     at(human("build it", 1), 12, uid(11)), at(call, 13, uid(12)),
+                     at(dict(ok, sourceToolAssistantUUID=uid(2)), 14, uid(2)),  # the stale link
+                     at(says(m2, "Built.", 4), 15, uid(14))]
+        self.next = [at(human("now ship it", 11), 16, uid(15))]
+        self.write(self.before + self.fold + self.next)
+
+    def write(self, rows, mode="w"):
+        with open(self.path, mode, encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in rows))
+
+    def rows(self):
+        with open(self.path, encoding="utf-8", newline="\n") as f:
+            return [json.loads(line) for line in f]
+
+    def test_each_kept_result_points_at_the_kept_call_and_each_kept_reply_has_an_id_of_its_own(self):
+        with open(self.path, "rb") as f:
+            was = f.read()
+        r = ctxtree.fold_mend(self.path)
+        self.assertEqual((r["links"], r["ids"], r["left"], r["boundary"], r["settled"]), (1, 2, 0, 5, True))
+        rows = self.rows()
+        self.assertEqual(rows[:5], json.loads(json.dumps(self.before + self.fold[:1])))  # before the boundary: as it was
+        self.assertEqual((rows[8]["parentUuid"], rows[8]["sourceToolAssistantUUID"]), (uid(13), uid(13)))
+        ids = [rows[i]["message"]["id"] for i in (7, 9)]
+        for old, new in zip(("msg_01AbCdEfGhIjKlMnOpQrStUv", "msg_01ZyXwVuTsRqPoNmLkJiHgFe"), ids):
+            self.assertEqual((len(new), new[:14]), (len(old), old[:14]))
+            self.assertNotEqual(new, old)
+        with open(self.path, "rb") as f:
+            now = f.read()
+        self.assertEqual(len(now), len(was))  # in place: the log keeps its size, and only those values changed
+        self.assertEqual(sum(a != b for a, b in zip(was, now)) <= 2 * 36 + 2 * 12, True)
+        self.assertEqual({k: v for k, v in ctxtree.fold_mend(self.path).items() if k in ("links", "ids")},
+                         {"links": 0, "ids": 0})  # a second time: nothing left to do
+
+    def test_every_row_of_a_kept_reply_gets_the_same_id(self):
+        m = "msg_01AbCdEfGhIjKlMnOpQrStUv"
+        two = [dict(says(m, "Building.", 2), uuid=uid(20), parentUuid=uid(11)),
+               dict(says(m, "Then testing.", 2), uuid=uid(21), parentUuid=uid(20))]
+        self.write(self.before + self.fold[:2] + two + [dict(self.next[0], parentUuid=uid(21))])
+        ctxtree.fold_mend(self.path)
+        rows = self.rows()
+        self.assertEqual(rows[6]["message"]["id"], rows[7]["message"]["id"])
+        self.assertNotEqual(rows[6]["message"]["id"], m)
+
+    def test_a_patch_while_rows_are_appended_leaves_every_appended_row_whole(self):
+        import threading
+        self.write(self.before + self.fold)
+        with open(self.path, "ab") as f:  # a row half written: not read, not touched
+            f.write(b'{"type": "user", "uuid": "' + uid(16).encode())
+        added = [dict(human("row %d" % i, 11), uuid=uid(100 + i), parentUuid=uid(99 + i)) for i in range(400)]
+        lines = [(json.dumps(e) + "\n").encode() for e in added]
+        lines[0] = b'", "timestamp": "%s"}\n' % ts(11).encode()  # the half row's end
+
+        def append():
+            for line in lines:
+                with open(self.path, "ab") as f:  # as Claude Code writes: appended, nothing else
+                    f.write(line)
+        t = threading.Thread(target=append)
+        t.start()
+        mended = 0
+        while t.is_alive() or not mended:
+            try:
+                mended += ctxtree.fold_mend(self.path)["links"]
+            except ValueError:
+                pass
+        t.join()
+        rows = self.rows()
+        self.assertEqual(mended, 1)
+        self.assertEqual((rows[8]["parentUuid"], rows[10]["uuid"]), (uid(13), uid(16)))
+        with open(self.path, "rb") as f:
+            self.assertTrue(f.read().endswith(b"".join(lines[1:])))  # every appended byte where it was written
+        self.assertEqual(len(rows), 10 + len(added))
+
+    def test_nothing_is_written_when_a_value_changed_after_it_was_read(self):
+        from unittest import mock
+        real, once = ctxtree.mend_id, []
+
+        def meddle(*a):  # another writer changes the stale link between the read and the write
+            if once:
+                return real(*a)
+            once.append(1)
+            with open(self.path, "r+b") as f:
+                data = f.read()
+                f.seek(data.rindex(b'"parentUuid": "%s"' % uid(2).encode()) + len('"parentUuid": "'))
+                f.write(uid(3).encode())
+            return real(*a)
+        with open(self.path, "rb") as f:
+            was = f.read()
+        with mock.patch.object(ctxtree, "mend_id", side_effect=meddle), self.assertRaises(ValueError):
+            ctxtree.fold_mend(self.path)
+        at = was.rindex(b'"parentUuid": "%s"' % uid(2).encode()) + len('"parentUuid": "')
+        with open(self.path, "rb") as f:  # the other writer's change, and none of fold_mend's
+            self.assertEqual(f.read(), was[:at] + uid(3).encode() + was[at + 36:])
+
+    def test_a_hook_after_a_fold_mends_it_and_stops_looking_once_its_rows_are_all_there(self):
+        from unittest import mock
+        self.write(self.before)
+        ctxtree.inplace_note("f01d0001", folded=1000, mend=os.path.getsize(self.path))  # as the fold notes it
+        stop = {"hook_event_name": "Stop", "transcript_path": self.path, "session_id": "f01d0001-0000"}
+        self.write(self.fold, "a")  # kept rows, and nothing yet after them: looked for again
+        with mock.patch.object(ctxtree, "fold_tip", return_value=None):
+            ctxtree.hook(stop, now=1010)
+            self.assertEqual(self.rows()[8]["parentUuid"], uid(13))
+            self.assertIn("mend", ctxtree.inplace("f01d0001"))
+            self.write(self.next, "a")
+            ctxtree.hook(stop, now=1020)
+            self.assertNotIn("mend", ctxtree.inplace("f01d0001"))
+
+    def test_a_compactions_start_hook_leaves_a_mender_to_wait_for_the_rows(self):
+        from unittest import mock
+        self.write(self.before)
+        ctxtree.inplace_note("f01d0001", folded=1000, mend=os.path.getsize(self.path))
+        event = {"hook_event_name": "SessionStart", "source": "compact", "transcript_path": self.path,
+                 "session_id": "f01d0001-0000"}
+        with mock.patch.object(ctxtree.subprocess, "Popen") as popen:
+            ctxtree.mend_due(event, 1001)
+        self.assertEqual(popen.call_args[0][0][-4:], ["mend", "--wait", str(ctxtree.MEND_WAIT), self.path])
+        self.write(self.fold + self.next, "a")  # what Claude Code writes next: the mender finds it
+        ctxtree.mend_wait(self.path, 5)
+        self.assertEqual((self.rows()[8]["parentUuid"], ctxtree.inplace("f01d0001").get("mend")), (uid(13), None))
+
+    def test_a_log_folded_before_this_is_mended_by_the_command(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ctxtree.main(["mend", self.path]), 0)
+        self.assertIn("1 tool result linked to the kept call, 2 kept replies given an id of their own", out.getvalue())
+        self.assertEqual(self.rows()[8]["parentUuid"], uid(13))
+
+    def test_a_summary_and_a_log_with_no_compaction_are_left_alone(self):
+        self.write(self.before)
+        self.assertIsNone(ctxtree.fold_mend(self.path))
+        summary = [self.fold[0], dict(human("Summary: built.", 10), uuid=uid(11), parentUuid=uid(10)),
+                   dict(self.next[0], parentUuid=uid(11))]
+        self.write(self.before + summary)
+        with open(self.path, "rb") as f:
+            was = f.read()
+        r = ctxtree.fold_mend(self.path)
+        self.assertEqual((r["links"], r["ids"], r["left"]), (0, 0, 0))
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), was)
 
 
 class ThePluginsHooksModule(unittest.TestCase):
