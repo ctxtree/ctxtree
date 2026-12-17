@@ -7,9 +7,10 @@ in again.
 npx ctxtree report     # nothing to install: what your cold sessions and your big windows cost you last week
 ```
 
-It reads Claude Code's logs on your own machine and sends nothing anywhere. In two small blind tests, an agent working
-from the folded view answered 49 of 50 questions about earlier work, at about a fifth of what resuming the old
-sessions cost; resuming answered 32. [Does it work?](#does-it-work) has the numbers.
+It reads Claude Code's logs on your own machine and sends nothing anywhere. It reads Codex CLI sessions too, and
+any agent reaches the history through `recall` over MCP ([Other agents](#other-agents)). In two small blind tests,
+an agent working from the folded view answered 49 of 50 questions about earlier work, at about a fifth of what
+resuming the old sessions cost; resuming answered 32. [Does it work?](#does-it-work) has the numbers.
 
 **Why going back costs so much.** Claude Code's prompt cache lasts an hour on a Claude subscription (five minutes on an
 API key). Come back to a long session after that, and its whole window is processed again: often hundreds of thousands
@@ -139,7 +140,7 @@ ctxtree sweep
 ```
 
 It finds questions an agent left unanswered, big sessions gone cold, commits not released, a package with no release
-path, and handoffs to or from this project (when runwatch is installed), numbered and grouped by whose each is: yours,
+path, and handoffs to or from this project (when a session watcher is installed), numbered and grouped by whose each is: yours,
 the agent's on your yes, or waiting on others. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it
 proposes what to do, you answer in one line (`all`, `1 3`, `skip`), it does its part and tells you yours.
 `ctxtree sweep clear 2 3` lets loose ends 2 and 3 go; they stay away until they change. `ctxtree sweep mute cooled`
@@ -159,7 +160,7 @@ go; one that left nothing says "nothing left open". A session with anything left
 whatever its age, and one you let go comes back only if it shows something it didn't show then. All of it is read on
 your machine, from the session's log and from git as your checkout last fetched it: nothing is asked of GitHub, so
 a pull request merged there reads as merged once you fetch. Where something can't be read (git doesn't answer, or
-runwatch doesn't), the line says what, and the session isn't let go by itself either.
+a session watcher doesn't), the line says what, and the session isn't let go by itself either.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
 `ctxtree sweep --due` says which of them need a sweep, and which can have one now. A sweep is due when a project has
 a loose end you or the agent can move that no sweep there has shown yet, or a handoff to another session that has
@@ -282,7 +283,7 @@ Under each session that has something wrong it says what, and what to type. It e
 ```
 a85ddcb6  ctxtree           ok      folds in place past 200k
           pid 4140201, began Dec 12 20:49, Claude Code 2.1.340  ·  hooks current  ·  start hook 2 hours ago, turn-end hook just now, module just now  ·  ctxtree 0.3.2
-e0301eb9  runwatch          NOT OK  a compaction summarizes (hooks-stale)
+e0301eb9  billing           NOT OK  a compaction summarizes (hooks-stale)
           pid 5865, began Dec 05 06:49, Claude Code 2.1.337  ·  hooks stale  ·  start hook not seen, turn-end hook not seen, module not seen  ·  ctxtree ?
           its Claude Code began before ctxtree's hooks last changed (Dec 12 20:27) and runs the ones it began with: /exit, then `claude --resume e0301eb9-…`
 ```
@@ -379,14 +380,14 @@ out another shape without the words, nothing is written. With the rows go the co
 - Claude Code's prompt history for that prompt, and what was pasted with it;
 - ctxtree's own index, titles, archive and opening (and what a version before 0.3.0 kept of the session: the
   fill's index and the bench's questions);
-- runwatch's own record of the session, where runwatch is installed (an optional session watcher: it keeps each
-  turn's last reply). `erase` asks it to forget the session (`runwatch forget`, runwatch 1.6.4 or later), and says so
+- the record of the session kept by a session watcher, where one is installed (runwatch, optional, keeps each
+  turn's last reply). `erase` asks it to forget the session, and says so
   when it could not.
 
 The session can still be resumed afterwards. Tried on Claude Code 2.1.340, on an interactive session with markers
 typed, pasted, printed by a command and handed to a subagent, erased both after the session was closed and while it
 was still open. Every line of the log stayed as long as it was. Of every file on the machine, a marker was left
-only in the one later turn the erase named (the agent's reply to the subagent's report); runwatch's record of the
+only in the one later turn the erase named (the agent's reply to the subagent's report); the session watcher's record of the
 session, which had held all four, was clear. The resumed session went on, still knowing what Claude Code had told
 it when it began. That trial found what 0.2.17 got wrong (see the changelog).
 
@@ -420,10 +421,10 @@ Then `[erased]` stands wherever the text stood, and every other word is as it wa
   and Claude Code's notes on a project: each copy is overwritten where it stands;
 - in ctxtree's own files: its openings, notes and titles lose it, its archives of kept sessions are packed again
   without it, and its index of a session is made again from the log;
-- in runwatch's record of each session that held it, which `runwatch forget` clears.
+- in an installed session watcher's record of each session that held it, which `erase` asks to forget.
 
 Other files that hold the text are named and never changed: the rest of `~/.claude` (file backups, shell snapshots,
-your settings), another agent's sessions, runwatch's files, the output of background commands, the shells'
+your settings), another agent's sessions, a session watcher's files, the output of background commands, the shells'
 histories. They are another tool's or your own. A folder there with more than 20,000 files is read only that far,
 and named. A row that holds the text in a field that names the row (its folder, its branch) keeps it, and is
 counted.
