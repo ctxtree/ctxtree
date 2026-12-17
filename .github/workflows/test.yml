@@ -22,6 +22,7 @@ jobs:
     name: test (${{ matrix.os }}, ${{ matrix.python }})   # as GitHub names it, so the required checks keep their names
     # Blacksmith's machines, each leg's named in the matrix (the release lane reads matrix.runner)
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -36,6 +37,7 @@ jobs:
   # leave a version that can't be published. The release lane checks that the two files match before it tags.
   build:
     runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,6 +50,7 @@ jobs:
   # the linter (bugs and security rules, set in pyproject.toml) and a search of the whole history for secrets
   lint:
     runs-on: blacksmith-2vcpu-ubuntu-2604
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
