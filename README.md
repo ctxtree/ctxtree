@@ -190,6 +190,7 @@ ctxtree status --json        # warm or cold, and what each way back costs, read 
 ctxtree health               # is ctxtree hooked up in each session Claude Code runs here now, and what to type if not
 ctxtree export              # the session's tree as JSON under its node ids, to build on (--full: tool output too)
 ctxtree check --all          # prove nothing is lost: every tool call and result opens to exactly what the log holds, subagents' too
+ctxtree mend <id>            # a session folded before 0.3.12: put its log right so `claude --resume` brings back the fold (--undo puts each byte back)
 ctxtree keep --all           # keep this folder's sessions past the day Claude Code deletes their logs: they still open by id
 ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices
 ctxtree mcp                  # recall, search, open, show and report as an MCP server, for any MCP client
