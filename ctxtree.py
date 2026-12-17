@@ -4591,6 +4591,82 @@ def here(cwd=None, agents=("claude",)):
                   reverse=True)
 
 
+def elsewhere(cwd=None, n=5):
+    """For a folder with no sessions yet: the other folders this machine's newest sessions ran in, Claude Code's and
+    Codex's, up to `n`, newest first, each {"folder", "claude", "codex", "last"}: how many sessions of each (empty ones
+    and programs' Codex runs left out, as `here` and recall do), and when the newest was written. Claude Code's are
+    read as the sweep reads every project, a folder looked up only for the newest projects; Codex's from its index."""
+    me = os.path.abspath(cwd or os.getcwd())
+    projects = {}  # a Claude Code project's directory -> its sessions, newest first
+    for p in reversed(recent_paths(None)):
+        if os.path.getsize(p) > 2000:
+            projects.setdefault(os.path.dirname(p), []).append(p)
+    projects.pop(os.path.join(ROOT, folder_key(me)), None)
+    rows = {}
+    for p, m in codex_index().items():
+        if m.get("machine") or not m.get("cwd") or same_folder(m["cwd"], me) or scratch(m["cwd"]) \
+                or not os.path.exists(p) or os.path.getsize(p) <= 2000:
+            continue
+        folder = os.path.abspath(m["cwd"])
+        r = rows.setdefault(os.path.normcase(folder), {"folder": folder, "claude": 0, "codex": 0, "last": 0})
+        r["codex"] += 1
+        r["last"] = max(r["last"], os.path.getmtime(p))
+    for r in rows.values():  # a Codex folder's Claude Code sessions, by the name Claude Code files them under
+        paths = projects.pop(os.path.join(ROOT, folder_key(r["folder"])), [])
+        r["claude"], r["last"] = len(paths), max([r["last"]] + [os.path.getmtime(p) for p in paths[:1]])
+    found = 0
+    for where, paths in sorted(projects.items(), key=lambda x: -os.path.getmtime(x[1][0])):
+        if found == n:  # the rest are older than these n
+            break
+        folder = project_folder(where, paths)
+        if folder and not scratch(folder) and os.path.normcase(os.path.abspath(folder)) not in rows:
+            rows[os.path.normcase(os.path.abspath(folder))] = {"folder": folder, "claude": len(paths), "codex": 0,
+                                                               "last": os.path.getmtime(paths[0])}
+            found += 1
+    return sorted(rows.values(), key=lambda r: -r["last"])[:n]
+
+
+def first_run(cwd=None, now=None):
+    """What `ctxtree` says in a folder with no Claude Code sessions: where this machine's sessions are, or, with none
+    anywhere, what ctxtree does and the first step"""
+    now, cwd = now or time.time(), os.path.abspath(cwd or os.getcwd())
+    mine, rows = here(cwd, ("codex",)), elsewhere(cwd)
+    out = ["No Claude Code sessions for this folder yet."]
+    codex_here = "This folder has %d Codex session%s: %s recall \"<a question>\" finds what was said or run in %s." % (
+        len(mine), "" if len(mine) == 1 else "s", YOU, "it" if len(mine) == 1 else "them")
+    if mine and not rows:
+        out.append(codex_here)
+    if rows:
+        out[0] += " Your newest sessions are in these folders:"
+        width = max(len(short(r["folder"], 50)) for r in rows)
+        for r in rows:
+            n = r["claude"] + r["codex"]
+            many = "%d session%s" % (n, "" if n == 1 else "s")
+            if not r["claude"]:
+                many = "%d Codex session%s" % (n, "" if n == 1 else "s")
+            elif r["codex"]:
+                many += ", %d of them Codex's" % r["codex"]
+            out.append("  %-*s  %s, last used %s" % (width, short(r["folder"], 50), many, ago(now - r["last"])))
+        if mine:
+            out.append(codex_here)
+        if any(r["codex"] for r in rows):
+            out.append("Run %s in one of those folders: where Claude Code ran, it says where the last session left "
+                       "off, and %s recall \"<a question>\" finds what either agent said or ran there." % (YOU, YOU))
+        else:
+            out.append("Run %s in one of those folders: it says where the last Claude Code session there left off, "
+                       "and the cheaper way back." % YOU)
+    elif not mine:
+        out = ["No Claude Code sessions for this folder yet, and no Claude Code or Codex sessions on this machine at all.",
+               "ctxtree reads their logs here and sends nothing anywhere. It folds a Claude Code session into a map "
+               "that opens back to the exact words, to pick it up from instead of its whole window or a compaction's "
+               "summary.",
+               "%s recall \"<a question>\" finds anything said or run in either agent's sessions, and any agent can "
+               "call recall over MCP (%s init says how to set that up)." % (YOU, YOU),
+               "First step: use Claude Code or Codex in this folder, then run %s here again.%s" % (
+                   YOU, "" if YOU == "ctxtree" else " To keep it installed: pipx install ctxtree")]
+    return "\n".join(out)
+
+
 def agent_of(path):
     """Which agent wrote a session's log: its source's name ("claude", "codex")"""
     return source_of(path).name
@@ -4843,7 +4919,9 @@ def the_session(named=None, previous=False, write=None, none_ok=False):
 
 
 def recent_paths(days, project=None):
-    since = time.time() - days * 86400
+    """Claude Code's session logs in every project, oldest first: those written in the last `days`, or all of them
+    (days None)"""
+    since = time.time() - days * 86400 if days is not None else 0
     return sorted((p for p in glob.glob(os.path.join(ROOT, "*", "*.jsonl"))
                    if os.path.getmtime(p) >= since and (not project or project in os.path.dirname(p))),
                   key=os.path.getmtime)
@@ -5250,7 +5328,7 @@ def main(argv):
         session = getattr(a, "session", None)
     if a.verb in (None, "card") and session is None and not here():
         # The card has nothing to say yet; that isn't an error (and /ctxtree:where would fail on one)
-        print("No Claude Code sessions for this folder yet. Run it in a folder where you've used Claude Code.")
+        print(first_run())
         return 0
     # the card and resume are about the session to go back to: inside a session, the one before it. Every other
     # command here shows or changes a session, and inside one means that one
@@ -5588,7 +5666,9 @@ def report(days=7, root=None, now=None, only=None):
     # whether agents look back: ctxtree search, open and show run per session, and when
     look = {"sessions": 0, "looked": 0, "lookups": 0, "by": dict.fromkeys(LOOK_VERBS, 0), "from_opening": 0,
             "from_opening_looked": 0, "compacted": 0, "compacted_looked": 0}
+    newest = None  # the last use at all, said when the window has none
     for path in glob.glob(os.path.join(only, "*.jsonl") if only else os.path.join(root, "*", "*.jsonl")):  # only: one folder's
+        newest = max(newest or 0, os.path.getmtime(path))
         if os.path.getmtime(path) < since:
             continue
         replies, order, folder, after_compact = {}, [], None, False
@@ -5675,12 +5755,21 @@ def report(days=7, root=None, now=None, only=None):
     sizes = sorted(carry.pop("sizes"))
     carry["median"] = sizes[len(sizes) // 2] if sizes else 0
     return {"days": days, "spend_usd": spend, "lapses": len(lapses), "lapse_usd": sum(x["usd"] for x in lapses),
-            "biggest": lapses[:3], "carry": carry, "looking": look}
+            "biggest": lapses[:3], "carry": carry, "looking": look, "now": now, "last_use": newest}
 
 
 def say_report(r):
     if not r["spend_usd"]:
-        return "No Claude Code use in the last %g days to report on." % r["days"]
+        last, now = r.get("last_use"), r.get("now") or time.time()
+        if not last:
+            return ("%s report shows how often you went back to a cold Claude Code session and what that cost, but "
+                    "there is no Claude Code use on this machine yet: use Claude Code for a while, then run it again."
+                    % YOU)
+        said = "No Claude Code use in the last %g days to report on." % r["days"]
+        if last >= now - r["days"] * 86400:
+            return said
+        return said + " The last was %s, %s: %s report --days %d reaches it." % (
+            stamp(last), ago(now - last), YOU, (now - last) // 86400 + 1)
     share = 100 * r["lapse_usd"] / r["spend_usd"]
     out = ["Last %g days, at list price (on a Claude plan, this is usage against your limits, not a bill):" % r["days"],
            "  Claude Code used about $%s of tokens." % format(round(r["spend_usd"]), ","),
@@ -6779,10 +6868,8 @@ def sweep_yard(days=14, now=None, root=None, handoffs=None, running=None):
                        key=os.path.getmtime, reverse=True)
         if not paths:
             continue
-        folder = next((tail(p)["cwd"] for p in paths if tail(p)["cwd"]), None)
-        if not folder or folder_key(os.path.abspath(folder)) != os.path.basename(where):
-            continue  # a folder whose sessions moved, or a name that doesn't map back: not a project here
-        if scratch(folder):
+        folder = project_folder(where, paths)
+        if not folder or scratch(folder):
             continue
         r = sweep(folder, days=days, now=now, root=root, handoffs=handoffs, running=running, quick=True)
         by = {w: len([x for x in r["leaves"] if x["who"] == w]) for w, _ in WHO}
@@ -6799,6 +6886,13 @@ def sweep_yard(days=14, now=None, root=None, handoffs=None, running=None):
     if root == ROOT:  # this machine's own yard: kept, so a session's start reads it rather than sweeping
         save_yard(y)
     return y
+
+
+def project_folder(where, paths):
+    """A Claude Code project's own folder, read from the newest of its sessions (`paths`, newest first) that names one;
+    None for a folder whose sessions moved, or a name that doesn't map back: not a project here"""
+    folder = next((c for c in (tail(p)["cwd"] for p in paths) if c), None)
+    return folder if folder and folder_key(os.path.abspath(folder)) == os.path.basename(where) else None
 
 
 def scratch(folder):
