@@ -3,6 +3,16 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.11 (2026-12-16)
+
+- **A first run with no history says where to go, or what ctxtree does.** `ctxtree` in a folder with no sessions
+  said only "No Claude Code sessions for this folder yet". It now lists the folders that have Claude Code or Codex
+  sessions, newest first, with how many and when each was last used. With no history anywhere, it says what ctxtree
+  does and the first step. `ctxtree report` with no use in its window says when the last use was and the `--days`
+  that reaches it; `report --json` gains `now` and `last_use`.
+- **The README's first screen says Codex sessions are read too**, and that any agent reaches the history through
+  `recall` over MCP. It names runwatch once, as an optional session watcher.
+
 ## 0.3.10 (2026-12-16)
 
 - **`ctxtree open <node> --find '<regex>'`: only the words around each match in a node.** A node too long to read
