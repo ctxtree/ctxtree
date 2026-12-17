@@ -316,6 +316,7 @@ class Session:
         began, cut = {}, None  # a turn by its first row's time and words; when the last compaction was
         own = {}  # what another agent's log says of itself
         early = []  # what hooks added before the first turn (a session's start): the first turn's notes
+        self.stale_links, after = 0, None  # rows since the last compaction whose parent is before it (stale_links)
 
         def begin(who, words, line_no, t):
             nonlocal cur, compacted
@@ -332,6 +333,10 @@ class Session:
                 continue
             self.cwd = self.cwd or e.get("cwd")
             kind, t = e.get("type"), when(e)
+            if kind == "system" and e.get("subtype") == "compact_boundary":
+                self.stale_links, after = 0, set()
+            if after is not None:
+                self.stale_links += stale_link(e, after)
             told = notice_of(e)
             for key in re.findall(r"<tool-use-id>([^<\s]+)</tool-use-id>", told) + \
                     ["task:" + x for x in re.findall(r"<task-id>([^<\s]+)</task-id>", told)]:
@@ -1257,6 +1262,77 @@ def left_by_fold(path):
     A reply the compaction kept is written again after it with its old time and its old window: not that one. So
     None too where the compaction's own time can't be read: a kept reply could not be told from a new one."""
     return last_compaction(path)[2]
+
+
+def stale_link(e, after):
+    """Whether a row since a log's last compaction names as its parent (parentUuid) a row other than one read since
+    then: one from before the compaction, or none in the log. `after`: the ids of the rows read since the compaction,
+    its own row first; this one's is added. Claude Code resumes a session from its newest row by following
+    parentUuid back, and a ctxtree fold leaves rows like this (the tool results it kept, written again with their
+    call's old row as parent): the walk from one leaves the fold for the history before it, or breaks off where that
+    history is not read. Either way the session doesn't come back as it was (2.1.340). Once a fold's kept rows link
+    to the row before them, a log has none of these, and the advice to resume comes back by itself."""
+    parent = e.get("parentUuid")
+    stale = bool(parent) and parent not in after
+    if e.get("uuid"):
+        after.add(e["uuid"])
+    return stale
+
+
+BOUNDARY = b'"compact_boundary"'  # as a row writes it, not as words quoted inside one (those are \"compact_boundary\")
+
+
+def last_compaction_at(f):
+    """Where a log's last compaction row begins (a byte offset into the open file `f`), read from the end; None where
+    it holds none. A subagent's own compaction is not the session's."""
+    f.seek(0, 2)
+    pos, buf = f.tell(), b""
+    while True:
+        at = buf.rfind(BOUNDARY)
+        if at >= 0:
+            start = buf.rfind(b"\n", 0, at) + 1
+            if start or not pos:  # its row begins in what is read
+                f.seek(pos + start)
+                try:
+                    e = json.loads(f.readline().decode("utf-8", "replace"))
+                except ValueError:
+                    e = None
+                if isinstance(e, dict) and e.get("type") == "system" and e.get("subtype") == "compact_boundary" \
+                        and not e.get("isSidechain"):
+                    return pos + start
+                buf = buf[:start]  # not one: look before it
+                continue
+        if not pos:
+            return None
+        keep = buf[:at + len(BOUNDARY)] if at >= 0 else buf[:len(BOUNDARY) - 1]  # a row, or a mark, cut at the chunk
+        step = min(1 << 20, pos)
+        pos -= step
+        f.seek(pos)
+        buf = f.read(step) + keep
+
+
+def stale_links(path):
+    """How many rows since a log's last compaction have a stale link (stale_link): where any do, a `claude --resume`
+    of the session doesn't bring back what it held, and the way back is a fresh start from its folded view. 0 for a
+    log with no compaction, or none since it can't be read. Read from the end, as far back as the last compaction:
+    Session counts the same as it reads a whole log (its `stale_links`)."""
+    stale, after = 0, set()
+    try:
+        with open(path, "rb") as f:
+            at = last_compaction_at(f)
+            if at is None:
+                return 0
+            f.seek(at)
+            for line in f:
+                try:
+                    e = json.loads(line.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and not e.get("isSidechain"):
+                    stale += stale_link(e, after)
+    except OSError:
+        return 0
+    return stale
 
 
 FOLD_GROWN = 20000  # tokens: a session folds by itself again only once it has grown this much past its last fold
@@ -2790,7 +2866,9 @@ def usd(amount):
 
 def ways_back(s, level, now=None, opening=None):
     """The two ways back to a session, and which is cheaper now: straight back (a re-read while the cache is warm, a
-    re-cache of the whole window once it has cooled) or a fresh start from the folded view."""
+    re-cache of the whole window once it has cooled) or a fresh start from the folded view. "resumes": whether a
+    `claude --resume` of it brings back what it held (not where its last fold left stale links: stale_link); the
+    prices and "back_first" say nothing of that, since switching to it where it is still open is going back too."""
     now = now or time.time()
     if opening is None:
         opening = len(prime(s, budget(level, s))[0]) // CHARS
@@ -2802,7 +2880,7 @@ def ways_back(s, level, now=None, opening=None):
     fresh_usd = fresh * write / 1e6 if write else None
     back_first = back_usd < fresh_usd if back_usd is not None and fresh_usd is not None else left > 0
     return {"warm_minutes": int(left // 60 + 1) if left > 0 else 0, "back_usd": back_usd, "fresh": fresh,
-            "fresh_usd": fresh_usd, "back_first": back_first}
+            "fresh_usd": fresh_usd, "back_first": back_first, "resumes": not s.stale_links}
 
 
 def card(s, level, running=None, named=False, before=False):
@@ -2832,6 +2910,11 @@ def card(s, level, running=None, named=False, before=False):
     w = ways_back(s, level, now, opening)
     if not s.window:
         out += ["", "  %s   start a new session from the folded view" % me("resume")]
+    elif not row and not w["resumes"]:  # open somewhere, it is fine as it runs: switching to it is going back
+        out += ["", "Start fresh from the folded view: about %dk tokens%s, with every word still reachable."
+                % (w["fresh"] // 1000, usd(w["fresh_usd"])),
+                "  " + me("resume"),
+                "Not `claude --resume`: since its last fold, a resume of it wouldn't come back as it was."]
     elif w["back_first"]:
         out += ["", "Cheaper now: go straight back while its cache is warm, about %d more minutes%s."
                 % (w["warm_minutes"], ": about $%.2f to re-read %dk tokens" % (w["back_usd"], s.window // 1000)
@@ -3153,7 +3236,10 @@ def status_of(path, level, now=None):
            # "fold": a compaction of this session (/compact) leaves its fold, not a summary: `compact = fold` is set
            # and the plugin's hooks module said it is loaded there. None: a compaction summarizes, as Claude Code's
            # do, and "compact_why" says what is in the way (folds_in_place)
-           "compact": None, "compact_why": None}
+           "compact": None, "compact_why": None,
+           # "resumes": whether a `claude --resume` of it brings back what it held: not where its last fold left
+           # stale links (stale_links), and then the way back is a fresh start from its folded view
+           "resumes": not stale_links(path)}
     folds, out["compact_why"] = folds_in_place(out["session"], now)
     out["compact"] = "fold" if folds else None
     # and the size past which it folds by itself at a turn's end there (None: only when a compaction comes)
@@ -3286,15 +3372,22 @@ def hooks_stale(pid, now=None):
     return loaded is not None and changed is not None and loaded < changed
 
 
-def restart_line(sid):
+def restart_line(sid, path=None):
     """What to type to have a session run in a Claude Code that reads today's hooks and plugins: /restart, which
     runs Claude Code again where it is and keeps the session (2.1.337, 2.1.340 and 2.1.346 have it); and for one
     without it, leaving and resuming the session by its whole id (never `claude -c`: that takes the folder's newest
     conversation, which may be another). It says to wait until nothing is running there, and where to see what
     is: Claude Code refuses a /restart while a command or agent runs in the background (2.1.340: "Wait for it to
-    finish or stop it in /tasks"), or stops it and says afterwards which (seen on 2.1.346)."""
+    finish or stop it in /tasks"), or stops it and says afterwards which (seen on 2.1.346). Where a resume of the
+    session wouldn't bring it back as it was (its log, `path`, found by id if not given, has stale links since its
+    last fold: stale_links), not that: a fresh start from its folded view in its place."""
+    path = path or find_session(sid)
+    without = "/exit, then `claude --resume %s`" % sid
+    if path and os.path.exists(path) and stale_links(path):
+        without = ("/exit, then `%s resume %s` to start fresh from its folded view (a `claude --resume` of it "
+                   "wouldn't come back as it was)" % (YOU, sid[:8]))
     return ("type `/restart` once nothing is running there (`/tasks` shows what is: Claude Code refuses to restart "
-            "over it, or stops it; on a Claude Code without `/restart`: /exit, then `claude --resume %s`)" % sid)
+            "over it, or stops it; on a Claude Code without `/restart`: %s)" % without)
 
 
 def process_of(sid):
@@ -3335,7 +3428,8 @@ def module_spoke(sid, pid):
 def folds_in_place(sid, now=None, pid=None):
     """Whether a compaction of a session leaves its fold, and what is in the way if not: (True, None), or (False,
     why). "config-off": `compact = fold` is not set. "hooks-stale": its Claude Code began before ctxtree's hooks last
-    changed, so the hooks module that folds is not the one it runs, or not loaded at all: /exit and `claude --resume`
+    changed, so the hooks module that folds is not the one it runs, or not loaded at all: /restart, or /exit and
+    `claude --resume` (where a resume brings it back as it was: restart_line)
     get it. "not-ready": the module has not said it is loaded there (a Claude Code that runs no hooks modules, or a
     session that has not started under one). The module says so at a session's start and at each turn's end, with
     its process where Claude Code names it. So a session taken up since by another Claude Code, where the module did
@@ -3458,7 +3552,7 @@ def health(sessions=(), pid=None, now=None):
     "folded", "folded_tokens": its last fold in place and about what that left;
     "problems": what is wrong, each fixed by what `ctxtree health` says beside it, and "ok": none.
       "not-running"     no Claude Code is known to run it (asked for by name)
-      "hooks-stale"     see "hooks": /restart, or /exit, then `claude --resume <id>`
+      "hooks-stale"     see "hooks": /restart, or /exit, then `claude --resume <id>` (restart_line)
       "update-waiting"  a newer ctxtree is on the machine and not switched on: "update", then restart each session
       "old-version"     its Claude Code runs an older ctxtree than the one switched on (by what its hooks say they
                         are, else because it last started before "updated"): the same
@@ -3525,7 +3619,8 @@ def health(sessions=(), pid=None, now=None):
 def health_said(r, now=None):
     """One session's health as `ctxtree health` prints it: what a compaction does there, a line of what is known of
     its Claude Code and of ctxtree's hooks in it, then a line for each thing wrong, with what to type"""
-    now, again = now or time.time(), restart_line(r["session"])
+    now = now or time.time()
+    again = restart_line(r["session"]) if {"hooks-stale", "old-version"} & set(r["problems"]) else ""
     restarted = bool(r["began"]) and (r["started"] or 0) > r["began"] + LISTED_SLACK  # in place, since it began
 
     def seen(t):
@@ -3579,7 +3674,7 @@ def stale_word(event, now):
                    "w", encoding="utf-8") as f:
         json.dump(dict(note, told=int(now)), f)
     lost = "it can't fold in place, and a /clear" if fold_compactions() else "a /clear"
-    again = restart_line(sid)
+    again = restart_line(sid, event.get("transcript_path"))
     return {"systemMessage": "ctxtree: this Claude Code %s, before ctxtree's hooks last changed (%s), and still "
                              "runs the hooks it started with: %s here may not carry a fold over. To run today's, %s."
                              % (began, stamp(changed), lost, again),
@@ -3587,7 +3682,7 @@ def stale_word(event, now):
                 "This Claude Code process %s, before ctxtree's hooks last changed (%s), and runs the hooks it "
                 "started with: %s in it may not carry a fold over (`ctxtree status --json` gives \"compact_why\": "
                 "\"hooks-stale\"). If the user asks to fold, compact or clear this session, tell them first to "
-                "%s: the session is the same one, in a Claude Code that runs today's hooks."
+                "%s: with `/restart` the session is the same one, in a Claude Code that runs today's hooks."
                 % (began, stamp(changed), lost, again))}}
 
 
@@ -3613,7 +3708,6 @@ def old_word(event, now):
     installs = plugin_installs()
     if not installs["installed"] or version_key(__version__) >= version_key(installs["newest"]):
         return None
-    again = restart_line(sid)
     if version_key(installs["installed"]) < version_key(installs["newest"]):
         keep = os.path.join(state_dir(), "update.json")
         try:
@@ -3626,7 +3720,7 @@ def old_word(event, now):
             return None
         with os.fdopen(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             json.dump({"newest": installs["newest"], "told": int(now)}, f)
-        update = "claude plugin update %s" % installs["name"]
+        update, again = "claude plugin update %s" % installs["name"], restart_line(sid, event.get("transcript_path"))
         return {"systemMessage": "ctxtree: ctxtree %s is on this machine and not switched on: this session runs %s. "
                                  "`%s` switches it on, for each Claude Code that starts after: here, %s."
                                  % (installs["newest"], __version__, update, again),
@@ -3641,11 +3735,12 @@ def old_word(event, now):
     with os.fdopen(os.open(os.path.join(state_dir(), "ran-%s.json" % pid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
                    "w", encoding="utf-8") as f:
         json.dump(dict(note, told=int(now)), f)
+    again = restart_line(sid, event.get("transcript_path"))  # its log is read only where it is said
     return {"systemMessage": "ctxtree: this Claude Code runs ctxtree %s, the version it started with, and %s is "
                              "switched on since. To run it, %s." % (__version__, installs["installed"], again),
             "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
                 "This Claude Code process runs ctxtree %s, the version it started with; %s is switched on since. If the "
-                "user asks to fold, compact or clear this session, tell them first to %s: the session is the same one, "
+                "user asks to fold, compact or clear this session, tell them first to %s: with `/restart` the session is the same one, "
                 "in a Claude Code that runs the newer ctxtree." % (__version__, installs["installed"], again))}}
 
 
@@ -4379,7 +4474,7 @@ def resume(s, tokens, dry=False, upto=None, level=None):
     if s.window and w["fresh_usd"] is not None and w["back_usd"] is not None:
         print("Starting fresh: about %dk tokens, $%.2f at list price, against $%.2f to go back%s." % (
             w["fresh"] // 1000, w["fresh_usd"], w["back_usd"],
-            " (it's still warm, so going back was the cheaper way)" if w["back_first"] else ""))
+            " (it's still warm, so going back was the cheaper way)" if w["back_first"] and w["resumes"] else ""))
     os.chdir(folder)
     if os.name == "nt":  # Windows has no exec: run Claude Code as a child, and end when it ends
         sys.exit(subprocess.call([shutil.which("claude"), ask]))
@@ -5131,7 +5226,7 @@ def main(argv):
             print("No %sClaude Code session in this folder to say anything about." % ("other " if a.previous else ""))
         if a.json:
             print(json.dumps(rows))
-        for r in rows if not a.json else []:
+        for r, p in zip(rows, paths) if not a.json else []:
             left = r["last"] + r["ttl"] - time.time()
             print("%s  %-16s  %s  window %dk%s" % (
                 r["session"][:8], os.path.basename(r["cwd"] or "?")[:16],
@@ -5140,7 +5235,7 @@ def main(argv):
                 if left <= 0 and r["cold_usd"] is not None and r["fresh_usd"] is not None else ""))
             if r["compact_why"] == "hooks-stale":
                 print("          its Claude Code started before ctxtree's hooks last changed, so it can't fold in "
-                      "place: %s" % restart_line(r["session"]))
+                      "place: %s" % restart_line(r["session"], p))
         return 0
     if a.verb == "search" and a.here:
         print("\n".join(filter(None, [pattern_rx(a.args[-1])[1], search_here(os.getcwd(), a.args[-1])])))

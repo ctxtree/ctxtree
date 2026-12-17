@@ -1511,6 +1511,101 @@ def iso(t):
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+class ResumeAfterAFold(unittest.TestCase):
+    """Claude Code resumes a session from its newest row by following parentUuid back. A fold can leave rows after
+    it that name a row from before it (a kept tool result, written again with its call's old row as parent), and a
+    resume of such a session doesn't come back as it was: wherever ctxtree would say `claude --resume`, it offers a
+    fresh start from the folded view instead. A session folded cleanly, or never folded, is told as before."""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        mock.patch.object(ctxtree, "YOU", "ctxtree").start()  # as when it's installed
+        self.addCleanup(mock.patch.stopall)
+
+    def log(self, sid, fold=None, filler=None):
+        """A session warm ten minutes ago, its window 500k. fold: None, "clean" (every row after the fold follows
+        one after it) or "stale" (the kept tool result names its call's row from before the fold). filler: the
+        bytes of a row written after the fold, to move where a read from the end cuts its chunks."""
+        t, rows = time.time() - 600, []
+
+        def add(e, at, parent=True):
+            e = dict(e, uuid="%s-r%d" % (sid, len(rows)), parentUuid=rows[-1]["uuid"] if rows and parent else None,
+                     timestamp=iso(t + at), sessionId=sid, cwd=APP)
+            rows.append(e)
+            return e
+
+        add(human("make the dock badge count the agents that need you", 0), -300)
+        call = add(use("m1", "u1", "Read", {"file_path": "/repo/badge.rs"}, 0), -290)
+        add(result("u1", "fn badge() {}", 0), -280)
+        add(says("m2", "Read it; changing it now.", 0), -270)
+        if fold:
+            add({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
+                 "logicalParentUuid": rows[-1]["uuid"], "compactMetadata": {"trigger": "manual"}}, -200, parent=False)
+            add(use("m1", "u1", "Read", {"file_path": "/repo/badge.rs"}, 0), -290)  # a kept row, written again
+            kept = add(result("u1", "fn badge() {}", 0), -280)
+            if fold == "stale":
+                kept["parentUuid"] = call["uuid"]
+            if filler:
+                row_ = add(says("m3", 'quoted, not a row: "compact_boundary" ', 0), -100)
+                row_["message"]["content"][0]["text"] += "x" * (filler - len(json.dumps(row_)) - 1)
+        add(human("ok", 0), -60)
+        reply = add(says("m4", "Done: the badge now counts agents that need you.", 0), -30)
+        reply["message"].update(model="claude-opus-5-5", usage={
+            "input_tokens": 0, "cache_read_input_tokens": 500000, "cache_creation_input_tokens": 0})
+        path = os.path.join(self.dir.name, sid + ".jsonl")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in rows))
+        return path
+
+    def test_a_session_whose_fold_left_stale_links_is_offered_a_fresh_start_not_a_resume(self):
+        path = self.log("aaaa1111", fold="stale")
+        s = ctxtree.Session(path)
+        self.assertEqual((s.stale_links, ctxtree.stale_links(path)), (1, 1))
+        said = ctxtree.card(s, "auto")
+        lines = said.splitlines()
+        lead = next(i for i, line in enumerate(lines) if line.startswith("Start fresh from the folded view"))
+        self.assertEqual(lines[lead + 1].strip(), "ctxtree resume")
+        self.assertIn("a resume of it wouldn't come back as it was", lines[lead + 2])
+        self.assertNotIn("claude --resume aaaa1111", said)
+        self.assertNotIn("go straight back", said)
+        running = {s.id: {"session": s.id, "state": "done", "reach": {"kind": "tmux", "target": "w:1"}}}
+        self.assertIn("switch to it in tmux session w", ctxtree.card(s, "auto", running))  # open: switching is fine
+        line = ctxtree.restart_line(s.id, path)
+        self.assertIn("`/restart`", line)
+        self.assertIn("/exit, then `ctxtree resume aaaa1111` to start fresh from its folded view", line)
+        self.assertNotIn("`claude --resume %s`" % s.id, line)
+        self.assertIs(ctxtree.status_of(path, "auto")["resumes"], False)
+
+    def test_a_session_folded_cleanly_or_never_is_told_to_resume_as_before(self):
+        for sid, fold in (("bbbb2222", "clean"), ("cccc3333", None)):
+            path = self.log(sid, fold=fold)
+            s = ctxtree.Session(path)
+            self.assertEqual((s.stale_links, ctxtree.stale_links(path)), (0, 0), fold)
+            said = ctxtree.card(s, "auto")
+            self.assertIn("Cheaper now: go straight back while its cache is warm", said)
+            self.assertIn("  claude --resume %s" % sid, said)
+            self.assertNotIn("wouldn't come back", said)
+            self.assertIn("/exit, then `claude --resume %s`)" % sid, ctxtree.restart_line(sid, path))
+            self.assertIs(ctxtree.status_of(path, "auto")["resumes"], True)
+
+    def test_the_read_from_the_end_counts_as_the_whole_read_wherever_its_chunks_are_cut(self):
+        # a chunk's edge in the compaction's row: at its start, inside it, inside its mark, at its end; and a row
+        # after it that quotes the mark in its words is not one
+        with open(self.log("dddd4444", fold="stale", filler=2000), "rb") as f:
+            data = f.read()
+        mark = data.index(b'"compact_boundary"')
+        start = data.rindex(b"\n", 0, mark) + 1
+        size, mark = data.index(b"\n", mark) + 1 - start, mark - start
+        for cut in (0, 1, mark + 3, size // 2, size - 1):
+            path = self.log("dddd4444", fold="stale", filler=2000 + start + cut + (1 << 20) - len(data))
+            self.assertEqual(os.path.getsize(path) - (1 << 20), start + cut)
+            self.assertEqual((ctxtree.stale_links(path), ctxtree.Session(path).stale_links), (1, 1), cut)
+            with open(path, "rb") as f:
+                self.assertEqual(ctxtree.last_compaction_at(f), start)
+
+
 class ForPeople(unittest.TestCase):
     """The defaults a person gets without choosing anything"""
 

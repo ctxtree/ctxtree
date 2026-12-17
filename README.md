@@ -269,7 +269,9 @@ may not know which session it cleared. ctxtree says so when a session is resumed
 Claude Code, at most once in six hours, with what to type: `/restart`, once nothing is running there (`/tasks`
 shows what is: Claude Code refuses to restart over a command or agent in the background, or stops it). That runs
 Claude Code again where it is and keeps the session. On a Claude Code without `/restart`: `/exit`, then
-`claude --resume <id>`. `ctxtree status` says it too. It knows by when the Claude Code last started and when the
+`claude --resume <id>`, unless a fold there left links a resume can't follow (`status --json` says
+`"resumes": false`): a resume of it wouldn't come back as it was, so ctxtree says `ctxtree resume <id>` in its place,
+a fresh start from its folded view, and the card does too. `ctxtree status` says it too. It knows by when the Claude Code last started and when the
 text of the plugin's `hooks.json` or `register.ts` last changed on this machine. When it last started is when its
 process began, or later, when it was restarted in place: `/restart` keeps the process, so the system's start time
 for it stays, and Claude Code's own record of the session holds the restart's. On Windows ctxtree can't read when a
