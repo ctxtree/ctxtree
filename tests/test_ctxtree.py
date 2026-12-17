@@ -1619,7 +1619,8 @@ class FoldMend(unittest.TestCase):
                  "session_id": "f01d0001-0000"}
         with mock.patch.object(ctxtree.subprocess, "Popen") as popen:
             ctxtree.mend_due(event, 1001)
-        self.assertEqual(popen.call_args[0][0][-4:], ["mend", "--wait", str(ctxtree.MEND_WAIT), self.path])
+        self.assertEqual(popen.call_args[0][0][-6:], ["mend", "--sid", "f01d0001-0000", "--wait", str(ctxtree.MEND_WAIT),
+                                                      self.path])
         self.write(self.fold + self.next, "a")  # what Claude Code writes next: the mender finds it
         ctxtree.mend_wait(self.path, 5)
         self.assertEqual((self.rows()[8]["parentUuid"], ctxtree.inplace("f01d0001").get("mend")), (uid(13), None))
@@ -1744,8 +1745,9 @@ class FoldMend(unittest.TestCase):
                  "session_id": "f01d0001-0000"}
         started, real = [], subprocess.Popen
 
-        def spawn(*a, **k):  # the real process, kept to wait for
+        def spawn(*a, **k):  # the real process, kept to wait for, and ended if a check fails before it ends
             started.append(real(*a, **k))
+            self.addCleanup(lambda p=started[-1]: p.poll() is None and (p.kill(), p.wait()))
             return started[-1]
         with mock.patch.object(ctxtree, "MEND_WAIT", 30), mock.patch.object(ctxtree.subprocess, "Popen", side_effect=spawn):
             ctxtree.mend_due(event, time.time())
@@ -1755,6 +1757,185 @@ class FoldMend(unittest.TestCase):
         started[0].wait(timeout=60)
         self.assertEqual((self.rows()[8]["parentUuid"], ctxtree.inplace("f01d0001").get("mend")), (uid(13), None))
         self.assertEqual(len(self.journal()), 4)
+
+    def two_rows(self):
+        """the fold's kept reply "Built." as two rows of one id, the way Claude Code writes a reply block by block"""
+        m = "msg_01ZyXwVuTsRqPoNmLkJiHgFe"
+        return [dict(says(m, "Built.", 4), uuid=uid(15), parentUuid=uid(14), sessionId="f01d0001-0000"),
+                dict(says(m, "All green.", 4), uuid=uid(17), parentUuid=uid(15), sessionId="f01d0001-0000")]
+
+    def whole_rows(self):
+        with open(self.path, "rb") as f:
+            return [json.loads(line) for line in f.read().split(b"\n")[:-1]]
+
+    def test_a_kept_reply_read_over_several_passes_keeps_one_id(self):
+        from unittest import mock
+        first, second = self.two_rows()
+        line = (json.dumps(second) + "\n").encode()
+        for journal in (True, False):  # and a mender with no journal to go by works out the same id
+            with self.subTest(journal=journal):
+                self.write(self.before + self.fold[:5] + [first])
+                with open(self.path, "ab") as f:
+                    f.write(line[:40])  # the reply's second row, half written when a pass reads
+                ctxtree.fold_mend(self.path)
+                fresh = self.whole_rows()[9]["message"]["id"]
+                self.assertNotEqual(fresh, first["message"]["id"])
+                with open(self.path, "ab") as f:  # the rest of it, then a row that quotes the fresh id
+                    f.write(line[40:] + (json.dumps(dict(human("grep found %s" % fresh, 11), uuid=uid(18),
+                                                         parentUuid=uid(17))) + "\n").encode())
+                with mock.patch.object(ctxtree, "mend_known", return_value={}) if not journal \
+                        else contextlib.nullcontext():
+                    self.assertEqual(ctxtree.fold_mend(self.path)["ids"], 1)
+                rows = self.whole_rows()
+                self.assertEqual([rows[i]["message"]["id"] for i in (9, 10)], [fresh, fresh])
+
+    def test_a_mend_in_two_passes_undone_and_made_again_writes_the_same_bytes(self):
+        first, second = self.two_rows()
+        whole = self.before + self.fold[:5] + [first, second, dict(self.next[0], parentUuid=uid(17))]
+        self.write(whole)
+        with open(self.path, "rb") as f:
+            was = f.read()
+        self.write(whole[:-2])
+        ctxtree.fold_mend(self.path)
+        self.write(whole[-2:], "a")
+        self.assertEqual(ctxtree.fold_mend(self.path)["ids"], 1)
+        with open(self.path, "rb") as f:
+            mended = f.read()
+        self.assertEqual(ctxtree.mend_undo(self.path), 5)  # a link and its source, the call's id, two rows' ids
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), was)
+        ctxtree.fold_mend(self.path)  # in one pass now
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), mended)
+
+    def test_ids_and_links_of_other_shapes_are_left_as_they_are(self):
+        call, ok, built = self.fold[3:6]
+        odd = [dict(call, message=dict(call["message"], id=[call["message"]["id"]])),  # an id that is a list
+               dict(ok, message=dict(ok["message"], content=[dict(ok["message"]["content"][0], tool_use_id=["toolu_1"])])),
+               dict(built, uuid=[uid(15)], message=dict(built["message"], id={"id": built["message"]["id"]})),
+               dict(says("msg_012", "Short.", 5), uuid=uid(18), parentUuid=uid(14))]  # an id too short to make anew
+        self.write(self.before + [dict(says("msg_012", "Short.", 5), uuid=uid(5), parentUuid=uid(4))] + self.fold[:3]
+                   + odd + self.next)
+        with open(self.path, "rb") as f:
+            was = f.read()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ctxtree.main(["mend", self.path]), 0)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), was)
+        for n in range(8):
+            self.assertIsNone(ctxtree.mend_id("m" * n, "salt", b""))
+        for n in range(8, 40):  # msg_bench_001 (a stand-in API's) is 13
+            fresh = ctxtree.mend_id("m" * n, "salt", b"")
+            self.assertEqual((len(fresh), fresh[:max(4, n - 12)]), (n, "m" * max(4, n - 12)))
+
+    def test_a_value_of_another_length_is_not_written(self):
+        with open(self.path, "rb") as f:
+            was = f.read()
+        at, m = was.index(b"msg_01AbCdEfGhIjKlMnOpQrStUv"), b"msg_01AbCdEfGhIjKlMnOpQrStUv"
+        with self.assertRaises(ValueError):
+            ctxtree.mend_write(self.path, [(at, m, m[:-1] + b"X"), (at, m, m + b"X")])
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), was)
+        self.assertFalse(os.path.exists(ctxtree.mend_journal()) and self.journal())
+
+    def test_a_second_fold_before_the_first_is_all_mended_hides_neither(self):
+        stop = {"hook_event_name": "Stop", "transcript_path": self.path, "session_id": "f01d0001-0000"}
+        self.write(self.before)
+        floor, folds = ctxtree.mend_floor(self.path, 1000)
+        self.assertEqual((floor, folds), (os.path.getsize(self.path), 1))
+        ctxtree.inplace_note("f01d0001", folded=1000, mend=floor, folds=folds)
+        self.write(self.fold, "a")  # the first fold's rows, and none after them yet: then the second fold's hook
+        self.assertEqual(ctxtree.mend_floor(self.path, 1010, ctxtree.inplace("f01d0001")["mend"]), (floor, 2))
+        ctxtree.inplace_note("f01d0001", folded=1010, mend=floor, folds=2)
+        self.write([dict(human("/compact", 10), uuid=uid(19), parentUuid=uid(15))], "a")  # after the first's rows
+        ctxtree.mend_due(stop, 1011)
+        self.assertEqual(self.rows()[8]["parentUuid"], uid(13))  # the first fold's rows are mended
+        self.assertEqual(ctxtree.inplace("f01d0001")["mend"], floor)  # and the second's still looked for
+        again = [dict(self.fold[0], uuid=uid(30), timestamp=ts(20)), dict(self.fold[1], uuid=uid(31), parentUuid=uid(30))]
+        again += [dict(e, uuid=uid(n), parentUuid=p) for e, n, p in zip(self.fold[2:], (32, 33, 34, 35),
+                                                                        (uid(31), uid(32), uid(2), uid(34)))]
+        self.write(again + [dict(self.next[0], uuid=uid(36), parentUuid=uid(35), timestamp=ts(21))], "a")
+        ctxtree.mend_due(stop, 1030)
+        rows = self.rows()
+        self.assertEqual((rows[15]["parentUuid"], rows[15]["sourceToolAssistantUUID"]), (uid(33), uid(33)))
+        self.assertNotIn("mend", ctxtree.inplace("f01d0001"))
+
+    def test_a_fold_whose_boundary_is_written_before_its_hook_reads_the_log_is_still_mended(self):
+        self.write(self.before + self.fold[:1])
+        b = ctxtree.when(self.fold[0])
+        self.assertEqual(ctxtree.mend_floor(self.path, b + 3600), (os.path.getsize(self.path), 1))  # an old one's
+        floor = sum(len(json.dumps(e)) + 1 for e in self.before)
+        self.assertEqual(ctxtree.mend_floor(self.path, b + 1), (floor, 1))  # written a moment ago: its own
+        ctxtree.inplace_note("f01d0001", folded=int(b) + 1, mend=floor, folds=1)
+        self.write(self.fold[1:] + self.next, "a")
+        ctxtree.mend_due({"hook_event_name": "Stop", "transcript_path": self.path, "session_id": "f01d0001-0000"}, b + 2)
+        self.assertEqual((self.rows()[8]["parentUuid"], ctxtree.inplace("f01d0001").get("mend")), (uid(13), None))
+
+    def test_the_mender_reads_the_note_of_the_session_it_is_told(self):
+        from unittest import mock
+        self.write(self.before)
+        sid = "5e55e55e-0000"  # not the log's name
+        ctxtree.inplace_note(sid, folded=int(time.time()), mend=os.path.getsize(self.path))
+        event = {"hook_event_name": "SessionStart", "source": "compact", "transcript_path": self.path, "session_id": sid}
+        with mock.patch.object(ctxtree.subprocess, "Popen") as popen:
+            ctxtree.mend_due(event, time.time())
+        cli = popen.call_args[0][0]
+        cli = cli[cli.index("mend"):]
+        self.assertEqual(cli, ["mend", "--sid", sid, "--wait", str(ctxtree.MEND_WAIT), self.path])
+        self.write(self.fold + self.next, "a")
+        cli[cli.index("--wait") + 1] = "5"
+        self.assertEqual(ctxtree.main(cli), 0)
+        self.assertEqual((self.rows()[8]["parentUuid"], ctxtree.inplace(sid).get("mend")), (uid(13), None))
+
+    def test_a_log_replaced_while_it_is_mended_is_not_said_to_be_mended(self):
+        from unittest import mock
+        with open(self.path, "rb") as f:
+            was = f.read()
+        other = os.path.join(self.dir.name, "other.jsonl")  # what the log's path names once it is replaced
+        with open(other, "wb") as f:
+            f.write(was)
+        real_note, real_stat, moved = ctxtree.mend_note, os.stat, []
+
+        def note(rows):  # the path moves to the other file after the journal is written, before the log is
+            real_note(rows)
+            moved.append(1)
+
+        def stat(p, *a, **k):  # as the path reads then (a rename over an open file: POSIX allows it, Windows doesn't)
+            return real_stat(other if moved and os.fspath(p) == self.path else p, *a, **k)
+        with mock.patch.object(ctxtree, "mend_note", side_effect=note), mock.patch.object(ctxtree.os, "stat", stat), \
+                self.assertRaises(ValueError):
+            ctxtree.fold_mend(self.path)
+        self.assertEqual(len([n for n in self.journal() if n.get("void")]), 4)
+        self.assertEqual(ctxtree.mend_undo(self.path), 0)  # nothing it wrote is said to be in the log: no place to check
+
+    def test_one_mender_at_a_time(self):
+        from unittest import mock
+        with open(self.path, "rb") as f:
+            was = f.read()
+        with mock.patch.object(ctxtree, "MEND_LOCK", 0.2), ctxtree.mend_lock():
+            with self.assertRaises(OSError):
+                ctxtree.fold_mend(self.path)
+            with self.assertRaises(OSError):
+                ctxtree.mend_undo(self.path)
+            self.assertEqual(ctxtree.fold_mend(self.path, write=False)["links"], 1)  # a read alone doesn't wait
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), was)
+        self.assertEqual(ctxtree.fold_mend(self.path)["links"], 1)  # once the other has let go
+
+    def test_every_row_of_a_kept_reply_takes_its_id_and_its_words_are_read_once(self):
+        m = "msg_01ZyXwVuTsRqPoNmLkJiHgFe"
+        bare = dict(says(m, "All green.", 4), uuid=uid(17), parentUuid=uid(15))
+        del bare["timestamp"]  # a copy with no time
+        newer = dict(says(m, "And tested.", 10), uuid=uid(18), parentUuid=uid(17))  # the reply goes on past the boundary
+        self.write(self.before + [dict(says(m, "All green.", 4), uuid=uid(5), parentUuid=uid(4))] + self.fold
+                   + [bare, newer, dict(self.next[0], parentUuid=uid(18))])
+        ctxtree.fold_mend(self.path)
+        ids = {e["message"]["id"] for e in self.rows()[6:] if e.get("type") == "assistant" and "Built." not in str(e)
+               and "make" not in str(e)} | {self.rows()[10]["message"]["id"]}
+        self.assertEqual(len(ids), 1)
+        self.assertNotIn(m, ids)
+        words = [w for t in ctxtree.Session(self.path).turns for kind, w in t.items if kind == "text"]
+        self.assertEqual([words.count(w) for w in ("Built.", "All green.", "And tested.")], [1, 1, 1])
 
     def test_a_summary_and_a_log_with_no_compaction_are_left_alone(self):
         self.write(self.before)

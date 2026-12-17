@@ -53,7 +53,7 @@ The level works like effort. auto, the default, holds the current task word for 
 8k and 24k tokens. Or pick low, medium, high, xhigh or max (about 2k, 8k, 24k, 64k tokens, or every turn), or a size
 such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
 """
-import argparse, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
+import argparse, contextlib, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
 
 __version__ = "0.3.11"
 from datetime import datetime
@@ -315,6 +315,7 @@ class Session:
         self._subs = None  # its subagents' logs, by the tool call that started each: found when first asked for
         calls, seen, compacted, cur = {}, set(), False, None
         said = set()  # the words of the replies read so far: a kept reply mended to an id of its own (fold_mend) has them
+        copied = set()  # the ids of kept replies' copies since the last compaction: a row of one with no time is one too
         # A message a compaction keeps whole can be written to the log again after it, under a new id and its old
         # time (a plugin's hook handing rows back does this). `began` and `cut` tell such a copy from a new row.
         began, cut = {}, None  # a turn by its first row's time and words; when the last compaction was
@@ -346,7 +347,7 @@ class Session:
                     ["task:" + x for x in re.findall(r"<task-id>([^<\s]+)</task-id>", told)]:
                 self.notices.setdefault(key, t)
             if kind == "system" and e.get("subtype") == "compact_boundary":
-                compacted, cut = True, t
+                compacted, cut, copied = True, t, set()
                 continue
             if kind == "attachment":
                 q, added = queued(e), hook_context(e)
@@ -403,7 +404,10 @@ class Session:
             if t:
                 cur.t1 = max(cur.t1 or t, t)
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
-            copy = bool(cut and t and t < cut)  # a kept reply, written again: its words and calls are in the tree
+            mid = message.get("id") if isinstance(message.get("id"), str) else None
+            copy = bool(cut and (t < cut if t else mid in copied))  # a kept reply, written again: its words and calls
+            if copy and mid:                                          # are in the tree
+                copied.add(mid)
             if copy:  # and its usage says what the window held before the compaction
                 usage = {}
             if usage and message.get("model") != "<synthetic>":  # tokens the window held at the last reply
@@ -1189,13 +1193,21 @@ def inplace_note(sid, **what):
 # It goes once Claude Code writes a fold's kept messages linked to the row before them, with ids of their own.
 MEND_FOR = 86400  # seconds: how long after a fold its rows are looked for, at each hook, before it is let go
 MEND_ID = re.compile(rb"[A-Za-z0-9_-]+")
+MEND_TAIL = 12  # the characters of a kept reply's id made fresh: the rest of it stays
+MEND_NEAR = 5  # seconds: a compaction row this close to a fold's hook is that fold's own
+MEND_LOCK = 5.0  # seconds a mender waits for another to finish (mend_lock)
 
 
 def mend_id(mid, salt, taken):
-    """An id for a kept reply: as long as its original, the same up to its last 12 characters, unused in what was read
-    of the log (`taken`: the rest is not read, and 12 characters of a hash meet an id there about once in 10^21), and
-    the same for every row of that reply and every process that works it out (from the boundary's uuid)"""
-    keep = max(4, len(mid) - 12)
+    """An id for a kept reply: as long as its original, the same up to its last 12 characters (or all but its first
+    4), and not in `taken` (what was read of the log before the fold's boundary: the rows after it are not looked in,
+    since a mend's own earlier writes are there, and 12 characters of a hash meet an id about once in 10^21). The same
+    for every row of that reply and every process that works it out (from the boundary's uuid), as long as `taken`
+    is; fold_mend takes the one the journal holds first (mend_known). None for an id with fewer than 4 characters to
+    make anew: one exactly as long can't be had."""
+    keep = max(4, len(mid) - MEND_TAIL)
+    if len(mid) - keep < 4:
+        return None
     for n in range(100):
         digest = hashlib.sha256(("%s %s %d" % (salt, mid, n)).encode("utf-8")).digest()
         tail = "".join("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"[b % 62] for b in digest)
@@ -1257,27 +1269,28 @@ def mend_originals(f, end, ids, oldest):
     return found, buf
 
 
-def fold_mend(path, write=True, since=0):
+def fold_mend(path, write=True, since=0, upto=None):
     """Put right, in place, the rows after a log's last compact_boundary that a fold in place kept (see above): each
     tool result whose parent is a row before the boundary is pointed at the row after it that holds its tool call,
     and each reply after it whose message.id a reply before it has is given an id of its own. Only the bytes of those
     values change, each for one exactly as long: nothing after them moves, the log's size stays, and Claude Code,
     which only ever appends to it, is not disturbed. Only whole lines are read; each value is read again just before
     it is written, and nothing is written unless all of them are still as they were read, and the journal has them
-    (mend_write).
+    (mend_write). One mender at a time, from its read to its write (mend_lock).
     What is read: from the end back to the last boundary (only as far back as `since`: a fold's start hook notes the
     log's size, and its boundary comes after it), then on to the end; and where the fold kept replies, back from the
-    boundary as far as their originals (mend_originals). Not the rest of the log.
-    Returns {"links": tool results pointed anew, "ids": replies given an id, "left": stale links it could not mend,
-    "at": the boundary's time, "offset": where it begins, "read": bytes read, "settled": whether a row Claude Code
-    wrote after the fold's kept rows is in the log (they are all there then)}; None where the log holds no
+    boundary as far as their originals (mend_originals). Not the rest of the log. With `upto`, the log is read as if it
+    ended there: an earlier fold's rows, the next fold's boundary beginning at `upto`.
+    Returns {"links": tool results pointed anew, "ids": rows of kept replies given an id, "left": stale links it could
+    not mend, "at": the boundary's time, "offset": where it begins, "read": bytes read, "settled": whether a row Claude
+    Code wrote after the fold's kept rows is in the log (they are all there then)}; None where the log holds no
     compaction (none past `since`)."""
-    with open(path, "rb") as f:
-        cut = last_compaction_at(f, since)
+    with mend_lock() if write else contextlib.nullcontext(), open(path, "rb") as f:
+        cut = last_compaction_at(f, since, upto)
         if cut is None:
             return None
         f.seek(cut)
-        data = f.read()
+        data = f.read() if upto is None else f.read(upto - cut)
         data = data[:data.rfind(b"\n") + 1]  # a row still being written is left alone
         if not data:
             return None
@@ -1296,124 +1309,211 @@ def fold_mend(path, write=True, since=0):
         kept = {m["id"] for i in copies for e in [rows[i][2]] for m in [e.get("message")]
                 if e.get("type") == "assistant" and isinstance(m, dict) and isinstance(m.get("id"), str)}
         dup, before = mend_originals(f, cut, kept, min(when(rows[i][2]) for i in copies)) if kept else (set(), b"")
-    after = {e.get("uuid") for _, _, e in rows if e.get("uuid")}
-    holds = {}  # tool_use id: the row after the boundary that holds that call
-    for _, _, e in rows:
-        content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
-        if e.get("type") == "assistant" and isinstance(content, list):
-            for x in content:
-                if isinstance(x, dict) and x.get("type") == "tool_use" and isinstance(x.get("id"), str):
-                    holds.setdefault(x["id"], e.get("uuid"))
-    fresh, patches, links, ids, left = {}, [], 0, 0, 0
-    for off, line, e in rows:
-        message = e.get("message") if isinstance(e.get("message"), dict) else {}
-        content, parent = message.get("content"), e.get("parentUuid")
-        if isinstance(parent, str) and parent not in after:
-            uses = [x.get("tool_use_id") for x in content if isinstance(x, dict) and x.get("type") == "tool_result"] \
-                if e.get("type") == "user" and isinstance(content, list) else []
-            to = holds.get(uses[0]) if uses else None
-            spans = []
-            if isinstance(to, str) and len(to) == len(parent) and to.isascii():
-                spans.append(mend_patch(line, e, "parentUuid", parent, to))
-                if spans[0] and e.get("sourceToolAssistantUUID") == parent:  # read in the line as mended so far
-                    a, b = spans[0]
-                    spans.append(mend_patch(line[:a] + to.encode("ascii") + line[b:], dict(e, parentUuid=to),
-                                            "sourceToolAssistantUUID", parent, to))
-            if spans and None not in spans:
-                patches += [(off + a, line[a:b], to.encode("ascii")) for a, b in spans]
-                links += 1
-            else:
-                left += 1
-        mid = message.get("id")
-        if e.get("type") != "assistant" or mid not in dup or not MEND_ID.fullmatch(mid.encode()):
-            continue
-        if mid not in fresh:
-            fresh[mid] = mend_id(mid, salt, before + data)
-        if fresh[mid]:
-            span = mend_patch(line, e, "id", mid, fresh[mid], inside="message")
-            if span:
-                patches.append((off + span[0], line[span[0]:span[1]], fresh[mid].encode("ascii")))
-                ids += 1
-    settled = bool(copies) and any(when(e) and when(e) >= b_at for _, _, e in rows[copies[-1] + 1:])
-    out = {"links": links, "ids": ids, "left": left, "at": b_at, "offset": cut, "read": len(data) + len(before),
-           "settled": settled}
-    if write and patches:
-        mend_write(path, patches)
+        after = {e["uuid"] for _, _, e in rows if isinstance(e.get("uuid"), str)}
+        holds = {}  # tool_use id: the row after the boundary that holds that call
+        for _, _, e in rows:
+            content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
+            if e.get("type") == "assistant" and isinstance(content, list):
+                for x in content:
+                    if isinstance(x, dict) and x.get("type") == "tool_use" and isinstance(x.get("id"), str):
+                        holds.setdefault(x["id"], e.get("uuid"))
+        # One original id, one fresh id: what a mend before this one wrote for a kept reply (one pass may read only its
+        # first rows, while Claude Code is still writing them), or else what mend_id works out from the boundary.
+        fresh, patches, links, ids, left = mend_known(path, cut, upto, dup) if dup else {}, [], 0, 0, 0
+        for off, line, e in rows:
+            message = e.get("message") if isinstance(e.get("message"), dict) else {}
+            content, parent = message.get("content"), e.get("parentUuid")
+            if isinstance(parent, str) and parent not in after:
+                uses = [x.get("tool_use_id") for x in content if isinstance(x, dict) and x.get("type") == "tool_result"] \
+                    if e.get("type") == "user" and isinstance(content, list) else []
+                to = holds.get(uses[0]) if uses and isinstance(uses[0], str) else None
+                spans = []
+                if isinstance(to, str) and len(to) == len(parent) and to.isascii():
+                    spans.append(mend_patch(line, e, "parentUuid", parent, to))
+                    if spans[0] and e.get("sourceToolAssistantUUID") == parent:  # read in the line as mended so far
+                        a, b = spans[0]
+                        spans.append(mend_patch(line[:a] + to.encode("ascii") + line[b:], dict(e, parentUuid=to),
+                                                "sourceToolAssistantUUID", parent, to))
+                if spans and all(s and s[1] - s[0] == len(to) for s in spans):  # the same bytes long, or none of it
+                    patches += [(off + a, line[a:b], to.encode("ascii")) for a, b in spans]
+                    links += 1
+                else:
+                    left += 1
+            # Every row of a kept reply after the boundary takes the one id: its copies (rows timed before the
+            # boundary), and any newer row of the same reply, which a resume would otherwise read as another one.
+            mid = message.get("id")
+            if e.get("type") != "assistant" or not isinstance(mid, str) or mid not in dup:
+                continue
+            if mid not in fresh:
+                fresh[mid] = mend_id(mid, salt, before) if MEND_ID.fullmatch(mid.encode("utf-8")) else None
+            if fresh[mid]:
+                span = mend_patch(line, e, "id", mid, fresh[mid], inside="message")
+                if span and span[1] - span[0] == len(fresh[mid]):
+                    patches.append((off + span[0], line[span[0]:span[1]], fresh[mid].encode("ascii")))
+                    ids += 1
+        settled = bool(copies) and any(when(e) and when(e) >= b_at for _, _, e in rows[copies[-1] + 1:])
+        out = {"links": links, "ids": ids, "left": left, "at": b_at, "offset": cut, "read": len(data) + len(before),
+               "settled": settled}
+        if write and patches:
+            mend_write(path, patches)
     return out
 
 
 def mend_journal():
     """Every value ctxtree has written into a Claude Code log (fold_mend, mend_undo), one JSON row each: {"t": when,
     "log": the log, "at": its byte offset there, "old": the bytes it overwrote, "new": the bytes it wrote (both as
-    latin-1 text: byte for byte), "undo": true for a mend undone}. `ctxtree mend --undo` puts the old bytes back."""
+    latin-1 text: byte for byte), "undo": true for a mend undone}; and {"t", "log", "at", "void": true} where what was
+    written went to a file the log's path no longer named (mend_write). `ctxtree mend --undo` puts the old bytes back."""
     return os.path.join(state_dir(), "mend-journal.jsonl")
+
+
+def mend_records(path):
+    """The journal's rows for one log, in the order written; those it can't read are left out"""
+    log, out = os.path.realpath(path), []
+    try:
+        with open(mend_journal(), encoding="utf-8") as j:
+            lines = j.read().splitlines()
+    except OSError:
+        return out
+    needle = json.dumps(log)  # as each row writes it: rows of other logs aren't parsed
+    for line in lines:
+        if needle not in line:
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("log") == log and isinstance(r.get("at"), int) and (r.get("void") or (
+                isinstance(r.get("old"), str) and isinstance(r.get("new"), str))):
+            out.append(r)
+    return out
+
+
+def mend_known(path, cut, upto, ids):
+    """The fresh id a mend wrote for each kept reply's id in `ids` among one fold's rows (from byte `cut` to `upto`, or
+    to the end), as the journal has it"""
+    out = {}
+    for r in mend_records(path):
+        if not r.get("undo") and not r.get("void") and cut <= r["at"] < (upto if upto is not None else float("inf")) \
+                and r["old"] in ids and len(r["new"]) == len(r["old"]) and MEND_ID.fullmatch(r["new"].encode("utf-8")):
+            out.setdefault(r["old"], r["new"])
+    return out
+
+
+def mend_note(rows):
+    """Add rows to the journal, on disk before it returns: nothing it could not record is written in a log"""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)  # no CRLF on Windows
+    with os.fdopen(os.open(mend_journal(), flags, 0o600), "ab") as j:
+        j.write("".join(json.dumps(r) + "\n" for r in rows).encode("ascii"))
+        j.flush()
+        os.fsync(j.fileno())
+
+
+@contextlib.contextmanager
+def mend_lock(wait=None):
+    """One mender at a time on this machine (a hook's, the one a fold leaves waiting, the command's), from its read of a
+    log to its write: a lock on a file in the state folder, which the system lets go however its holder ends. flock
+    on Linux and macOS; msvcrt.locking on Windows (a byte of the file, past its end as it is empty). OSError where
+    another holds it past `wait` seconds (MEND_LOCK): a mend is quick, and the next hook mends instead."""
+    fd, locked = os.open(os.path.join(state_dir(), "mend.lock"), os.O_RDWR | os.O_CREAT, 0o600), False
+    try:
+        end = time.time() + (MEND_LOCK if wait is None else wait)
+        while not locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError:
+                if time.time() >= end:
+                    raise
+                time.sleep(0.05)
+        yield
+    finally:
+        if locked and os.name == "nt":  # let go now, not when Windows gets to it after the close
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        os.close(fd)  # and with it flock's lock
 
 
 def mend_write(path, patches, undo=False):
     """Write each (offset, old bytes, new bytes) of `patches` into a log, in place, once every old one still reads
-    there, and once the journal holds them all, on disk: nothing it could not record first is written"""
+    there, each new one is as long as its old one, and the journal holds them all, on disk: nothing it could not record
+    first is written. The file written is the one the path names, before and after: where the path was moved to
+    another file meanwhile, the journal says that what was written is not in the log (ValueError)."""
+    if any(len(new) != len(old) for _, old, new in patches):
+        raise ValueError("left as it was: a mend of %s would have changed its size" % short(path, 80))
     log = os.path.realpath(path)
     with open(path, "r+b") as f:  # not "a" and not "w": nothing is appended, nothing cut
+
+        def same():
+            try:
+                return os.path.samestat(os.fstat(f.fileno()), os.stat(path))
+            except OSError:
+                return False
         for at, old, _ in patches:
             f.seek(at)
             if f.read(len(old)) != old:
                 raise ValueError("left as it was: %s changed while it was being read" % short(path, 80))
+        if not same():
+            raise ValueError("left as it was: %s was replaced while it was being read" % short(path, 80))
         t = round(time.time(), 3)
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)  # no CRLF on Windows
-        with os.fdopen(os.open(mend_journal(), flags, 0o600), "ab") as j:
-            j.write("".join(json.dumps(dict({"t": t, "log": log, "at": at, "old": old.decode("latin-1"),
-                                             "new": new.decode("latin-1")}, **({"undo": True} if undo else {}))) + "\n"
-                            for at, old, new in patches).encode("ascii"))
-            j.flush()
-            os.fsync(j.fileno())
+        mend_note([dict({"t": t, "log": log, "at": at, "old": old.decode("latin-1"), "new": new.decode("latin-1")},
+                        **({"undo": True} if undo else {})) for at, old, new in patches])
         for at, _, new in patches:
             f.seek(at)
             f.write(new)
+        f.flush()
+        if not same():
+            mend_note([{"t": t, "log": log, "at": at, "void": True} for at, _, _ in patches])
+            raise ValueError("%s was replaced while it was being mended: what was written went to the file it replaced, "
+                             "and the journal says so" % short(path, 80))
 
 
 def mend_undo(path, write=True):
     """Put back, in a log, the bytes each mend overwrote there (the journal's latest record for each place): where
     the bytes it wrote still read, with the same checks as a mend, and journaled the same way. A place that reads as
     it did before the mend already is left; one that reads as neither leaves the whole log as it is (ValueError).
-    Returns how many values are put back."""
-    log, last = os.path.realpath(path), {}
-    try:
-        with open(mend_journal(), encoding="utf-8") as j:
-            for line in j:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(r, dict) and r.get("log") == log and not r.get("undo") and isinstance(r.get("at"), int):
-                    last[r["at"]] = r
-    except OSError:
-        pass
-    patches = []
-    with open(path, "rb") as f:
-        for at, r in sorted(last.items()):
-            old, new = r["old"].encode("latin-1"), r["new"].encode("latin-1")
-            f.seek(at)
-            here = f.read(len(new))
-            if here == new:
-                patches.append((at, new, old))
-            elif here != old:
-                raise ValueError("left as it was: %s holds something else at byte %d than what a mend wrote there "
-                                 "or found" % (short(path, 80), at))
-    if write and patches:
-        mend_write(path, patches, undo=True)
+    A place whose write the journal says went to another file is not looked at. Returns how many values are put back."""
+    with mend_lock() if write else contextlib.nullcontext():
+        last = {}
+        for r in mend_records(path):
+            if r.get("void"):
+                last.pop(r["at"], None)
+            elif not r.get("undo"):
+                last[r["at"]] = r
+        patches = []
+        with open(path, "rb") as f:
+            for at, r in sorted(last.items()):
+                old, new = r["old"].encode("latin-1"), r["new"].encode("latin-1")
+                f.seek(at)
+                here = f.read(len(new))
+                if here == new:
+                    patches.append((at, new, old))
+                elif here != old:
+                    raise ValueError("left as it was: %s holds something else at byte %d than what a mend wrote there "
+                                     "or found" % (short(path, 80), at))
+        if write and patches:
+            mend_write(path, patches, undo=True)
     return len(patches)
 
 
 MEND_WAIT = 60  # seconds a mender started at a compaction's start hook waits for the fold's rows
 
 
-def mend_later(path):
+def mend_later(path, sid):
     """Start a mender of its own (`mend --wait`) that outlives the hook starting it. On POSIX, in a session of its own.
     On Windows, a detached process with no console and a process group of its own, and out of the job its parent is
     in where that job lets it go: libuv's, which Claude Code's hooks run in, lets a hook's own children go by
     themselves; one that lets none go (OSError) ends the mender with it, and the next hook mends instead. Its folder
-    is the home folder: on Windows a process's folder can't be deleted, and no project's is held by it."""
-    cmd = [sys.executable, os.path.abspath(__file__), "mend", "--wait", str(MEND_WAIT), path]
+    is the home folder: on Windows a process's folder can't be deleted, and no project's is held by it. It is told the
+    session whose note it reads, not left to work it out from the log's name."""
+    cmd = [sys.executable, os.path.abspath(__file__), "mend", "--sid", sid, "--wait", str(MEND_WAIT), path]
     how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
            "cwd": os.path.expanduser("~")}
     if os.name != "nt":
@@ -1425,29 +1525,63 @@ def mend_later(path):
         return subprocess.Popen(cmd, creationflags=flags, **how)
 
 
+def mend_floor(path, now, was=None):
+    """Where a fold's rows will begin in its log, as its hook finds it, and how many compactions the log will hold from
+    there once the fold's own boundary is written (mend_due mends each, and waits for that many): the log's end, and
+    1. Where Claude Code wrote the boundary before asking (a compaction row in the log's last 64 KB written in the last
+    moments, MEND_NEAR), where that row begins. And no later than `was`, an earlier fold's floor still noted (its
+    rows not yet all mended): a second fold doesn't hide the first."""
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        floor, folds = size, 1
+        at = last_compaction_at(f, max(0, size - (1 << 16)))
+        if at is not None:
+            f.seek(at)
+            t = when(json.loads(f.readline().decode("utf-8", "replace")))  # last_compaction_at read it as a row
+            if t and abs(now - t) <= MEND_NEAR:
+                floor, folds = at, 0  # it is in the log already: counted with the rest
+        if isinstance(was, int) and not isinstance(was, bool) and was < floor:
+            floor = was
+        upto = size
+        while True:
+            at = last_compaction_at(f, floor, upto)
+            if at is None:
+                return floor, folds
+            folds, upto = folds + 1, at
+
+
 def mend_due(event, now):
     """At any of ctxtree's hooks after a fold in place: its kept rows mended (fold_mend) once the log holds them, and
     looked for again at the next hook until a row written after them shows they are all there. A compaction's own
     start hook runs before Claude Code writes the fold's rows, and after a /compact no hook of ctxtree's may run
     again before the session is left (to be resumed): from there a mender of its own waits for them (`mend --wait`).
-    Only the log from where the fold noted its rows would begin is read for its boundary."""
+    Only the log from where the fold noted its rows would begin is read (mend_floor): each fold there is mended, the
+    newest first, and they are all there once that many folds are and the newest's rows are."""
     path = str(event.get("transcript_path") or "")
     sid = str(event.get("session_id") or os.path.basename(path)[:-len(".jsonl")])
     note = inplace(sid) if sid else {}
-    start, folded = note.get("mend"), note.get("folded") or 0
+    start, folds, folded = note.get("mend"), note.get("folds"), note.get("folded")
+    folds, folded = folds if isinstance(folds, int) else 1, folded if isinstance(folded, (int, float)) else 0
     if not isinstance(start, int) or not os.path.isfile(path):
         return None
-    r = fold_mend(path, since=start)
-    if (r and r["settled"]) or now - folded > MEND_FOR:
-        inplace_note(sid, mend=None)
+    found, upto = [], None
+    while True:
+        m = fold_mend(path, since=start, upto=upto)
+        if m is None:
+            break
+        found.append(m)
+        upto = m["offset"]
+    r = found[0] if found else None
+    if (r and r["settled"] and len(found) >= folds) or now - folded > MEND_FOR:
+        inplace_note(sid, mend=None, folds=None)
     elif event.get("hook_event_name") == "SessionStart" and event.get("source") == "compact":
-        mend_later(path)
+        mend_later(path, sid)
     return r
 
 
-def mend_wait(path, seconds, now=None):
+def mend_wait(path, seconds, sid=None, now=None):
     """Until a fold's rows are mended (its note says so) or `seconds` are up: mend_due each time the log grows"""
-    sid, size, end = os.path.basename(path)[:-len(".jsonl")], -1, (now or time.time()) + seconds
+    sid, size, end = sid or os.path.basename(path)[:-len(".jsonl")], -1, (now or time.time()) + seconds
     while time.time() < end and isinstance(inplace(sid).get("mend"), int):
         try:
             grown = os.path.getsize(path)
@@ -1456,8 +1590,8 @@ def mend_wait(path, seconds, now=None):
         if grown != size:
             size = grown
             try:
-                mend_due({"hook_event_name": "mend", "transcript_path": path}, time.time())
-            except (OSError, ValueError):  # changed while it was read: read again
+                mend_due({"hook_event_name": "mend", "transcript_path": path, "session_id": sid}, time.time())
+            except (OSError, ValueError):  # changed while it was read, or another mender held the lock: again
                 size = -1
         time.sleep(0.25)
 
@@ -1515,8 +1649,12 @@ def module_hook(event, now=None):
     kept = rows[at:] if at is not None else []
     text = fold_in_place(s, budget(level_in_force(), s), kept=bool(kept), said=[
         (who, t, words) for line, who, t, words in said if kept and line >= kept[0]["line"]])
+    try:
+        floor, folds = mend_floor(path, now, inplace(sid).get("mend")) if kept else (None, None)
+    except (OSError, ValueError):  # no mend is worth a fold: the command mends it then (`ctxtree mend`)
+        floor, folds = None, None
     inplace_note(sid, folded=int(now), tokens=(len(text) + sum(r["size"] for r in kept)) // CHARS, since=1,
-                 mend=os.path.getsize(path) if kept else None)  # where its rows will be: put right once there (fold_mend)
+                 mend=floor, folds=folds)  # where its rows will begin: put right once there (fold_mend)
     return {"text": text, "keep": kept[0]["uuid"] if kept else None, "kept": len(kept)}
 
 
@@ -1575,13 +1713,14 @@ def stale_link(e, after):
 BOUNDARY = b'"compact_boundary"'  # as a row writes it, not as words quoted inside one (those are \"compact_boundary\")
 
 
-def last_compaction_at(f, floor=0):
+def last_compaction_at(f, floor=0, ceiling=None):
     """Where a log's last compaction row begins (a byte offset into the open file `f`), read from the end; None where
     it holds none. A subagent's own compaction is not the session's. `floor`: read back no further than that offset,
-    and None where no compaction row begins there or after it."""
+    and None where no compaction row begins there or after it. `ceiling`: read as if the log ended there (where a row
+    begins)."""
     f.seek(0, 2)
     low = max(0, floor - 1)  # the line end before a row that begins at the floor is read too
-    pos, buf = f.tell(), b""
+    pos, buf = f.tell() if ceiling is None else min(ceiling, f.tell()), b""
     while True:
         at = buf.rfind(BOUNDARY)
         if at >= 0:
@@ -5438,6 +5577,7 @@ def main(argv):
     p = sub.add_parser("mend", parents=[prev])
     p.add_argument("session", nargs="*")
     p.add_argument("--wait", type=float, help=argparse.SUPPRESS)  # the hooks': wait for a fold's rows (mend_wait)
+    p.add_argument("--sid", help=argparse.SUPPRESS)  # the session whose note that waiter reads
     p.add_argument("--undo", action="store_true", help="put back what mends wrote in the log (from the journal)")
     p = sub.add_parser("check", parents=[prev])
     p.add_argument("session", nargs="*")
@@ -5690,7 +5830,7 @@ def main(argv):
         return 0
     if a.verb == "mend":
         if a.wait is not None:
-            mend_wait(a.session[0], a.wait)
+            mend_wait(a.session[0], a.wait, a.sid)
             return 0
         bad = 0
         for path in [locate(x) for x in a.session] or [the_session(previous=a.previous)]:
@@ -5703,7 +5843,7 @@ def main(argv):
             if a.undo:
                 sid = os.path.basename(path)[:-len(".jsonl")]
                 if r and isinstance(inplace(sid).get("mend"), int):
-                    inplace_note(sid, mend=None)  # no hook mends it again
+                    inplace_note(sid, mend=None, folds=None)  # no hook mends it again
                 print("%s  %s" % (sid[:8], "%d value%s put back as %s before %s mended" % (
                     r, "" if r == 1 else "s", "it was" if r == 1 else "they were", "it was" if r == 1 else "they were")
                     if r else "nothing to put back: the journal has no mend of this log in force"))
