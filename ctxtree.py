@@ -3682,7 +3682,7 @@ def stale_word(event, now):
                 "This Claude Code process %s, before ctxtree's hooks last changed (%s), and runs the hooks it "
                 "started with: %s in it may not carry a fold over (`ctxtree status --json` gives \"compact_why\": "
                 "\"hooks-stale\"). If the user asks to fold, compact or clear this session, tell them first to "
-                "%s: the session is the same one, in a Claude Code that runs today's hooks."
+                "%s: with `/restart` the session is the same one, in a Claude Code that runs today's hooks."
                 % (began, stamp(changed), lost, again))}}
 
 
@@ -3740,7 +3740,7 @@ def old_word(event, now):
                              "switched on since. To run it, %s." % (__version__, installs["installed"], again),
             "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
                 "This Claude Code process runs ctxtree %s, the version it started with; %s is switched on since. If the "
-                "user asks to fold, compact or clear this session, tell them first to %s: the session is the same one, "
+                "user asks to fold, compact or clear this session, tell them first to %s: with `/restart` the session is the same one, "
                 "in a Claude Code that runs the newer ctxtree." % (__version__, installs["installed"], again))}}
 
 
