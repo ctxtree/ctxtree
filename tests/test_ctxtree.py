@@ -2061,6 +2061,46 @@ class ResumeAfterAFold(unittest.TestCase):
         self.assertNotIn("`claude --resume %s`" % s.id, line)
         self.assertIs(ctxtree.status_of(path, "auto")["resumes"], False)
 
+    def test_a_session_folded_before_the_mend_is_offered_one_and_once_mended_resumes(self):
+        path = self.log("aaaa1111", fold="stale")
+        said = ctxtree.card(ctxtree.Session(path), "auto")
+        lines = said.splitlines()
+        lead = next(i for i, line in enumerate(lines) if line.startswith("Going back instead"))
+        self.assertIn("500k tokens", lines[lead])
+        self.assertIn("a resume brings back its fold", lines[lead])
+        self.assertEqual(lines[lead + 1].strip(), "ctxtree mend aaaa1111")
+        self.assertLess(said.index("ctxtree resume"), said.index("ctxtree mend"))  # a fresh start is still first
+        self.assertIn("wouldn't come back as it was, until `ctxtree mend aaaa1111` puts its log right)",
+                      ctxtree.restart_line("aaaa1111", path))
+        with open(path, "rb") as f:
+            size = len(f.read())
+        self.assertEqual(ctxtree.fold_mend(path)["left"], 0)  # what the card offered
+        with open(path, "rb") as f:
+            self.assertEqual(len(f.read()), size)
+        s = ctxtree.Session(path)
+        self.assertEqual((s.stale_links, ctxtree.stale_links(path), ctxtree.mend_fixes(path)), (0, 0, False))
+        said = ctxtree.card(s, "auto")
+        self.assertIn("  claude --resume aaaa1111", said)
+        self.assertNotIn("mend", said)
+        self.assertIn("/exit, then `claude --resume aaaa1111`)", ctxtree.restart_line("aaaa1111", path))
+
+    def test_a_session_the_mend_cant_put_right_is_offered_only_a_fresh_start(self):
+        path = self.log("eeee5555", fold="stale")
+        with open(path, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        cut = next(i for i, e in enumerate(rows) if e.get("subtype") == "compact_boundary")
+        del rows[cut + 1]  # the kept call: the kept result's stale link has no row after the fold to point at
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in rows))
+        self.assertEqual(ctxtree.stale_links(path), 1)
+        self.assertIs(ctxtree.mend_fixes(path), False)
+        said = ctxtree.card(ctxtree.Session(path), "auto")
+        self.assertIn("a resume of it wouldn't come back as it was", said)
+        self.assertNotIn("mend", said)
+        line = ctxtree.restart_line("eeee5555", path)
+        self.assertIn("(a `claude --resume` of it wouldn't come back as it was)", line)
+        self.assertNotIn("mend", line)
+
     def test_a_session_folded_cleanly_or_never_is_told_to_resume_as_before(self):
         for sid, fold in (("bbbb2222", "clean"), ("cccc3333", None)):
             path = self.log(sid, fold=fold)

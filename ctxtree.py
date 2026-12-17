@@ -1771,6 +1771,18 @@ def stale_links(path):
     return stale
 
 
+def mend_fixes(path):
+    """Whether `ctxtree mend` would leave no stale link (stale_link) after a log's last fold, as a mend that writes
+    nothing reads it (fold_mend): it has some to point anew, and none it couldn't. A `claude --resume` of the log
+    then brings back the fold. False where the log can't be read. On ripcut's 25 logs with stale links (2026-12-17,
+    folded before the mend shipped), it said yes for all 25, and a mend of a copy of each left none."""
+    try:
+        r = fold_mend(path, write=False)
+    except (OSError, ValueError, TypeError):
+        return False
+    return bool(r) and r["links"] > 0 and not r["left"]
+
+
 FOLD_GROWN = 20000  # tokens: a session folds by itself again only once it has grown this much past its last fold
 FOLD_SHIFTS = 999   # the size told is 1 to this many tokens over, another at each turn's end
 
@@ -3351,6 +3363,11 @@ def card(s, level, running=None, named=False, before=False):
                 % (w["fresh"] // 1000, usd(w["fresh_usd"])),
                 "  " + me("resume"),
                 "Not `claude --resume`: since its last fold, a resume of it wouldn't come back as it was."]
+        if mend_fixes(s.path):  # folded before the mend shipped: put right, it resumes as it was
+            out += ["Going back instead %s: %dk tokens%s. Put its log right first, and then a resume brings back "
+                    "its fold:" % ("reopens its whole window cold" if w["warm_minutes"] <= 0 else "re-reads its window",
+                                   s.window // 1000, usd(w["back_usd"])),
+                    "  %s mend %s" % (YOU, s.id[:8])]
     elif w["back_first"]:
         out += ["", "Cheaper now: go straight back while its cache is warm, about %d more minutes%s."
                 % (w["warm_minutes"], ": about $%.2f to re-read %dk tokens" % (w["back_usd"], s.window // 1000)
@@ -3821,7 +3838,8 @@ def restart_line(sid, path=None):
     without = "/exit, then `claude --resume %s`" % sid
     if path and os.path.exists(path) and stale_links(path):
         without = ("/exit, then `%s resume %s` to start fresh from its folded view (a `claude --resume` of it "
-                   "wouldn't come back as it was)" % (YOU, sid[:8]))
+                   "wouldn't come back as it was%s)" % (YOU, sid[:8], ", until `%s mend %s` puts its log right" % (
+                       YOU, sid[:8]) if mend_fixes(path) else ""))
     return ("type `/restart` once nothing is running there (`/tasks` shows what is: Claude Code refuses to restart "
             "over it, or stops it; on a Claude Code without `/restart`: %s)" % without)
 
