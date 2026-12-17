@@ -607,6 +607,9 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         share = mock.patch.object(ctxtree, "KEPT_SHARE", 1)  # these sessions are tiny: the share is tested by itself
         share.start()
         self.addCleanup(share.stop)
+        later = mock.patch.object(ctxtree, "mend_later")  # no mender left running past a test (FoldMend has those)
+        later.start()
+        self.addCleanup(later.stop)
         self.path = os.path.join(self.dir.name, "f01d0000-0000.jsonl")
         # two turns. The second is one reply in four rows (thinking, a call, its result, a second call, its result:
         # Claude Code writes a reply block by block, results between), then a reply of words.

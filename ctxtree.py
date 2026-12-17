@@ -1359,7 +1359,8 @@ def mend_write(path, patches, undo=False):
             if f.read(len(old)) != old:
                 raise ValueError("left as it was: %s changed while it was being read" % short(path, 80))
         t = round(time.time(), 3)
-        with os.fdopen(os.open(mend_journal(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "ab") as j:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)  # no CRLF on Windows
+        with os.fdopen(os.open(mend_journal(), flags, 0o600), "ab") as j:
             j.write("".join(json.dumps(dict({"t": t, "log": log, "at": at, "old": old.decode("latin-1"),
                                              "new": new.decode("latin-1")}, **({"undo": True} if undo else {}))) + "\n"
                             for at, old, new in patches).encode("ascii"))
@@ -1411,9 +1412,10 @@ def mend_later(path):
     On Windows, a detached process with no console and a process group of its own, and out of the job its parent is
     in where that job lets it go: libuv's, which Claude Code's hooks run in, lets a hook's own children go by
     themselves; one that lets none go (OSError) ends the mender with it, and the next hook mends instead. Its folder
-    is ctxtree's state folder, so no project folder is held open by it on Windows."""
+    is the home folder: on Windows a process's folder can't be deleted, and no project's is held by it."""
     cmd = [sys.executable, os.path.abspath(__file__), "mend", "--wait", str(MEND_WAIT), path]
-    how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "cwd": state_dir()}
+    how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+           "cwd": os.path.expanduser("~")}
     if os.name != "nt":
         return subprocess.Popen(cmd, start_new_session=True, **how)
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -1447,7 +1449,10 @@ def mend_wait(path, seconds, now=None):
     """Until a fold's rows are mended (its note says so) or `seconds` are up: mend_due each time the log grows"""
     sid, size, end = os.path.basename(path)[:-len(".jsonl")], -1, (now or time.time()) + seconds
     while time.time() < end and isinstance(inplace(sid).get("mend"), int):
-        grown = os.path.getsize(path)
+        try:
+            grown = os.path.getsize(path)
+        except OSError:  # the log is gone
+            return
         if grown != size:
             size = grown
             try:
