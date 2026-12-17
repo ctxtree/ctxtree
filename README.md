@@ -7,7 +7,8 @@ in again.
 npx ctxtree report     # nothing to install: what your cold sessions and your big windows cost you last week
 ```
 
-It reads Claude Code's logs on your own machine and sends nothing anywhere. In two small blind tests, an agent working
+It reads Claude Code's logs on your own machine and sends nothing anywhere. It reads Codex CLI sessions too, and
+any agent reaches the history through `recall` over MCP ([Other agents](#other-agents)). In two small blind tests, an agent working
 from the folded view answered 49 of 50 questions about earlier work, at about a fifth of what resuming the old
 sessions cost; resuming answered 32. [Does it work?](#does-it-work) has the numbers.
 
