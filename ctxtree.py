@@ -313,6 +313,7 @@ class Session:
         self.notices = {}  # a background command's notice that it ended: its call's id, or task:<its id> -> when
         self._subs = None  # its subagents' logs, by the tool call that started each: found when first asked for
         calls, seen, compacted, cur = {}, set(), False, None
+        said = set()  # the words of the replies read so far: a kept reply mended to an id of its own (fold_mend) has them
         # A message a compaction keeps whole can be written to the log again after it, under a new id and its old
         # time (a plugin's hook handing rows back does this). `began` and `cut` tell such a copy from a new row.
         began, cut = {}, None  # a turn by its first row's time and words; when the last compaction was
@@ -413,8 +414,9 @@ class Session:
                     continue
                 if x.get("type") == "text" and (x.get("text") or "").strip():
                     key = (message.get("id"), x["text"])
-                    if key not in seen:
+                    if key not in seen and not (copy and x["text"] in said):
                         seen.add(key)
+                        said.add(x["text"])
                         cur.items.append(("text", x["text"]))
                         self.chars += len(x["text"])
                 elif x.get("type") == "tool_use" and x.get("id") not in calls:

@@ -1538,6 +1538,11 @@ class FoldMend(unittest.TestCase):
         self.assertEqual(rows[6]["message"]["id"], rows[7]["message"]["id"])
         self.assertNotEqual(rows[6]["message"]["id"], m)
 
+    def test_a_mended_kept_reply_is_still_read_as_a_copy(self):
+        ctxtree.fold_mend(self.path)
+        words = [w for t in ctxtree.Session(self.path).turns for kind, w in t.items if kind == "text"]
+        self.assertEqual(words.count("Built."), 1)
+
     def test_a_patch_while_rows_are_appended_leaves_every_appended_row_whole(self):
         import threading
         self.write(self.before + self.fold)
