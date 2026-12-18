@@ -1792,11 +1792,17 @@ def warm_ping(sid, seen):
     num = lambda k: u.get(k) if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) else 0
     got = {"read": num("cache_read_input_tokens"), "write": num("cache_creation_input_tokens"),
            "input": num("input_tokens"), "output": num("output_tokens")}
-    usd, p = said.get("total_cost_usd"), prices(seen["model"])
-    if not isinstance(usd, (int, float)) or isinstance(usd, bool):
-        usd = (got["input"] * p[0] + got["output"] * p[1] + got["read"] * p[2] + got["write"] * p[4]) / 1e6 if p else None
-    got["usd"] = usd
+    usd = said.get("total_cost_usd")  # claude's own figure, kept as it said it; warm_ledger prices from the tokens
+    got["usd"] = usd if isinstance(usd, (int, float)) and not isinstance(usd, bool) else warm_cost(got, seen["model"])
     return got, None
+
+
+def warm_cost(r, model):
+    """What a ping cost at list price, from its tokens; None for a model ctxtree has no prices for. A resumed run's
+    total_cost_usd can carry the whole session's cost over into it: 0.3.13 journaled $339.20 for a ping whose tokens
+    cost $0.15."""
+    p = prices(model)
+    return (r["input"] * p[0] + r["output"] * p[1] + r["read"] * p[2] + r["write"] * p[4]) / 1e6 if p else None
 
 
 def keep_warm(path, sid, now=time.time, sleep=time.sleep, pid=None):
@@ -1870,9 +1876,17 @@ WARM_EVEN = 20  # keep-warm breaks even at about 1 miss in this many pings (ctxt
 def warm_ledger(days=WARM_DAYS, sid=None, now=None):
     """The journal read as ctxtree-notes' study/keepwarm-journal.py reads it: the pings of the last `days` (all of
     them where None; one session's where `sid`), each a hit where it read at least WARM_READ of the window from the
-    cache and a miss where less, what they cost, and why keepers stopped, counted by the reason up to any colon"""
+    cache and a miss where less, what they cost, and why keepers stopped, counted by the reason up to any colon. A
+    ping is priced from its tokens where it has all four and its model has prices (warm_cost), and by its usd where
+    not."""
     since = (now or time.time()) - days * 86400 if days is not None else float("-inf")
     num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+    def cost(r):
+        tokens = all(isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)
+                     for k in ("input", "output", "read", "write"))
+        c = warm_cost(r, str(r.get("model") or "")) if tokens else None
+        return num(r.get("usd")) if c is None else c
     pings, stops = [], {}
     try:
         with open(os.path.join(warm_dir(), "journal.jsonl"), encoding="utf-8", errors="replace") as f:
@@ -1892,11 +1906,11 @@ def warm_ledger(days=WARM_DAYS, sid=None, now=None):
         elif num(r.get("window")) > 0:
             pings.append(r)
     misses = [r for r in pings if num(r.get("read")) < WARM_READ * r["window"]]
-    usd = lambda rs: round(sum(num(r.get("usd")) for r in rs), 4)
+    usd = lambda rs: round(sum(cost(r) for r in rs), 4)
     return {"days": days, "pings": len(pings), "sessions": len({str(r.get("session")) for r in pings}),
             "hits": len(pings) - len(misses), "misses": len(misses), "usd": usd(pings), "misses_usd": usd(misses),
             "missed": [{"t": num(r.get("t")), "session": str(r.get("session") or ""), "read": num(r.get("read")),
-                        "window": r["window"], "usd": num(r.get("usd"))} for r in misses[:5]],
+                        "window": r["window"], "usd": round(cost(r), 4)} for r in misses[:5]],
             "stopped": dict(sorted(stops.items(), key=lambda kv: -kv[1]))}
 
 

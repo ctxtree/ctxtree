@@ -6897,6 +6897,31 @@ class KeepWarm(unittest.TestCase):
         os.remove(os.path.join(ctxtree.warm_dir(), "journal.jsonl"))
         self.assertEqual(ctxtree.warm_ledger_lines(ctxtree.warm_ledger(7, now=now)), ["Last 7 days: no pings."])
 
+    def test_a_ping_is_priced_from_its_tokens_not_claudes_running_total(self):
+        # a resumed run's total_cost_usd can carry the session's whole cost: 0.3.13 journaled $339.20 for a $0.15 ping
+        self.answer(out=json.dumps({"type": "result", "is_error": False, "result": "ok", "total_cost_usd": 339.2,
+                                    "usage": {"input_tokens": 2, "cache_read_input_tokens": 82000,
+                                              "cache_creation_input_tokens": 400, "output_tokens": 4}}))
+        self.assertEqual(self.keeper()[0], "deadline")
+        self.assertEqual([r["usd"] for r in self.journal() if "read" in r], [339.2, 339.2])  # kept as claude said it
+        p = ctxtree.prices("claude-opus-5-5")
+        each = (2 * p[0] + 4 * p[1] + 82000 * p[2] + 400 * p[4]) / 1e6
+        j = ctxtree.warm_ledger(7)
+        self.assertEqual((j["pings"], j["hits"], j["usd"]), (2, 2, round(2 * each, 4)))
+        self.assertLess(j["usd"], 0.1)
+        self.assertEqual(ctxtree.warm_ledger_lines(j)[0], "Last 7 days: 2 pings in 1 session, $%.2f at list price." % (2 * each))
+        # a miss is priced from its tokens too; a model with no prices, or a row short of a count, by its usd
+        now, w = 1_800_000_000, 100000
+        row = lambda sid, read, usd, model="claude-opus-5-5": {"t": now, "session": sid, "read": read, "write": w - read,
+                                                               "input": 3, "output": 5, "window": w, "usd": usd, "model": model}
+        short = dict(row("c", 0, 0.7), input=None)
+        self.write_journal([row("a", 1000, 161.41), row("b", w, 0.3, "a-model-with-no-prices"), short])
+        j = ctxtree.warm_ledger(7, now=now)
+        miss = (3 * p[0] + 5 * p[1] + 1000 * p[2] + (w - 1000) * p[4]) / 1e6
+        self.assertEqual((j["pings"], j["misses"], j["usd"], j["misses_usd"]),
+                         (3, 2, round(miss + 0.3 + 0.7, 4), round(miss + 0.7, 4)))
+        self.assertEqual([r["usd"] for r in j["missed"]], [round(miss, 4), 0.7])
+
     def test_warm_alone_shows_the_status_and_starts_nothing(self):
         now = time.time()
         self.mark(os.getppid(), now + 600)                                  # a keeper running, due in 10 minutes
