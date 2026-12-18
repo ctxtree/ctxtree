@@ -11,10 +11,13 @@ For you:
   ctxtree compact fold|summary  what a compaction leaves: this session's fold with its newest messages whole, or
                                 Claude Code's summary (the default); the plugin answers the compaction
   ctxtree keep [--all] [--list] keep a session past the day Claude Code deletes its log: it still opens by its id
-  ctxtree warm [--hours H]      keep this session's prompt cache warm while it sits idle, up to H hours (default 2)
-                                after its last reply: a throwaway copy of it reads the cache after each 55 minutes
-                                of quiet. The plugin does this after every turn; `warm --auto H|off` sets how long
-                                (CTXTREE_WARM beats it). Each ping is journaled in ctxtree's state folder
+  ctxtree warm [SESSION]        keep-warm's status, which starts nothing: the automatic window and where it comes from,
+                                the keepers running now, and the last 7 days' pings, hits, misses and cost (with
+                                a session: whether a keeper runs for it, until when, and its pings). --json for JSON
+  ctxtree warm --hours H        keep this session's prompt cache warm while it sits idle, H hours after its last
+                                reply (0 stops it): a throwaway copy of it reads the cache after each 55 minutes of
+                                quiet. The plugin does this after every turn, for 2 hours; `warm --auto H|off` sets
+                                how long (CTXTREE_WARM beats it). Each ping is journaled in ctxtree's state folder
   ctxtree report [--days N]     how often you went back to a cold session lately, and what that cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -1565,19 +1568,33 @@ def warm_value(value):
     return hours
 
 
-def warm_auto():
-    """Hours each session is kept warm after each turn: CTXTREE_WARM, then the saved `warm --auto`, then 2. 0: off"""
-    for value in (os.environ.get("CTXTREE_WARM"), config_get("keepwarm")):
+def warm_auto_from():
+    """warm_auto's hours, and what they come from: "CTXTREE_WARM", "config" (the saved `warm --auto`) or "default"
+    (one that can't be read is passed over, as warm_auto passes it over)"""
+    for source, value in (("CTXTREE_WARM", os.environ.get("CTXTREE_WARM")), ("config", config_get("keepwarm"))):
         if value:
             try:
-                return warm_value(value)
+                return warm_value(value), source
             except ValueError:
                 pass
-    return WARM_HOURS
+    return WARM_HOURS, "default"
 
 
-def warm_hours(sid):
-    """Hours this session is kept warm after each turn: its own (`warm <session> --hours`), else warm_auto"""
+def warm_auto():
+    """Hours each session is kept warm after each turn: CTXTREE_WARM, then the saved `warm --auto`, then 2. 0: off"""
+    return warm_auto_from()[0]
+
+
+def warm_auto_line():
+    """The automatic window in a line, with what it comes from (`warm --auto` alone, and the first line of `warm`)"""
+    hours, source = warm_auto_from()
+    return "Each session is kept warm %s, from %s. Change it with: %s warm --auto <hours|off>" % (
+        "for %g hours after each turn" % hours if hours else "by no one: keep-warm is off",
+        {"CTXTREE_WARM": "CTXTREE_WARM", "config": short(config_path(), 120)}.get(source, "the default"), YOU)
+
+
+def warm_own(sid):
+    """A session's own hours (`warm <session> --hours`), or None"""
     try:
         with open(os.path.join(warm_dir(), sid + ".json"), encoding="utf-8") as f:
             hours = json.load(f).get("hours")
@@ -1585,7 +1602,13 @@ def warm_hours(sid):
             return float(hours)
     except (OSError, ValueError, AttributeError):
         pass
-    return warm_auto()
+    return None
+
+
+def warm_hours(sid):
+    """Hours this session is kept warm after each turn: its own (`warm <session> --hours`), else warm_auto"""
+    own = warm_own(sid)
+    return warm_auto() if own is None else own
 
 
 def warm_journal(row):
@@ -1840,9 +1863,158 @@ def warm_loop(path, sid, now, sleep, pid):
             return "lapsed: the ping read %dk of %dk from the cache" % (got["read"] // 1000, seen["window"] // 1000)
 
 
+WARM_DAYS = 7   # the days of the journal `warm` reads
+WARM_EVEN = 20  # keep-warm breaks even at about 1 miss in this many pings (ctxtree-notes, keepwarm-live-2026-12-17)
+
+
+def warm_ledger(days=WARM_DAYS, sid=None, now=None):
+    """The journal read as ctxtree-notes' study/keepwarm-journal.py reads it: the pings of the last `days` (all of
+    them where None; one session's where `sid`), each a hit where it read at least WARM_READ of the window from the
+    cache and a miss where less, what they cost, and why keepers stopped, counted by the reason up to any colon"""
+    since = (now or time.time()) - days * 86400 if days is not None else float("-inf")
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+    pings, stops = [], {}
+    try:
+        with open(os.path.join(warm_dir(), "journal.jsonl"), encoding="utf-8", errors="replace") as f:
+            rows = f.readlines()
+    except OSError:
+        rows = []
+    for line in rows:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or num(r.get("t")) < since or (sid and r.get("session") != sid):
+            continue
+        if "stopped" in r:
+            why = str(r["stopped"]).split(":")[0]
+            stops[why] = stops.get(why, 0) + 1
+        elif num(r.get("window")) > 0:
+            pings.append(r)
+    misses = [r for r in pings if num(r.get("read")) < WARM_READ * r["window"]]
+    usd = lambda rs: round(sum(num(r.get("usd")) for r in rs), 4)
+    return {"days": days, "pings": len(pings), "sessions": len({str(r.get("session")) for r in pings}),
+            "hits": len(pings) - len(misses), "misses": len(misses), "usd": usd(pings), "misses_usd": usd(misses),
+            "missed": [{"t": num(r.get("t")), "session": str(r.get("session") or ""), "read": num(r.get("read")),
+                        "window": r["window"], "usd": num(r.get("usd"))} for r in misses[:5]],
+            "stopped": dict(sorted(stops.items(), key=lambda kv: -kv[1]))}
+
+
+def warm_ledger_lines(j):
+    plural = lambda n, word: "%d %s%s" % (n, word, "" if n == 1 else "s")
+    head = "Last %g days" % j["days"] if j["days"] is not None else "In the journal"
+    out = ["%s: %s in %s, $%.2f at list price." % (head, plural(j["pings"], "ping"), plural(j["sessions"], "session"),
+                                                    j["usd"]) if j["pings"] else "%s: no pings." % head]
+    if j["pings"]:
+        out.append("  Hits %d, misses %d (%.1f%%), $%.2f of the cost on misses. A hit read %d%% of the window or more."
+                   % (j["hits"], j["misses"], 100.0 * j["misses"] / j["pings"], j["misses_usd"], WARM_READ * 100))
+        out += ["    missed %s %s: read %dk of %dk, $%.2f" % (stamp(r["t"], "%m-%d %H:%M"), r["session"][:8],
+                                                             r["read"] // 1000, r["window"] // 1000, r["usd"])
+                for r in j["missed"]]
+        out += ["    and %d more" % (j["misses"] - len(j["missed"]))] if j["misses"] > len(j["missed"]) else []
+        out.append("  Keep-warm breaks even at about 1 miss in %d pings: a miss writes the whole window again." % WARM_EVEN)
+    if j["stopped"]:
+        out.append("  Keepers stopped: %s." % ", ".join("%s %d" % kv for kv in j["stopped"].items()))
+    return out
+
+
+def warm_when(t, now):
+    left = int(math.ceil((t - now) / 60))
+    return "%s (%s)" % (stamp(t), "now" if left <= 0 else "in %dm" % left if left < 90 else
+                        "in %dh %02dm" % (left // 60, left % 60))
+
+
+def warm_keeper(sid, now):
+    """The keeper running for a session now, or None: {session, pid, wake, folder, hours, until}. Its log is found
+    by its id, for its folder and for when it is kept until (its newest reply, and the session's hours)."""
+    pid = keeper_seen(sid, now)
+    if pid is None:
+        return None
+    try:
+        with open(keeper_mark(sid), encoding="utf-8") as f:
+            wake = float(json.load(f)["wake"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    try:
+        path = find_session(sid)
+        seen = warm_read(path) if path else None
+    except (OSError, ValueError):
+        seen = None
+    hours = warm_hours(sid)
+    return {"session": sid, "pid": pid, "wake": wake, "folder": seen["cwd"] if seen else None, "hours": hours,
+            "until": seen["t"] + hours * 3600 if seen and hours else None}
+
+
+def warm_keepers(now):
+    """The keepers running now, from their marks (a mark whose keeper is gone is passed over)"""
+    found = (warm_keeper(os.path.basename(m)[:-len(".keeper")], now)
+             for m in sorted(glob.glob(os.path.join(warm_dir(), "*.keeper"))))
+    return [k for k in found if k]
+
+
+def warm_keeper_when(k, now):
+    return "%s, next wakes %s" % ("kept until %s" % stamp(k["until"]) if k["until"] else "kept until ?" if k["hours"]
+                                  else "stops as it next wakes", warm_when(k["wake"], now))
+
+
+def warm_keeper_line(k, now):
+    return "%s  %s  %s" % (k["session"][:8], short(k["folder"]) if k["folder"] else "(its log isn't found)",
+                           warm_keeper_when(k, now))
+
+
+def warm_status(now):
+    """`ctxtree warm` alone, which starts nothing: the automatic window, the keepers running now, and the journal"""
+    hours, source = warm_auto_from()
+    return {"auto": {"hours": hours, "from": source, "line": warm_auto_line()}, "keepers": warm_keepers(now),
+            "journal": warm_ledger(WARM_DAYS, now=now)}
+
+
+def warm_status_lines(s, now):
+    out = [s["auto"]["line"], ""]
+    out.append("Keepers running now: %s" % (len(s["keepers"]) if s["keepers"] else "none."))
+    out += ["  " + warm_keeper_line(k, now) for k in s["keepers"]]
+    out += [""] + warm_ledger_lines(s["journal"])
+    return out + ["", "One session's: %s warm <session>. Keep this one warm: %s warm --hours <hours> (0 stops it)."
+                  % (YOU, YOU)]
+
+
+def warm_session(path, now):
+    """`ctxtree warm <session>`, which starts nothing: whether a keeper runs for it, until when, and its pings. A
+    note that it can't be warmed (warm_never_note) that no longer holds is let go, as when it is asked to be kept warm:
+    the next turn's end looks at it afresh."""
+    sid = os.path.basename(path)[:-len(".jsonl")]
+    seen = warm_read(path)
+    why = warm_never(path, seen) if seen else "it has no reply to keep"
+    if not why:
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(warm_dir(), sid + ".never"))
+    own = warm_own(sid)
+    return {"session": sid, "folder": seen["cwd"] if seen else None, "hours": warm_hours(sid),
+            "from": "own" if own is not None else warm_auto_from()[1], "keeper": warm_keeper(sid, now), "never": why,
+            "cache_until": seen["t"] + seen["life"] if seen else None, "journal": warm_ledger(None, sid=sid)}
+
+
+def warm_session_lines(s, now):
+    sid, k = s["session"][:8], s["keeper"]
+    out = ["%s%s: %s" % (sid, " in " + short(s["folder"]) if s["folder"] else "", (
+        "a keeper runs for it (process %d), %s." % (k["pid"], warm_keeper_when(k, now)))
+        if k else "no keeper runs for it now.")]
+    out.append("It is kept warm %s, %s." % (
+        "for %g hours after each turn" % s["hours"] if s["hours"] else "by no one: keep-warm is off for it",
+        "its own (%s warm %s --hours)" % (YOU, sid) if s["from"] == "own" else "as each session is (%s warm --auto)" % YOU))
+    if s["never"]:
+        out.append("It can't be kept warm: %s." % s["never"])
+    elif s["cache_until"]:
+        out.append("Its cache is warm for %d more minutes." % ((s["cache_until"] - now) // 60 + 1) if s["cache_until"] > now
+                   else "Its cache went cold %s." % ago(now - s["cache_until"]))
+    out += warm_ledger_lines(s["journal"])
+    return out + ["Keep it warm with: %s warm %s --hours <hours> (0 stops it)." % (YOU, sid)]
+
+
 def warm_command(a):
-    """`ctxtree warm`: one session kept warm, the window every session is kept warm for (--auto), or the keeper
-    itself (--keeper, started by keeper_start)"""
+    """`ctxtree warm`: the status, which starts nothing (alone, or with a session: that one's); one session kept
+    warm (--hours); the window every session is kept warm for (--auto); or the keeper itself (--keeper, started by
+    keeper_start)"""
     if a.keeper:
         keep_warm(a.session, a.sid or os.path.basename(a.session)[:-len(".jsonl")])
         return 0
@@ -1854,12 +2026,21 @@ def warm_command(a):
                 sys.exit(str(e))
             config_set("keepwarm", "%g" % hours if hours else "off", "ctxtree: how many hours after each turn a "
                        "session's prompt cache is kept warm (warm --auto), or off.")
-        hours, source = warm_auto(), "CTXTREE_WARM" if os.environ.get("CTXTREE_WARM") else \
-            short(config_path(), 120) if config_get("keepwarm") else "the default"
-        print("Each session is kept warm %s, from %s. Change it with: %s warm --auto <hours|off>"
-              % ("for %g hours after each turn" % hours if hours else "by no one: keep-warm is off", source, YOU))
+        print(warm_auto_line())
         if a.session is None and a.hours is None:
             return 0
+    elif a.hours is None:  # no --hours and no --auto: a status, and nothing started
+        now = time.time()
+        if a.session or a.previous:
+            path = the_session(a.session, a.previous)
+            if agent_of(path) != "claude":
+                sys.exit("`%s warm` keeps Claude Code's sessions warm; this one is %s's." % (YOU, agent_of(path)))
+            s = warm_session(path, now)
+            print(json.dumps(s) if a.json else "\n".join(warm_session_lines(s, now)))
+        else:
+            s = warm_status(now)
+            print(json.dumps(s) if a.json else "\n".join(warm_status_lines(s, now)))
+        return 0
     path = the_session(a.session, a.previous)
     if agent_of(path) != "claude":
         sys.exit("`%s warm` keeps Claude Code's sessions warm; this one is %s's." % (YOU, agent_of(path)))
@@ -5975,9 +6156,12 @@ def main(argv):
     p.add_argument("--wait", type=float, help=argparse.SUPPRESS)  # the hooks': wait for a fold's rows (mend_wait)
     p.add_argument("--sid", help=argparse.SUPPRESS)  # the session whose note that waiter reads
     p.add_argument("--undo", action="store_true", help="put back what mends wrote in the log (from the journal)")
-    p = sub.add_parser("warm", parents=[prev], help="keep a session's prompt cache warm while it sits idle")
-    p.add_argument("session", nargs="?")
-    p.add_argument("--hours", help="how long after its last reply (default 2; 0 or off stops)")
+    p = sub.add_parser("warm", parents=[prev], help="keep-warm's status, which starts nothing; or, with --hours, keep a "
+                       "session's prompt cache warm while it sits idle")
+    p.add_argument("session", nargs="?", help="that session's status (with --hours: keep it warm)")
+    p.add_argument("--hours", help="keep the session warm this long after its last reply (0 or off stops it); without "
+                   "--hours or --auto, warm only shows the status")
+    p.add_argument("--json", action="store_true", help="the status as JSON")
     p.add_argument("--auto", nargs="?", const="", metavar="HOURS|off",
                    help="how long every session is kept warm after each turn (default 2), or off; alone, says which")
     p.add_argument("--keeper", action="store_true", help=argparse.SUPPRESS)  # the keeper itself (keep_warm)

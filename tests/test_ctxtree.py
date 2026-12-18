@@ -6857,6 +6857,113 @@ class KeepWarm(unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             ctxtree.main(["warm", "--auto", "soon"])
 
+    def write_journal(self, rows, extra=""):
+        with open(os.path.join(ctxtree.warm_dir(), "journal.jsonl"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows) + extra)
+
+    def test_the_journal_read_against_its_break_even(self):
+        now, w = 1_800_000_000, 100000
+        ping = lambda days, sid, read, usd: {"t": now - days * 86400, "session": sid, "read": read, "write": w - read,
+                                             "window": w, "usd": usd, "model": "claude-opus-5-5"}
+        self.write_journal([ping(8, "old", 0, 9.0),                        # past the 7 days
+                            ping(1, "a", 90000, 0.25),                     # read 90% of it: a hit
+                            ping(1, "a", 89999, 1.5),                      # a token short: a miss
+                            ping(2, "b", 100000, None)]                    # its cost unknown: 0
+                           + [ping(3, "c", 1000, 1.0) for _ in range(5)]
+                           + [{"t": now - 3600, "session": "a", "stopped": "deadline"},
+                              {"t": now - 3600, "session": "c", "stopped": "lapsed: the ping read 1k of 100k from the cache"},
+                              {"t": now - 7200, "session": "c", "stopped": "lapsed: the ping read 2k of 100k from the cache"},
+                              {"t": now - 9 * 86400, "session": "old", "stopped": "off"},
+                              {"session": "x", "read": 0, "window": w},     # no time: not in the days
+                              {"t": now, "session": "y", "window": 0}],     # no window: not a ping
+                           extra="not json\n[1, 2]\n")
+        j = ctxtree.warm_ledger(7, now=now)
+        self.assertEqual({k: v for k, v in j.items() if k != "missed"},
+                         {"days": 7, "pings": 8, "sessions": 3, "hits": 2, "misses": 6, "usd": 6.75, "misses_usd": 6.5,
+                          "stopped": {"lapsed": 2, "deadline": 1}})
+        self.assertEqual(j["missed"][0], {"t": now - 86400, "session": "a", "read": 89999, "window": w, "usd": 1.5})
+        self.assertEqual(len(j["missed"]), 5)                              # up to 5 listed
+        self.assertEqual([ctxtree.warm_ledger(7, sid="a", now=now)[k] for k in ("pings", "hits", "misses", "stopped")],
+                         [2, 1, 1, {"deadline": 1}])
+        everything = ctxtree.warm_ledger(None, sid="old", now=now)
+        self.assertEqual((everything["pings"], everything["misses"], everything["stopped"]), (1, 1, {"off": 1}))
+        said = ctxtree.warm_ledger_lines(j)
+        self.assertEqual(said[:2], ["Last 7 days: 8 pings in 3 sessions, $6.75 at list price.",
+                                    "  Hits 2, misses 6 (75.0%), $6.50 of the cost on misses. A hit read 90% of the window or more."])
+        self.assertEqual(said[2], "    missed %s a: read 89k of 100k, $1.50" % ctxtree.stamp(now - 86400, "%m-%d %H:%M"))
+        self.assertEqual(said[7:], ["    and 1 more",
+                                    "  Keep-warm breaks even at about 1 miss in 20 pings: a miss writes the whole window again.",
+                                    "  Keepers stopped: lapsed 2, deadline 1."])
+        os.remove(os.path.join(ctxtree.warm_dir(), "journal.jsonl"))
+        self.assertEqual(ctxtree.warm_ledger_lines(ctxtree.warm_ledger(7, now=now)), ["Last 7 days: no pings."])
+
+    def test_warm_alone_shows_the_status_and_starts_nothing(self):
+        now = time.time()
+        self.mark(os.getppid(), now + 600)                                  # a keeper running, due in 10 minutes
+        with open(ctxtree.keeper_mark("dead00"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"pid": os.getppid(), "wake": now - ctxtree.WARM_STALE - 60}, f)  # long past its wake: gone
+        self.write_journal([{"t": now - 3600, "session": self.SID, "read": 82000, "window": 82003, "usd": 0.02},
+                            {"t": now - 1800, "session": "other1", "read": 0, "window": 50000, "usd": 0.6},
+                            {"t": now - 1700, "session": "other1", "stopped": "lapsed: the ping read 0k of 50k from the cache"}])
+        out = io.StringIO()
+        with self.mock.patch.object(ctxtree, "detach") as started, \
+                self.mock.patch.object(ctxtree, "the_session") as resolved, \
+                self.mock.patch.object(ctxtree, "find_session", side_effect=lambda s: self.path if s == self.SID else None), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["warm"]), 0)
+        self.assertEqual((started.call_count, resolved.call_count), (0, 0))     # no session looked for, no keeper
+        self.assertFalse(os.path.exists(os.path.join(ctxtree.warm_dir(), self.SID + ".json")))
+        self.assertEqual(self.calls(), [])
+        said = out.getvalue().splitlines()
+        self.assertEqual(said[0], "Each session is kept warm for 2 hours after each turn, from the default. Change it "
+                                  "with: %s warm --auto <hours|off>" % ctxtree.YOU)
+        self.assertEqual(said[2:4], ["Keepers running now: 1", "  %s  %s  kept until %s, next wakes %s (in 10m)" % (
+            self.SID[:8], ctxtree.short(self.folder), ctxtree.stamp(self.base + 2 * 3600), ctxtree.stamp(now + 600))])
+        self.assertIn("Last 7 days: 2 pings in 2 sessions, $0.62 at list price.", said)
+        self.assertIn("  Keep-warm breaks even at about 1 miss in 20 pings: a miss writes the whole window again.", said)
+        self.assertIn("  Keepers stopped: lapsed 1.", said)
+        os.environ["CTXTREE_WARM"] = "3"
+        out = io.StringIO()
+        with self.mock.patch.object(ctxtree, "detach") as started, contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["warm", "--json"]), 0)
+        s = json.loads(out.getvalue())
+        self.assertEqual((s["auto"]["hours"], s["auto"]["from"], started.call_count), (3.0, "CTXTREE_WARM", 0))
+        self.assertEqual([(k["session"], k["pid"]) for k in s["keepers"]], [(self.SID, os.getppid())])
+        self.assertEqual((s["journal"]["pings"], s["journal"]["misses"]), (2, 1))
+
+    def test_warm_with_a_session_shows_its_status_and_starts_nothing(self):
+        now = time.time()
+        self.write_journal([{"t": now - 3600, "session": self.SID, "read": 82000, "window": 82003, "usd": 0.02},
+                            {"t": now - 1800, "session": "other1", "read": 0, "window": 50000, "usd": 0.6}])
+        out = io.StringIO()
+        with self.mock.patch.object(ctxtree, "detach") as started, contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["warm", self.path]), 0)
+            self.mark(os.getppid(), now + 600)
+            with self.mock.patch.object(ctxtree, "find_session", return_value=self.path):
+                self.assertEqual(ctxtree.main(["warm", self.path, "--json"]), 0)
+        self.assertEqual(started.call_count, 0)
+        self.assertFalse(os.path.exists(os.path.join(ctxtree.warm_dir(), self.SID + ".json")))
+        said, js = out.getvalue().split("\n{", 1)
+        said = said.splitlines()
+        self.assertEqual(said[0], "%s in %s: no keeper runs for it now." % (self.SID[:8], ctxtree.short(self.folder)))
+        self.assertIn("It is kept warm for 2 hours after each turn, as each session is (%s warm --auto)." % ctxtree.YOU, said)
+        self.assertIn("Its cache is warm for 50 more minutes.", said)
+        self.assertIn("In the journal: 1 ping in 1 session, $0.02 at list price.", said)  # its own pings only
+        s = json.loads("{" + js)
+        self.assertEqual((s["keeper"]["pid"], s["keeper"]["until"], s["hours"], s["from"], s["never"]),
+                         (os.getppid(), self.base + 2 * 3600, 2.0, "default", None))
+
+    def test_warm_hours_alone_still_keeps_this_session_warm(self):
+        out = io.StringIO()
+        with self.mock.patch.object(ctxtree, "detach") as started, \
+                self.mock.patch.object(ctxtree, "the_session", return_value=self.path) as resolved, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["warm", "--hours", "1"]), 0)
+        resolved.assert_called_once_with(None, False)                       # this session, as the README says
+        self.assertEqual(started.call_count, 1)
+        self.assertIn("Keeping 5e55a0a1 warm until", out.getvalue())
+        self.assertEqual(ctxtree.warm_own(self.SID), 1.0)
+
     def test_a_real_keeper_runs_detached_and_leaves_when_there_is_nothing_to_keep(self):
         self.rows = []
         self.reply(0, entrypoint="sdk-cli")
