@@ -3,6 +3,22 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.13 (2026-12-17)
+
+- **Keep-warm: an idle session's prompt cache is kept for 2 hours after each turn.** A subscription's cache lives
+  an hour after it was last read, and a session left longer writes its whole context to the cache again when it's
+  next asked anything. At each turn's end, the plugin now leaves a keeper. After 55 minutes of quiet, it runs a
+  throwaway copy of the session that reads the cache and so keeps it another hour:
+  `claude -p --resume <id> --fork-session --no-session-persistence --permission-mode plan`. The session itself is
+  untouched, and the copy leaves no log. In a live trial, a session kept warm came back after 71 minutes and read
+  60,208 tokens of its 60,259 from the cache, while one left alone wrote 39,697 again.
+- **`ctxtree warm --hours N`** keeps a session warm for N hours after its last reply, and `--hours 0` stops it.
+  **`ctxtree warm --auto <hours|off>`** sets the automatic window, and `CTXTREE_WARM` overrides it. Every ping, and
+  why each keeper stopped, goes in `$XDG_STATE_HOME/ctxtree/keepwarm/journal.jsonl`.
+- **A keeper never pings a session it can't help:** one on a 5-minute cache (an API key's), one that isn't
+  interactive, or one folded since its last reply. It stops at the first ping that finds the cache already lapsed,
+  so a miss costs one ping.
+
 ## 0.3.12 (2026-12-17)
 
 - **A resume of a folded session brings back the fold.** After a fold in place, Claude Code writes the kept turns'
