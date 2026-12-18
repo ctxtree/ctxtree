@@ -3,6 +3,22 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.12 (2026-12-17)
+
+- **A resume of a folded session brings back the fold.** After a fold in place, Claude Code writes the kept turns'
+  rows with links back to rows before the fold, and with the same reply ids as the rows they copy. So
+  `claude --resume` of a folded session rebuilt the whole history from before the fold, and the fold itself was
+  lost. On one test session, the resume was 59,781 tokens where the live session was 24,988. After each fold,
+  ctxtree now puts those values right in the log, swapping each for one of exactly the same length, so the log's
+  size stays the same and Claude Code, which only appends to it, isn't disturbed. Each value it overwrites is
+  journaled first.
+- **`ctxtree mend <id>`: put right a session folded before this release**, so that `claude --resume` brings back
+  its fold. `ctxtree mend <id> --undo` puts back every byte it changed.
+- **The card doesn't offer `claude --resume` for a session whose fold left those links**, since the resume
+  wouldn't come back as it was. It offers a fresh start from the folded view first and, where `ctxtree mend` can
+  put every link right, going back after a mend. The advice for a restart says the same: `/restart` keeps the
+  session as it is, and without it, start fresh or mend first.
+
 ## 0.3.11 (2026-12-16)
 
 - **A first run with no history says where to go, or what ctxtree does.** `ctxtree` in a folder with no sessions
