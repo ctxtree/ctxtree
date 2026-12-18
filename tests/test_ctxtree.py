@@ -6669,6 +6669,15 @@ class KeepWarm(unittest.TestCase):
         self.assertEqual(self.keeper(during=during)[0], "deadline")
         self.assertEqual(self.pings(), [85, 140])
 
+    def test_a_message_sent_with_no_reply_yet_starts_the_count_over_too(self):
+        def during(t):
+            if t >= self.base + 50 * 60 and len(self.rows) == 2:
+                self.rows.append(dict(human("and this?", 0), timestamp=self.iso(50), cwd=self.folder, entrypoint="cli"))
+                with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+                    f.write(json.dumps(self.rows[-1]) + "\n")
+        self.assertEqual(self.keeper(during=during)[0], "deadline")
+        self.assertEqual(self.pings(), [105])                           # the deadline still counts from the reply
+
     def test_stops_where_the_ping_finds_the_cache_lapsed(self):
         self.answer(read=1000, write=81000)
         why = self.keeper()[0]
@@ -6760,6 +6769,17 @@ class KeepWarm(unittest.TestCase):
             os.environ.update({"CLAUDE_CODE_ENTRYPOINT": "cli", "CTXTREE_WARM": "off"})
             ctxtree.hook(event, now=self.base + 120)
             self.assertEqual(started.call_count, 1)
+
+    def test_a_clear_lets_the_cleared_sessions_keeper_go(self):
+        def cleared(t):
+            if t >= self.base + 30 * 60 and os.path.exists(ctxtree.keeper_mark(self.SID)):
+                new = os.path.join(self.dir.name, "6e55a0a1-0000-4000-8000-00000000abcd.jsonl")
+                with self.mock.patch.object(ctxtree, "cleared_from", return_value=self.SID):
+                    ctxtree.hook({"hook_event_name": "SessionStart", "source": "clear", "transcript_path": new,
+                                  "session_id": "6e55a0a1-0000-4000-8000-00000000abcd", "cwd": self.folder}, now=t)
+        self.assertEqual(self.keeper(during=cleared)[0], "let go")
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.journal()[-1]["stopped"], "let go")
 
     def test_the_hooks_do_nothing_in_a_keepers_copy(self):
         os.environ.update({"CTXTREE_WARM": "2", "CTXTREE_KEEPWARM": "1"})

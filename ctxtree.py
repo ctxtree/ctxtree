@@ -1545,7 +1545,8 @@ WARM_NAP = 300        # the longest single sleep: the clock is read after each, 
 WARM_STALE = 900      # a keeper's mark this long past the wake it gave is taken for one that is gone
 WARM_READ = 0.9       # a ping that reads less than this share of the window from the cache found it lapsed already
 WARM_ASK = "Automated cache check. Reply with only the word ok and use no tools."
-WARM_DROP = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")  # the session that started the keeper's, not its own
+WARM_DROP = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID")  # the session that started
+# the keeper says these of itself, and the copy is not that session
 
 
 def warm_dir():
@@ -1689,14 +1690,23 @@ def warm_after_turn(event, now):
     return keeper_start(path, sid)
 
 
+def warm_let_go(sid):
+    """A session /clear left: nobody is in it to come back to, so its keeper leaves as it next wakes (its mark gone)"""
+    if sid and re.fullmatch(r"[0-9A-Za-z-]{6,}", str(sid)):
+        with contextlib.suppress(OSError):
+            os.remove(keeper_mark(str(sid)))
+
+
 def warm_read(path):
     """What a keeper reads of a session's log: its newest reply's time and window, how long the cache that reply left
-    lives, its model, folder and entrypoint. None where there is no reply since the log's last compaction."""
+    lives, when anything was last said there (a message sent reads the cache too, before its reply is written), its
+    model, folder and entrypoint. None where there is no reply since the log's last compaction."""
     last = last_request(path)
     if not last:
         return None
     info = tail(path)
-    return {"t": last[0], "window": info["window"] or last[1], "life": last[2], "model": info["model"],
+    return {"t": last[0], "active": max(last[0], info["last"] or 0), "window": info["window"] or last[1],
+            "life": last[2], "model": info["model"],
             "cwd": info["cwd"], "entrypoint": info["entrypoint"]}
 
 
@@ -1750,7 +1760,8 @@ def keep_warm(path, sid, now=time.time, sleep=time.sleep, pid=None):
     of the session's newest reply and its own last ping, reads the log again (a newer reply: the session is in use,
     and the count starts over), and pings: runs the throwaway copy, which reads the cache and so keeps it. Each ping
     is journaled. It stops at the deadline (the session's hours after its newest reply), at a ping that finds the
-    cache lapsed already, when claude fails or isn't found, and when keep-warm is turned off; it never pings a
+    cache lapsed already, when claude fails or isn't found, when keep-warm is turned off, and when a /clear leaves
+    the session (warm_let_go); it never pings a
     session warm_never rules out. Returns why it stopped."""
     pid = pid or os.getpid()
     if os.environ.get(KEEPWARM_ENV):
@@ -1784,7 +1795,7 @@ def warm_loop(path, sid, now, sleep, pid):
         why = warm_never(path, seen)
         if why:
             return why
-        quiet = max(seen["t"], pinged)
+        quiet = max(seen["active"], pinged)
         due = quiet + WARM_EVERY
         if due > seen["t"] + hours * 3600:
             return "deadline"
@@ -1792,8 +1803,8 @@ def warm_loop(path, sid, now, sleep, pid):
         if t < due:
             keeper_note(sid, pid, due)
             sleep(min(due - t, WARM_NAP))
-            if not keeper_mine(sid, pid):
-                return "replaced"
+            if not keeper_mine(sid, pid):  # another keeper took it, or the session was cleared (warm_let_go)
+                return "replaced" if os.path.exists(keeper_mark(sid)) else "let go"
             continue
         if t >= quiet + seen["life"]:  # woke too late (a machine asleep, a keeper started late): nothing left to keep
             return "lapsed before a ping"
@@ -4631,6 +4642,7 @@ def hook_says(event, now=None):
         cleared, sid = cleared_from(event.get("transcript_path") or "") or was, str(event.get("session_id") or "")
         if cleared and sid and folds_in_place(cleared, now)[0]:
             inplace_note(sid, ready=int(now), pid=inplace(cleared).get("pid"))
+        warm_let_go(cleared)
         return after_clear(event, now, cleared)
     if event.get("source") != "startup":
         return None
