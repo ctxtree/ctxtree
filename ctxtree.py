@@ -1685,9 +1685,29 @@ def warm_after_turn(event, now):
     sid = str(event.get("session_id") or os.path.basename(path)[:-len(".jsonl")])
     if not path.endswith(".jsonl") or not re.fullmatch(r"[0-9A-Za-z-]{6,}", sid) or machine_run():
         return None
-    if not warm_hours(sid) or keeper_seen(sid, now) is not None or not os.path.isfile(path):
+    if not warm_hours(sid) or warm_never_seen(sid, now) or keeper_seen(sid, now) is not None or not os.path.isfile(path):
         return None
     return keeper_start(path, sid)
+
+
+WARM_NEVER_FOR = 12 * 3600  # how long the Stop hook takes a keeper's "can't be warmed" at its word
+
+
+def warm_never_note(sid, why, now):
+    """Note that a session can't be warmed, so its turns' ends start no keeper for a while: only for what lasts (an
+    API key's cache, a program's run, a folder gone). Not stale links, which the mend after a fold puts right at a
+    later hook, nor a log with no reply yet."""
+    if not why.startswith(("a 5-minute cache", "not an interactive session", "its folder is gone")):
+        return
+    with contextlib.suppress(OSError), open(os.path.join(warm_dir(), sid + ".never"), "w", encoding="utf-8") as f:
+        json.dump({"t": round(now), "why": why}, f)
+
+
+def warm_never_seen(sid, now):
+    try:
+        return now - os.path.getmtime(os.path.join(warm_dir(), sid + ".never")) < WARM_NEVER_FOR
+    except OSError:
+        return False
 
 
 def warm_let_go(sid):
@@ -1738,7 +1758,8 @@ def warm_ping(sid, seen):
     env[KEEPWARM_ENV] = "1"
     try:
         r = subprocess.run(cmd, cwd=seen["cwd"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                           encoding="utf-8", errors="replace", timeout=300)
+                           encoding="utf-8", errors="replace", timeout=300,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
         said = json.loads(r.stdout or "null")
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         return None, "claude failed: %s" % (str(e)[:200] or type(e).__name__)
@@ -1781,20 +1802,24 @@ def keep_warm(path, sid, now=time.time, sleep=time.sleep, pid=None):
 
 
 def warm_loop(path, sid, now, sleep, pid):
-    pinged = 0.0
+    """The keeper's passes. The log is read again only where it changed since the last pass (its size and time)."""
+    pinged, seen, read = 0.0, None, None
     while True:
+        if not keeper_mine(sid, pid):  # another keeper took it, or the session was cleared (warm_let_go)
+            return "replaced" if os.path.exists(keeper_mark(sid)) else "let go"
         hours = warm_hours(sid)
         if not hours:
             return "off"
         try:
-            seen = warm_read(path)
+            st = os.stat(path)
+            if (st.st_size, st.st_mtime) != read:
+                seen, read = warm_read(path), (st.st_size, st.st_mtime)
+                why = warm_never(path, seen) if seen else "no reply to keep"
+                if why:
+                    warm_never_note(sid, why, now())
+                    return why
         except OSError:
             return "its log is gone"
-        if not seen:
-            return "no reply to keep"
-        why = warm_never(path, seen)
-        if why:
-            return why
         quiet = max(seen["active"], pinged)
         due = quiet + WARM_EVERY
         if due > seen["t"] + hours * 3600:
@@ -1803,8 +1828,6 @@ def warm_loop(path, sid, now, sleep, pid):
         if t < due:
             keeper_note(sid, pid, due)
             sleep(min(due - t, WARM_NAP))
-            if not keeper_mine(sid, pid):  # another keeper took it, or the session was cleared (warm_let_go)
-                return "replaced" if os.path.exists(keeper_mark(sid)) else "let go"
             continue
         if t >= quiet + seen["life"]:  # woke too late (a machine asleep, a keeper started late): nothing left to keep
             return "lapsed before a ping"
@@ -1847,6 +1870,8 @@ def warm_command(a):
         sys.exit(str(e))
     with open(os.path.join(warm_dir(), sid + ".json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump({"hours": hours, "set": round(time.time())}, f)
+    with contextlib.suppress(OSError):  # asked for by name: looked at afresh
+        os.remove(os.path.join(warm_dir(), sid + ".never"))
     if not hours:
         print("%s is not kept warm now: its keeper stops as it next wakes." % sid[:8])
         return 0

@@ -6700,11 +6700,20 @@ class KeepWarm(unittest.TestCase):
         self.assertEqual(self.keeper(start=70)[0], "lapsed before a ping")
         self.assertEqual(self.calls(), [])
 
+    def stale(self):
+        """stale_links says 3 until unstale (not patch.stopall, which would stop setUp's patch of the environment too)"""
+        self.stale_patch = self.mock.patch.object(ctxtree, "stale_links", return_value=3)
+        self.stale_patch.start()
+
+    def unstale(self):
+        if getattr(self, "stale_patch", None):
+            self.stale_patch.stop()
+            self.stale_patch = None
+
     def test_never_pings(self):
-        stale = self.mock.patch.object(ctxtree, "stale_links", return_value=3)
         cases = (("a 5-minute cache", lambda: self.reply(0, five=True)),
                  ("not an interactive session", lambda: self.reply(0, entrypoint="sdk-cli")),
-                 ("stale links after a fold", stale.start),
+                 ("stale links after a fold", self.stale),
                  ("inside a keeper's copy", lambda: os.environ.__setitem__("CTXTREE_KEEPWARM", "1")),
                  ("off", lambda: os.environ.__setitem__("CTXTREE_WARM", "off")))
         for said, make in cases:
@@ -6716,9 +6725,47 @@ class KeepWarm(unittest.TestCase):
                 try:
                     why = self.keeper()[0]
                 finally:
-                    self.mock.patch.stopall()
+                    self.unstale()
                 self.assertTrue(why.startswith(said), why)
                 self.assertEqual(self.calls(), [])
+
+    def test_a_session_that_cant_be_warmed_starts_no_keeper_each_turn(self):
+        event = {"hook_event_name": "Stop", "session_id": self.SID, "transcript_path": self.path, "cwd": self.folder}
+        os.environ["CTXTREE_WARM"] = "2"
+        with self.mock.patch.object(ctxtree, "detach") as started:
+            for make, lasts in ((lambda: self.reply(0, five=True), True), (self.stale, False)):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(ctxtree.warm_dir(), self.SID + ".never"))
+                self.rows = []
+                self.reply(0)
+                make()
+                try:
+                    self.keeper()
+                finally:
+                    self.unstale()
+                ctxtree.hook(event, now=self.base + 15 * 60)
+                self.assertEqual(started.call_count, 0 if lasts else 1)     # stale links: a mend may put them right
+                started.reset_mock()
+            with open(os.path.join(ctxtree.warm_dir(), self.SID + ".never"), "w", encoding="utf-8") as f:
+                f.write("{}")
+            ctxtree.hook(event, now=time.time() + ctxtree.WARM_NEVER_FOR + 60)  # a while later it is looked at again
+            self.assertEqual(started.call_count, 1)
+            self.reply(0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                ctxtree.main(["warm", self.path])                           # asked for by name: looked at afresh
+            self.assertFalse(os.path.exists(os.path.join(ctxtree.warm_dir(), self.SID + ".never")))
+
+    def test_a_let_go_during_a_ping_is_not_undone(self):
+        real = ctxtree.warm_ping
+
+        def ping(sid, seen):
+            got = real(sid, seen)
+            ctxtree.warm_let_go(sid)                                         # a /clear while the copy ran
+            return got
+        with self.mock.patch.object(ctxtree, "warm_ping", side_effect=ping):
+            self.assertEqual(self.keeper()[0], "let go")
+        self.assertEqual(self.pings(), [55])
+        self.assertFalse(os.path.exists(ctxtree.keeper_mark(self.SID)))
 
     def test_stops_when_keep_warm_is_turned_off_while_it_sleeps(self):
         def during(t):
