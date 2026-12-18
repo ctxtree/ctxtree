@@ -16,9 +16,11 @@ def setUpModule():
     write this machine's, and the first ctxtree without the fill to run there tidies what the fill left (fill_gone)."""
     home = tempfile.TemporaryDirectory()
     names = ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")
-    was = {k: os.environ.get(k) for k in names + ("CLAUDE_PID",)}
+    was = {k: os.environ.get(k) for k in names + ("CLAUDE_PID", "CTXTREE_WARM", "CTXTREE_KEEPWARM")}
     os.environ.update({k: os.path.join(home.name, k) for k in names})
     os.environ.pop("CLAUDE_PID", None)  # run from inside Claude Code, the suite is no session of that process
+    os.environ.pop("CTXTREE_KEEPWARM", None)  # run from a keeper's copy, the hooks would say nothing
+    os.environ["CTXTREE_WARM"] = "off"  # no keeper left running from a test's Stop hook (KeepWarm turns it on)
 
     def back():
         for k, v in was.items():
@@ -6533,3 +6535,265 @@ class Health(unittest.TestCase):
         self.assertIn("aaaa1111", out.getvalue())
         self.assertIn("began before ctxtree's hooks last changed", out.getvalue())
         self.assertIn("claude --resume %s" % self.sid, out.getvalue())
+
+
+# A stand-in for `claude`: it notes how it was run, and answers what the test chose (answer.json)
+STANDIN = '''import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "calls.jsonl"), "a", encoding="utf-8") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "keepwarm": os.environ.get("CTXTREE_KEEPWARM"),
+                        "claudecode": os.environ.get("CLAUDECODE")}) + "\\n")
+with open(os.path.join(here, "answer.json"), encoding="utf-8") as f:
+    answer = json.load(f)
+sys.stdout.write(answer["out"])
+sys.exit(answer["code"])
+'''
+
+
+class KeepWarm(unittest.TestCase):
+    """The keeper: a throwaway copy of an idle session, run after each 55 minutes of quiet, keeps its cache warm"""
+    SID = "5e55a0a1-0000-4000-8000-00000000abcd"
+
+    def setUp(self):
+        from unittest import mock
+        self.mock = mock
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        d = self.dir.name
+        self.bin, self.folder = os.path.join(d, "bin"), os.path.join(d, "app")
+        os.makedirs(self.bin)
+        os.makedirs(self.folder)
+        env = mock.patch.dict(os.environ, {k: os.path.join(d, k) for k in ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("CTXTREE_WARM", "CTXTREE_KEEPWARM"):
+            os.environ.pop(k, None)
+        os.environ.update({"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"})  # the session the keeper is started in
+        os.environ["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
+        self.path = os.path.join(d, self.SID + ".jsonl")
+        self.base = float(int(time.time()) - 600)  # its reply, ten minutes ago
+        self.rows = []
+        self.reply(0)
+        self.answer(read=82000, write=400)
+        script = os.path.join(self.bin, "standin.py")
+        with open(script, "w", encoding="utf-8", newline="\n") as f:
+            f.write(STANDIN)
+        if os.name == "nt":
+            with open(os.path.join(self.bin, "claude.cmd"), "w", encoding="utf-8", newline="\r\n") as f:
+                f.write('@"%s" "%s" %%*\n' % (sys.executable, script))
+        else:
+            with open(os.path.join(self.bin, "claude"), "w", encoding="utf-8", newline="\n") as f:
+                f.write('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, script))
+            os.chmod(os.path.join(self.bin, "claude"), 0o755)
+
+    def iso(self, minutes):
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(self.base + minutes * 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    def reply(self, m, five=False, entrypoint="cli"):
+        made = {"ephemeral_5m_input_tokens": 2000} if five else {"ephemeral_1h_input_tokens": 2000}
+        said = dict(human("go on", 0), timestamp=self.iso(m), cwd=self.folder, entrypoint=entrypoint, sessionId=self.SID)
+        self.rows += [said, {"type": "assistant", "timestamp": self.iso(m), "cwd": self.folder, "entrypoint": entrypoint,
+                             "sessionId": self.SID, "message": {
+                                 "id": "r%d" % m, "role": "assistant", "model": "claude-opus-5-5",
+                                 "content": [{"type": "text", "text": "done"}],
+                                 "usage": {"input_tokens": 3, "cache_read_input_tokens": 80000, "cache_creation_input_tokens": 2000,
+                                           "output_tokens": 50, "cache_creation": made}}}]
+        with open(self.path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in self.rows))
+
+    def answer(self, read=0, write=0, code=0, out=None):
+        out = out if out is not None else json.dumps({
+            "type": "result", "is_error": False, "result": "ok", "total_cost_usd": 0.02,
+            "usage": {"input_tokens": 5, "cache_read_input_tokens": read, "cache_creation_input_tokens": write, "output_tokens": 2}})
+        with open(os.path.join(self.bin, "answer.json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"out": out, "code": code}, f)
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.bin, "calls.jsonl"), encoding="utf-8") as f:
+                return [json.loads(line) for line in f]
+        except OSError:
+            return []
+
+    def journal(self):
+        try:
+            with open(os.path.join(ctxtree.warm_dir(), "journal.jsonl"), encoding="utf-8") as f:
+                return [json.loads(line) for line in f]
+        except OSError:
+            return []
+
+    def pings(self):
+        """The minutes after the first reply each ping was run at"""
+        return [round((r["t"] - self.base) / 60) for r in self.journal() if "read" in r]
+
+    def keeper(self, start=11, during=None, pid=None):
+        clock, naps = {"t": self.base + start * 60}, []
+
+        def sleep(s):
+            naps.append(s)
+            clock["t"] += s
+            if during:
+                during(clock["t"])
+            if len(naps) > 1000:
+                raise AssertionError("the keeper never stopped")
+        return ctxtree.keep_warm(self.path, self.SID, now=lambda: clock["t"], sleep=sleep, pid=pid), naps
+
+    def mark(self, pid, wake):
+        with open(ctxtree.keeper_mark(self.SID), "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"pid": pid, "wake": wake}, f)
+
+    def test_pings_at_55_minutes_then_again_then_stops_at_the_deadline(self):
+        why, naps = self.keeper()
+        self.assertEqual(why, "deadline")
+        self.assertEqual(self.pings(), [55, 110])                       # none at 165: past 2 hours after the reply
+        self.assertTrue(naps and max(naps) <= ctxtree.WARM_NAP)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["argv"], ["-p", "--resume", self.SID, "--fork-session", "--no-session-persistence",
+                                            "--permission-mode", "plan", "--model", "claude-opus-5-5", "--output-format",
+                                            "json", ctxtree.WARM_ASK])
+        self.assertEqual(os.path.realpath(calls[0]["cwd"]), os.path.realpath(self.folder))
+        self.assertEqual(calls[0]["keepwarm"], "1")                     # its own hooks do nothing
+        self.assertIsNone(calls[0]["claudecode"])                       # not taken for a session inside another
+        ping = [r for r in self.journal() if "read" in r][0]
+        self.assertEqual((ping["read"], ping["write"], ping["usd"], ping["window"], ping["session"]),
+                         (82000, 400, 0.02, 82003, self.SID))
+        self.assertEqual(self.journal()[-1]["stopped"], "deadline")
+        self.assertFalse(os.path.exists(ctxtree.keeper_mark(self.SID)))  # the session is free for the next keeper
+
+    def test_a_newer_reply_starts_the_count_over(self):
+        def during(t):
+            if t >= self.base + 30 * 60 and len(self.rows) == 2:
+                self.reply(30)
+        self.assertEqual(self.keeper(during=during)[0], "deadline")
+        self.assertEqual(self.pings(), [85, 140])
+
+    def test_stops_where_the_ping_finds_the_cache_lapsed(self):
+        self.answer(read=1000, write=81000)
+        why = self.keeper()[0]
+        self.assertTrue(why.startswith("lapsed"), why)
+        self.assertEqual(self.pings(), [55])
+        self.assertEqual(self.journal()[-1]["stopped"], why)
+
+    def test_stops_where_claude_fails_or_is_not_found(self):
+        self.answer(code=1, out="Error: no conversation found")
+        why = self.keeper()[0]
+        self.assertTrue(why.startswith("claude failed"), why)
+        self.assertEqual((len(self.calls()), self.pings()), (1, []))
+        empty = os.path.join(self.dir.name, "empty")
+        os.makedirs(empty)
+        os.environ["PATH"] = empty
+        self.assertEqual(self.keeper()[0], "claude isn't on the PATH")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_keeper_that_wakes_after_the_cache_lapsed_does_not_ping(self):
+        self.assertEqual(self.keeper(start=70)[0], "lapsed before a ping")
+        self.assertEqual(self.calls(), [])
+
+    def test_never_pings(self):
+        stale = self.mock.patch.object(ctxtree, "stale_links", return_value=3)
+        cases = (("a 5-minute cache", lambda: self.reply(0, five=True)),
+                 ("not an interactive session", lambda: self.reply(0, entrypoint="sdk-cli")),
+                 ("stale links after a fold", stale.start),
+                 ("inside a keeper's copy", lambda: os.environ.__setitem__("CTXTREE_KEEPWARM", "1")),
+                 ("off", lambda: os.environ.__setitem__("CTXTREE_WARM", "off")))
+        for said, make in cases:
+            with self.subTest(said), self.mock.patch.dict(os.environ):
+                self.rows = []
+                make()
+                if not self.rows:
+                    self.reply(0)
+                try:
+                    why = self.keeper()[0]
+                finally:
+                    self.mock.patch.stopall()
+                self.assertTrue(why.startswith(said), why)
+                self.assertEqual(self.calls(), [])
+
+    def test_stops_when_keep_warm_is_turned_off_while_it_sleeps(self):
+        def during(t):
+            if t >= self.base + 30 * 60:
+                ctxtree.config_set("keepwarm", "off")
+        self.assertEqual(self.keeper(during=during)[0], "off")
+        self.assertEqual(self.calls(), [])
+
+    def test_one_keeper_a_session(self):
+        self.mark(os.getppid(), self.base + 55 * 60)                       # another keeper, alive and due to wake
+        self.assertEqual(self.keeper()[0], "a keeper runs already")
+        self.assertEqual(self.calls(), [])
+        with open(ctxtree.keeper_mark(self.SID), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["pid"], os.getppid())             # its mark is left as it was
+
+        def taken(t):
+            if t >= self.base + 20 * 60:
+                self.mark(os.getppid(), t + 3000)
+        os.remove(ctxtree.keeper_mark(self.SID))
+        self.assertEqual(self.keeper(during=taken)[0], "replaced")         # two started at once: one leaves at its wake
+        self.assertEqual(self.calls(), [])
+
+    def test_a_gone_keepers_mark_is_taken_over(self):
+        import subprocess
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        for pid, wake in ((p.pid, self.base + 55 * 60), (os.getppid(), self.base - 3600)):  # ended; or long past its wake
+            with self.subTest(pid=pid):
+                self.mark(pid, wake)
+                self.assertEqual(self.keeper()[0], "deadline")
+        self.assertEqual(self.pings(), [55, 110, 55, 110])
+
+    def test_the_stop_hook_starts_a_keeper(self):
+        os.environ["CTXTREE_WARM"] = "2"
+        event = {"hook_event_name": "Stop", "session_id": self.SID, "transcript_path": self.path, "cwd": self.folder}
+        with self.mock.patch.object(ctxtree, "detach") as started:
+            ctxtree.hook(event, now=self.base + 60)
+            self.assertEqual(started.call_count, 1)
+            argv, env = started.call_args[0][0], started.call_args[1]["env"]
+            self.assertEqual(argv[1:], [os.path.abspath(ctxtree.__file__), "warm", "--keeper", "--sid", self.SID, self.path])
+            self.assertNotIn("CLAUDECODE", env)
+            self.mark(os.getppid(), self.base + 3600)                       # its keeper runs: no second one
+            ctxtree.hook(event, now=self.base + 120)
+            os.remove(ctxtree.keeper_mark(self.SID))
+            ctxtree.hook(dict(event, hook_event_name="SessionStart", source="startup"), now=self.base + 120)
+            os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"                # a program's run
+            ctxtree.hook(event, now=self.base + 120)
+            os.environ.update({"CLAUDE_CODE_ENTRYPOINT": "cli", "CTXTREE_WARM": "off"})
+            ctxtree.hook(event, now=self.base + 120)
+            self.assertEqual(started.call_count, 1)
+
+    def test_the_hooks_do_nothing_in_a_keepers_copy(self):
+        os.environ.update({"CTXTREE_WARM": "2", "CTXTREE_KEEPWARM": "1"})
+        event = {"hook_event_name": "Stop", "session_id": self.SID, "transcript_path": self.path, "cwd": self.folder}
+        with self.mock.patch.object(ctxtree, "detach") as started, self.mock.patch.object(ctxtree, "hook_says") as says:
+            self.assertIsNone(ctxtree.hook(event))
+            self.assertIsNone(ctxtree.hook(dict(event, hook_event_name="SessionStart", source="resume")))
+        self.assertEqual((started.call_count, says.call_count), (0, 0))
+
+    def test_warm_command(self):
+        out = io.StringIO()
+        with self.mock.patch.object(ctxtree, "detach") as started, contextlib.redirect_stdout(out):
+            self.assertEqual(ctxtree.main(["warm", self.path, "--hours", "1"]), 0)
+        self.assertIn("Keeping 5e55a0a1 warm until", out.getvalue())
+        self.assertEqual(started.call_args[0][0][-5:], ["warm", "--keeper", "--sid", self.SID, self.path])
+        self.assertEqual(ctxtree.warm_hours(self.SID), 1.0)                # its own hours, whatever the default
+        self.assertEqual(self.keeper()[0], "deadline")
+        self.assertEqual(self.pings(), [55])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ctxtree.main(["warm", "--auto", "off"]), 0)
+            self.assertEqual((ctxtree.warm_auto(), ctxtree.warm_hours("other1"), ctxtree.warm_hours(self.SID)), (0, 0, 1.0))
+            self.assertEqual(ctxtree.main(["warm", "--auto", "3"]), 0)
+            self.assertEqual((ctxtree.warm_auto(), ctxtree.config_get("keepwarm")), (3.0, "3"))
+            os.environ["CTXTREE_WARM"] = "off"
+            self.assertEqual(ctxtree.warm_auto(), 0)                       # the variable beats the saved one
+            self.assertEqual(ctxtree.main(["warm", self.path, "--hours", "0"]), 0)
+            self.assertEqual(ctxtree.warm_hours(self.SID), 0)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            ctxtree.main(["warm", "--auto", "soon"])
+
+    def test_a_real_keeper_runs_detached_and_leaves_when_there_is_nothing_to_keep(self):
+        self.rows = []
+        self.reply(0, entrypoint="sdk-cli")
+        p = ctxtree.keeper_start(self.path, self.SID)
+        self.assertEqual(p.wait(timeout=60), 0)
+        self.assertEqual(self.journal()[-1], dict(self.journal()[-1], session=self.SID, stopped="not an interactive session"))
+        self.assertEqual(self.calls(), [])
