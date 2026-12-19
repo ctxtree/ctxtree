@@ -62,7 +62,7 @@ such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxt
 """
 import argparse, contextlib, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
 
-__version__ = "0.3.13"
+__version__ = "0.3.14"
 from datetime import datetime
 
 ROOT = os.path.expanduser("~/.claude/projects")

@@ -3,6 +3,11 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.14 (2026-12-18)
+
+- Run `ctxtree warm` without arguments to inspect the current status. It no longer starts a two-hour keeper as a side effect of checking status.
+- The warm ledger prices each ping from its token counts. A resumed session's running total could inflate the reported cost of a single ping. When the model has no known price, the ledger leaves that cost unknown.
+
 ## 0.3.13 (2026-12-17)
 
 - **Keep-warm: an idle session's prompt cache is kept for 2 hours after each turn.** A subscription's cache lives
