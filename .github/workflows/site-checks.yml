@@ -53,7 +53,7 @@ jobs:
         run: .github/site-checks/design-check.sh http://127.0.0.1:4400
       - name: SEO check (titles, descriptions, canonicals, one address per page, links)
         if: steps.changed.outputs.site == 'true'
-        run: npx -y pageseo@0.1.0 check http://127.0.0.1:4400 --canonical-host https://ctxtree.com
+        run: npx -y pageseo@0.2.1 check http://127.0.0.1:4400 --canonical-host https://ctxtree.com
 
   live:
     # After a merge to main that changes a public page: wait for Vercel's production deploy of this commit, then check
@@ -101,4 +101,4 @@ jobs:
         run: .github/site-checks/design-check.sh https://ctxtree.com
       - name: SEO check on https://ctxtree.com
         if: steps.changed.outputs.site == 'true'
-        run: npx -y pageseo@0.1.0 check https://ctxtree.com --canonical-host https://ctxtree.com
+        run: npx -y pageseo@0.2.1 check https://ctxtree.com --canonical-host https://ctxtree.com
