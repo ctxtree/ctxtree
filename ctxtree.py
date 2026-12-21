@@ -1778,13 +1778,18 @@ def warm_settings():
     `claude` is a .cmd file. Written only where it isn't there as it should be, and in one step (keepers run at once)."""
     path = os.path.join(warm_dir(), "ping-settings.json")
     want = json.dumps(WARM_HOOKS_OFF)
-    with contextlib.suppress(OSError), open(path, encoding="utf-8") as f:
+    with contextlib.suppress(OSError, ValueError), open(path, encoding="utf-8") as f:
         if f.read() == want:
             return path
     tmp = "%s.%d" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(want)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(want)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
     return path
 
 
@@ -1809,11 +1814,12 @@ def warm_ping(sid, seen):
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
     except (OSError, subprocess.SubprocessError) as e:
         return None, "claude failed: %s" % (str(e)[:200] or type(e).__name__)
-    said, first = None, None
-    for line in (r.stdout or "").splitlines():
+    said, first, plain = None, None, []
+    for line in (r.stdout or "").split("\n"):  # not splitlines: JSON.stringify leaves U+2028, U+2029 and U+0085 raw
         try:
             e = json.loads(line)
         except ValueError:
+            plain += [line.strip()] if line.strip() else []
             continue
         if not isinstance(e, dict):
             continue
@@ -1822,8 +1828,10 @@ def warm_ping(sid, seen):
             said = e
         elif first is None and e.get("type") == "assistant" and isinstance(m, dict) and isinstance(m.get("usage"), dict):
             first = m["usage"]
-    if r.returncode or said is None or said.get("is_error"):
-        return None, "claude failed (exit %s): %s" % (r.returncode, one_line((r.stdout or "") + (r.stderr or ""), 200))
+    if r.returncode or said is None or said.get("is_error"):  # said with its own words where it gave a result: the
+        told = said and (said.get("result") or said.get("subtype"))  # stream's head is the init line, not the error
+        told = str(told) if told else " ".join([r.stderr or ""] + plain)
+        return None, "claude failed (exit %s): %s" % (r.returncode, one_line(told, 200))
     num = lambda u, k: u.get(k) if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) else 0
     u = said.get("usage") if isinstance(said.get("usage"), dict) else {}
     got = {"read": num(u, "cache_read_input_tokens"), "write": num(u, "cache_creation_input_tokens"),

@@ -6545,7 +6545,7 @@ with open(os.path.join(here, "calls.jsonl"), "a", encoding="utf-8") as f:
                         "claudecode": os.environ.get("CLAUDECODE")}) + "\\n")
 with open(os.path.join(here, "answer.json"), encoding="utf-8") as f:
     answer = json.load(f)
-sys.stdout.write(answer["out"])
+sys.stdout.buffer.write(answer["out"].encode("utf-8"))  # as claude writes it, on Windows too (not the console's code page)
 sys.exit(answer["code"])
 '''
 
@@ -6715,6 +6715,21 @@ class KeepWarm(unittest.TestCase):
         self.assertEqual(self.keeper()[0], "deadline")
         self.assertEqual(self.pings(), [55, 110])
 
+    def test_a_ping_stream_with_odd_lines_is_read_whole(self):
+        # JSON.stringify leaves U+2028, U+2029 and U+0085 raw, which str.splitlines() splits at; a blank or plain line
+        # between the stream's lines is passed over; a settings file that isn't UTF-8 is written again
+        with open(os.path.join(ctxtree.warm_dir(), "ping-settings.json"), "wb") as f:
+            f.write(b"\xff\xfe{")
+        reply = {"type": "assistant", "message": {"content": [{"type": "text", "text": "o k \u0085"}],
+                                                  "usage": {"cache_read_input_tokens": 1000}}}
+        said = {"type": "result", "is_error": False, "result": "o k", "total_cost_usd": 0.02,
+                "usage": {"input_tokens": 5, "cache_read_input_tokens": 90000, "cache_creation_input_tokens": 81000,
+                          "output_tokens": 2}}
+        self.answer(out="\n".join([json.dumps({"type": "system"}), "", "a plain line", json.dumps(reply, ensure_ascii=False),
+                                   json.dumps(said, ensure_ascii=False), ""]))
+        self.assertEqual(self.keeper()[0], "lapsed: the ping read 1k of 82k from the cache")
+        self.assertEqual([(r["first"], r["read"]) for r in self.journal() if "read" in r], [(1000, 90000)])
+
     def test_the_journal_judges_a_ping_by_its_first_request(self):
         now, w = 1_800_000_000, 100000
         row = lambda sid, first, read: dict({"t": now, "session": sid, "read": read, "write": w, "window": w,
@@ -6736,6 +6751,17 @@ class KeepWarm(unittest.TestCase):
         os.environ["PATH"] = empty
         self.assertEqual(self.keeper()[0], "claude isn't on the PATH")
         self.assertEqual(len(self.calls()), 1)
+
+    def test_a_failed_ping_says_why_in_claudes_words(self):
+        # 0.3.14 journaled the output's first 200 characters, which said nothing of why (7 keepers on 12-18)
+        init = {"type": "system", "subtype": "init", "tools": ["Bash"] * 100}
+        said = {"type": "result", "is_error": True, "result": "Claude usage limit reached", "total_cost_usd": 0}
+        self.answer(code=1, out=json.dumps(init) + "\n" + json.dumps(said) + "\n")
+        self.assertEqual(self.keeper()[0], "claude failed (exit 1): Claude usage limit reached")
+        self.answer(code=0, out=json.dumps(init) + "\n" + json.dumps(dict(said, result="", subtype="error_during_execution")))
+        self.assertEqual(self.keeper()[0], "claude failed (exit 0): error_during_execution")
+        self.answer(code=1, out=json.dumps(init) + "\nError: no conversation found\n")   # no result: its plain words
+        self.assertEqual(self.keeper()[0], "claude failed (exit 1): Error: no conversation found")
 
     def test_a_keeper_that_wakes_after_the_cache_lapsed_does_not_ping(self):
         self.assertEqual(self.keeper(start=70)[0], "lapsed before a ping")
