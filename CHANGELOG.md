@@ -3,6 +3,13 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.15 (2026-12-20)
+
+<!-- covers: #128 -->
+- Keep-warm pings now run with all hooks off. Before, a Stop hook in your setup could send a ping back for more, so it made two or three requests and cost that much more. A ping that found the cache lapsed could also be counted as a hit.
+- A ping counts as a hit or a miss by its first request alone. `ctxtree warm` reads journal rows written before this version as it always has.
+- A keeper that stops because `claude` failed now records claude's own error message in the journal.
+
 ## 0.3.14 (2026-12-18)
 
 - Run `ctxtree warm` without arguments to inspect the current status. It no longer starts a two-hour keeper as a side effect of checking status.
