@@ -1541,7 +1541,10 @@ def detach(cmd, env=None):
 # window to the cache again when it is next asked anything, at the price of a one-hour write (twice that of input).
 # A throwaway copy of the session (`claude -p --resume <id> --fork-session --no-session-persistence`), run inside the
 # hour, reads the cache (about a fortieth of that) and so keeps it alive another hour; the session itself is untouched.
+# The copy runs no hooks (warm_settings): a Stop hook that sends it back makes it ask again, and that ask reads back
+# what the first wrote, so a ping that found the cache lapsed read as one that found it warm.
 KEEPWARM_ENV = "CTXTREE_KEEPWARM"  # set on a keeper's copy: ctxtree's hooks there do nothing (no keeper of a keeper)
+WARM_HOOKS_OFF = {"disableAllHooks": True}  # the copy's settings, on top of its own: hooks aren't in what it sends first
 WARM_HOURS = 2.0      # how long after each turn a session is kept warm, unless `warm --auto` or CTXTREE_WARM say
 WARM_EVERY = 55 * 60  # seconds of quiet before a ping: inside the hour the cache lives
 WARM_NAP = 300        # the longest single sleep: the clock is read after each, so a machine that slept is seen
@@ -1770,28 +1773,62 @@ def warm_never(path, seen):
     return None
 
 
+def warm_settings():
+    """The copy's settings file (WARM_HOOKS_OFF), named by its path: JSON on the command line loses its quotes where
+    `claude` is a .cmd file. Written only where it isn't there as it should be, and in one step (keepers run at once)."""
+    path = os.path.join(warm_dir(), "ping-settings.json")
+    want = json.dumps(WARM_HOOKS_OFF)
+    with contextlib.suppress(OSError), open(path, encoding="utf-8") as f:
+        if f.read() == want:
+            return path
+    tmp = "%s.%d" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(want)
+    os.replace(tmp, path)
+    return path
+
+
 def warm_ping(sid, seen):
-    """Run the throwaway copy once: ({read, write, input, output, usd}, None), or (None, why it failed)"""
+    """Run the throwaway copy once: ({read, write, input, output, usd, first}, None), or (None, why it failed). The
+    tokens and usd are the whole run's; `first` is what its first request read from the cache, the one that finds the
+    session's cache warm or not (a later one, where the model used a tool anyway, reads back what the first wrote)."""
     exe = shutil.which("claude")
     if not exe:
         return None, "claude isn't on the PATH"
+    try:
+        settings = warm_settings()
+    except OSError as e:
+        return None, "the copy's settings can't be written: %s" % (str(e)[:200] or type(e).__name__)
     cmd = [exe, "-p", "--resume", sid, "--fork-session", "--no-session-persistence", "--permission-mode", "plan",
-           "--model", seen["model"], "--output-format", "json", WARM_ASK]
+           "--settings", settings, "--model", seen["model"], "--output-format", "stream-json", "--verbose", WARM_ASK]
     env = {k: v for k, v in os.environ.items() if k not in WARM_DROP}
     env[KEEPWARM_ENV] = "1"
     try:
         r = subprocess.run(cmd, cwd=seen["cwd"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
                            encoding="utf-8", errors="replace", timeout=300,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
-        said = json.loads(r.stdout or "null")
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.SubprocessError) as e:
         return None, "claude failed: %s" % (str(e)[:200] or type(e).__name__)
-    if r.returncode or not isinstance(said, dict) or said.get("is_error"):
+    said, first = None, None
+    for line in (r.stdout or "").splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        m = e.get("message")
+        if e.get("type") == "result":
+            said = e
+        elif first is None and e.get("type") == "assistant" and isinstance(m, dict) and isinstance(m.get("usage"), dict):
+            first = m["usage"]
+    if r.returncode or said is None or said.get("is_error"):
         return None, "claude failed (exit %s): %s" % (r.returncode, one_line((r.stdout or "") + (r.stderr or ""), 200))
+    num = lambda u, k: u.get(k) if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) else 0
     u = said.get("usage") if isinstance(said.get("usage"), dict) else {}
-    num = lambda k: u.get(k) if isinstance(u.get(k), int) and not isinstance(u.get(k), bool) else 0
-    got = {"read": num("cache_read_input_tokens"), "write": num("cache_creation_input_tokens"),
-           "input": num("input_tokens"), "output": num("output_tokens")}
+    got = {"read": num(u, "cache_read_input_tokens"), "write": num(u, "cache_creation_input_tokens"),
+           "input": num(u, "input_tokens"), "output": num(u, "output_tokens")}
+    got["first"] = num(first, "cache_read_input_tokens") if first is not None else got["read"]
     usd = said.get("total_cost_usd")  # claude's own figure, kept as it said it; warm_ledger prices from the tokens
     got["usd"] = usd if isinstance(usd, (int, float)) and not isinstance(usd, bool) else warm_cost(got, seen["model"])
     return got, None
@@ -1865,8 +1902,8 @@ def warm_loop(path, sid, now, sleep, pid):
         if failed:
             return failed
         warm_journal(dict(got, t=round(pinged), session=sid, window=seen["window"], model=seen["model"]))
-        if got["read"] < WARM_READ * seen["window"]:
-            return "lapsed: the ping read %dk of %dk from the cache" % (got["read"] // 1000, seen["window"] // 1000)
+        if got["first"] < WARM_READ * seen["window"]:
+            return "lapsed: the ping read %dk of %dk from the cache" % (got["first"] // 1000, seen["window"] // 1000)
 
 
 WARM_DAYS = 7   # the days of the journal `warm` reads
@@ -1876,11 +1913,13 @@ WARM_EVEN = 20  # keep-warm breaks even at about 1 miss in this many pings (ctxt
 def warm_ledger(days=WARM_DAYS, sid=None, now=None):
     """The journal read as ctxtree-notes' study/keepwarm-journal.py reads it: the pings of the last `days` (all of
     them where None; one session's where `sid`), each a hit where it read at least WARM_READ of the window from the
-    cache and a miss where less, what they cost, and why keepers stopped, counted by the reason up to any colon. A
+    cache and a miss where less, what they cost, and why keepers stopped, counted by the reason up to any colon. What
+    a ping read is its first request's (`first`), or the whole run's in a row from before 0.3.15, which has none. A
     ping is priced from its tokens where it has all four and its model has prices (warm_cost), and by its usd where
     not."""
     since = (now or time.time()) - days * 86400 if days is not None else float("-inf")
     num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+    read = lambda r: num(r["first"]) if "first" in r else num(r.get("read"))
 
     def cost(r):
         tokens = all(isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)
@@ -1905,11 +1944,11 @@ def warm_ledger(days=WARM_DAYS, sid=None, now=None):
             stops[why] = stops.get(why, 0) + 1
         elif num(r.get("window")) > 0:
             pings.append(r)
-    misses = [r for r in pings if num(r.get("read")) < WARM_READ * r["window"]]
+    misses = [r for r in pings if read(r) < WARM_READ * r["window"]]
     usd = lambda rs: round(sum(cost(r) for r in rs), 4)
     return {"days": days, "pings": len(pings), "sessions": len({str(r.get("session")) for r in pings}),
             "hits": len(pings) - len(misses), "misses": len(misses), "usd": usd(pings), "misses_usd": usd(misses),
-            "missed": [{"t": num(r.get("t")), "session": str(r.get("session") or ""), "read": num(r.get("read")),
+            "missed": [{"t": num(r.get("t")), "session": str(r.get("session") or ""), "read": read(r),
                         "window": r["window"], "usd": round(cost(r), 4)} for r in misses[:5]],
             "stopped": dict(sorted(stops.items(), key=lambda kv: -kv[1]))}
 

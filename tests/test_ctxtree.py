@@ -6602,10 +6602,17 @@ class KeepWarm(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8", newline="\n") as f:
             f.write("".join(json.dumps(r) + "\n" for r in self.rows))
 
-    def answer(self, read=0, write=0, code=0, out=None):
-        out = out if out is not None else json.dumps({
-            "type": "result", "is_error": False, "result": "ok", "total_cost_usd": 0.02,
-            "usage": {"input_tokens": 5, "cache_read_input_tokens": read, "cache_creation_input_tokens": write, "output_tokens": 2}})
+    def answer(self, read=0, write=0, code=0, out=None, first=None):
+        """What the stand-in claude prints: a ping's stream, its first request's reply (it read `first` from the cache,
+        or `read` where None) and the run's result (`read` and `write` the whole run's)"""
+        if out is None:
+            usage = lambda r: {"input_tokens": 5, "cache_read_input_tokens": r, "cache_creation_input_tokens": write,
+                               "output_tokens": 2}
+            out = "".join(json.dumps(e) + "\n" for e in (
+                {"type": "system", "subtype": "init"},
+                {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}],
+                                                  "usage": usage(read if first is None else first)}},
+                {"type": "result", "is_error": False, "result": "ok", "total_cost_usd": 0.02, "usage": usage(read)}))
         with open(os.path.join(self.bin, "answer.json"), "w", encoding="utf-8", newline="\n") as f:
             json.dump({"out": out, "code": code}, f)
 
@@ -6650,15 +6657,19 @@ class KeepWarm(unittest.TestCase):
         self.assertTrue(naps and max(naps) <= ctxtree.WARM_NAP)
         calls = self.calls()
         self.assertEqual(len(calls), 2)
+        settings = os.path.join(ctxtree.warm_dir(), "ping-settings.json")
         self.assertEqual(calls[0]["argv"], ["-p", "--resume", self.SID, "--fork-session", "--no-session-persistence",
-                                            "--permission-mode", "plan", "--model", "claude-opus-5-5", "--output-format",
-                                            "json", ctxtree.WARM_ASK])
+                                            "--permission-mode", "plan", "--settings", settings, "--model",
+                                            "claude-opus-5-5", "--output-format", "stream-json", "--verbose",
+                                            ctxtree.WARM_ASK])
+        with open(settings, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"disableAllHooks": True})  # the copy runs no hooks, ctxtree's or anyone's
         self.assertEqual(os.path.realpath(calls[0]["cwd"]), os.path.realpath(self.folder))
         self.assertEqual(calls[0]["keepwarm"], "1")                     # its own hooks do nothing
         self.assertIsNone(calls[0]["claudecode"])                       # not taken for a session inside another
         ping = [r for r in self.journal() if "read" in r][0]
-        self.assertEqual((ping["read"], ping["write"], ping["usd"], ping["window"], ping["session"]),
-                         (82000, 400, 0.02, 82003, self.SID))
+        self.assertEqual((ping["read"], ping["write"], ping["usd"], ping["window"], ping["session"], ping["first"]),
+                         (82000, 400, 0.02, 82003, self.SID, 82000))
         self.assertEqual(self.journal()[-1]["stopped"], "deadline")
         self.assertFalse(os.path.exists(ctxtree.keeper_mark(self.SID)))  # the session is free for the next keeper
 
@@ -6684,6 +6695,36 @@ class KeepWarm(unittest.TestCase):
         self.assertTrue(why.startswith("lapsed"), why)
         self.assertEqual(self.pings(), [55])
         self.assertEqual(self.journal()[-1]["stopped"], why)
+
+    def test_a_ping_sent_back_for_more_is_judged_by_its_first_request(self):
+        # 0.3.14's copy ran the session's hooks, and a Stop hook there sent it back: its later requests read back what
+        # its first wrote, so a ping whose first found the cache lapsed read twice the window and went for a hit
+        with open(os.path.join(ctxtree.warm_dir(), "ping-settings.json"), "w", encoding="utf-8", newline="\n") as f:
+            f.write('{"disableAllHooks": false}')                       # put right before the copy runs
+        self.answer(first=1000, read=1000 + 82000 + 83000, write=82500)
+        self.assertEqual(self.keeper()[0], "lapsed: the ping read 1k of 82k from the cache")
+        ping = [r for r in self.journal() if "read" in r]
+        self.assertEqual([(r["first"], r["read"]) for r in ping], [(1000, 166000)])
+        j = ctxtree.warm_ledger(7)
+        self.assertEqual((j["pings"], j["hits"], j["misses"], j["missed"][0]["read"]), (1, 0, 1, 1000))
+        with open(os.path.join(ctxtree.warm_dir(), "ping-settings.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"disableAllHooks": True})
+        # one whose first found it warm, sent back all the same, is a hit
+        os.remove(os.path.join(ctxtree.warm_dir(), "journal.jsonl"))
+        self.answer(first=82000, read=82000 + 83000, write=1200)
+        self.assertEqual(self.keeper()[0], "deadline")
+        self.assertEqual(self.pings(), [55, 110])
+
+    def test_the_journal_judges_a_ping_by_its_first_request(self):
+        now, w = 1_800_000_000, 100000
+        row = lambda sid, first, read: dict({"t": now, "session": sid, "read": read, "write": w, "window": w,
+                                             "usd": 0.1}, **({} if first is None else {"first": first}))
+        self.write_journal([row("a", 1000, 201000),                      # twice the window read; its first, a miss
+                            row("b", 100000, 210000),                    # sent back after a hit: still a hit
+                            row("c", None, 1000)])                       # from before `first`: by the whole run's
+        j = ctxtree.warm_ledger(7, now=now)
+        self.assertEqual((j["pings"], j["hits"], j["misses"]), (3, 1, 2))
+        self.assertEqual([(r["session"], r["read"]) for r in j["missed"]], [("a", 1000), ("c", 1000)])
 
     def test_stops_where_claude_fails_or_is_not_found(self):
         self.answer(code=1, out="Error: no conversation found")
