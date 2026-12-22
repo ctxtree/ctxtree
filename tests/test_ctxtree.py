@@ -1,5 +1,5 @@
 """Tests on a small made-up transcript in Claude Code's shape. Run: python3 -m unittest discover -s tests"""
-import contextlib, io, json, os, re, sys, tempfile, time, unittest
+import contextlib, io, json, os, re, subprocess, sys, tempfile, time, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ctxtree  # noqa: E402
@@ -1098,6 +1098,20 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         os.environ["CTXTREE_COMPACT"] = "fold"
         self.assertIsNone(ctxtree.hook({"hook_event_name": "session.idle", "transcript_path": self.path + ".gone"}))
 
+    def test_a_keepers_ping_since_the_last_request_keeps_the_cache_from_the_ping(self):
+        # 2026-12-21: a session folded as lapsed 9 minutes after its keeper's ping, which only keep-warm's journal says
+        os.environ["CTXTREE_FOLD_AT"] = "200k"
+        self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
+        big = self.rows + [row(human("go on", 29), "c1"), self.request("m4", 30, 150000, "c2")]
+        at = lambda m: ctxtree.when({"timestamp": ts(m)})
+        ctxtree.warm_journal({"t": at(20), "session": "f01d0000-0000", "read": 140000, "write": 4000})  # before it
+        ctxtree.warm_journal({"t": at(85), "session": "f01d0000-0000", "read": 150000, "write": 4000})
+        ctxtree.warm_journal({"t": at(86), "session": "f01d0000-0000", "stopped": "deadline"})
+        ctxtree.warm_journal({"t": at(140), "session": "0ther000-0000", "read": 90000, "write": 4000})
+        self.assertEqual(self.asked_about(big, 30 + 60, seconds=60), {"wait": 3300 + 1})
+        self.assertEqual(self.asked_about(big, 85 + 60, seconds=59), {"wait": 2})
+        self.assertEqual(self.asked_about(big, 85 + 60, seconds=60), {"fold": True})
+
     def test_the_cache_lives_as_long_as_the_last_request_that_wrote_to_it_asked_for(self):
         os.environ["CTXTREE_FOLD_AT"] = "200k"
         self.addCleanup(os.environ.pop, "CTXTREE_FOLD_AT", None)
@@ -1953,6 +1967,40 @@ class FoldMend(unittest.TestCase):
             self.assertEqual(f.read(), was)
 
 
+class ATurnThatWaits(unittest.TestCase):
+    """turn_waits: whether a session's newest request asked for a tool call whose result isn't in the log yet"""
+
+    def waits(self, *rows):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            write_session(path, [row(r, "r%d" % n) for n, r in enumerate(rows)])
+            return ctxtree.turn_waits(path)
+
+    def test_a_call_with_no_result_waits_and_one_with_its_result_does_not(self):
+        ask = human("commit it", 0)
+        call = use("m1", "u1", "Bash", {"command": "git commit"}, 1)
+        self.assertTrue(self.waits(ask, thinks("m1", 1), call))
+        self.assertFalse(self.waits(ask, call, result("u1", "done", 2)))            # between its requests
+        self.assertFalse(self.waits(ask, call, result("u1", "done", 2), says("m2", "Committed.", 3)))
+        self.assertFalse(self.waits(ask, says("m1", "Nothing to commit.", 1)))
+        self.assertFalse(self.waits())
+
+    def test_calls_of_one_request_written_over_several_rows_are_all_read(self):
+        ask, a, b = human("look", 0), use("m1", "u1", "Read", {"file_path": "/a"}, 1), use("m1", "u2", "Bash", {}, 1)
+        self.assertTrue(self.waits(ask, a, b, result("u1", "A", 2)))
+        self.assertTrue(self.waits(ask, a, b, result("u2", "B", 2)))                 # the other one waits
+        self.assertFalse(self.waits(ask, a, b, result("u2", "B", 2), result("u1", "A", 2)))
+
+    def test_a_refused_or_interrupted_call_and_a_subagents_call_do_not_wait(self):
+        ask, call = human("commit it", 0), use("m1", "u1", "Bash", {"command": "git commit"}, 1)
+        no = result("u1", "The user doesn't want to proceed with this tool use.", 2, error=True)
+        stop = {"type": "user", "timestamp": ts(2), "message": {"role": "user", "content": [
+            {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}
+        self.assertFalse(self.waits(ask, call, no, stop))                           # No or Esc, as 2.1.340 writes them
+        self.assertFalse(self.waits(ask, call, stop))
+        self.assertFalse(self.waits(ask, says("m1", "Done.", 1), use("s1", "x1", "Bash", {}, 2, side=True)))
+
+
 class ThePluginsHooksModule(unittest.TestCase):
     """plugin/hooks/register.ts, as far as Python can check it. Its behaviour is tested with Claude Code's own kit
     (`claude plugin test plugin`), which runs where Claude Code is installed."""
@@ -1962,8 +2010,10 @@ class ThePluginsHooksModule(unittest.TestCase):
         with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
             listed = json.load(f)
         self.assertEqual(listed["modules"], ["./register.ts"])
-        # the classic hooks stay: at a session's start and at a turn's end, and none on a message as it is sent
-        self.assertEqual(sorted(listed["hooks"]), ["SessionStart", "Stop"])
+        # the classic hooks stay: at a session's start, at a turn's end and at a permission prompt (a keeper for a turn
+        # that waits there), and none on a message as it is sent
+        self.assertEqual(sorted(listed["hooks"]), ["Notification", "SessionStart", "Stop"])
+        self.assertEqual([m.get("matcher") for m in listed["hooks"]["Notification"]], ["permission_prompt"])
         with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
             self.assertNotIn("UserPromptSubmit", f.read())
         self.assertEqual({h["command"] for on in listed["hooks"].values() for m in on for h in m["hooks"]},
@@ -6881,6 +6931,85 @@ class KeepWarm(unittest.TestCase):
             os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"                # a program's run
             ctxtree.hook(event, now=self.base + 120)
             os.environ.update({"CLAUDE_CODE_ENTRYPOINT": "cli", "CTXTREE_WARM": "off"})
+            ctxtree.hook(event, now=self.base + 120)
+            self.assertEqual(started.call_count, 1)
+
+    def asks_permission(self, m):
+        """The turn goes on at minute m and stops at a permission prompt: its request asked for a call that has no
+        result yet, as Claude Code's log ends while the prompt waits (2.1.340)"""
+        usage = {"input_tokens": 3, "cache_read_input_tokens": 80000, "cache_creation_input_tokens": 2000,
+                 "output_tokens": 50, "cache_creation": {"ephemeral_1h_input_tokens": 2000}}
+        self.rows += [dict(human("commit it", 0), timestamp=self.iso(m), cwd=self.folder, entrypoint="cli",
+                           sessionId=self.SID),
+                      {"type": "assistant", "timestamp": self.iso(m), "cwd": self.folder, "entrypoint": "cli",
+                       "sessionId": self.SID, "message": {
+                           "id": "w%d" % m, "role": "assistant", "model": "claude-opus-5-5", "usage": usage,
+                           "content": [{"type": "tool_use", "id": "t%d" % m, "name": "Bash",
+                                        "input": {"command": "git commit -m x"}}]}}]
+        with open(self.path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in self.rows))
+
+    def held(self, pid, sid=None):
+        """A running Claude Code's record of the session it runs (sessions/<pid>.json beside its projects)"""
+        root = os.path.join(self.dir.name, "claude", "projects")
+        patch = self.mock.patch.object(ctxtree, "ROOT", root)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.makedirs(os.path.join(os.path.dirname(root), "sessions"), exist_ok=True)
+        with open(os.path.join(os.path.dirname(root), "sessions", "%d.json" % pid), "w", encoding="utf-8") as f:
+            json.dump({"pid": pid, "sessionId": sid or self.SID, "kind": "interactive"}, f)
+
+    def test_a_turn_waiting_at_a_permission_prompt_is_kept_warm_up_to_12_hours(self):
+        # 2026-12-21: a turn sat 9 hours at a prompt, kept warm 2, and wrote 144k tokens to the cache when it went on
+        self.held(os.getpid())
+        self.asks_permission(5)
+        self.assertTrue(ctxtree.warm_session(self.path, self.base + 6 * 60)["waiting"])
+        self.assertEqual(self.keeper()[0], "deadline")
+        self.assertEqual(self.pings(), list(range(60, 5 + 12 * 60 + 1, 55)))  # each 55 minutes, to 12 hours after it
+
+    def test_a_waiting_turn_whose_claude_code_has_gone_is_kept_its_hours_alone(self):
+        # its log ends on the same call, and nobody may come back to it: no record, a process gone, another session
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        nowhere = self.mock.patch.object(ctxtree, "ROOT", os.path.join(self.dir.name, "nowhere", "projects"))
+        nowhere.start()
+        self.addCleanup(nowhere.stop)
+        for held in (None, (gone.pid, None), (os.getpid(), "6e55a0a1-0000-4000-8000-00000000abcd")):
+            with self.subTest(held=held):
+                if held:
+                    self.held(*held)
+                os.remove(self.path)
+                self.rows = self.rows[:2]
+                self.asks_permission(5)
+                with open(os.path.join(ctxtree.warm_dir(), "journal.jsonl"), "w"):
+                    pass
+                self.assertEqual(self.keeper()[0], "deadline")
+                self.assertEqual(self.pings(), [60, 115])
+                self.assertFalse(ctxtree.warm_session(self.path, self.base + 6 * 60)["waiting"])
+
+    def test_an_answered_prompt_counts_its_hours_from_the_reply_after_it(self):
+        self.held(os.getpid())
+        self.asks_permission(5)
+
+        def answered(t):
+            if t >= self.base + 200 * 60 and self.rows[-1]["type"] == "assistant" and len(self.rows) == 4:
+                self.rows.append({"type": "user", "timestamp": self.iso(200), "cwd": self.folder, "entrypoint": "cli",
+                                  "message": {"role": "user", "content": [
+                                      {"type": "tool_result", "tool_use_id": "t5", "content": "[main 1a2b3c] x"}]}})
+                self.reply(200)
+        self.assertEqual(self.keeper(during=answered)[0], "deadline")
+        self.assertEqual(self.pings(), [60, 115, 170, 255, 310])
+
+    def test_the_permission_prompt_starts_a_keeper_and_says_nothing(self):
+        # a keeper that stopped before the turn began: the prompt's notification starts one, and nothing is said there
+        os.environ["CTXTREE_WARM"] = "2"
+        event = {"hook_event_name": "Notification", "notification_type": "permission_prompt", "session_id": self.SID,
+                 "transcript_path": self.path, "cwd": self.folder, "message": "Claude needs your permission"}
+        with self.mock.patch.object(ctxtree, "detach") as started, self.mock.patch.object(ctxtree, "hook_says") as says:
+            self.assertIsNone(ctxtree.hook(event, now=self.base + 60))
+            self.assertEqual((started.call_count, says.call_count), (1, 0))
+            self.assertEqual(started.call_args[0][0][2:4], ["warm", "--keeper"])
+            self.mark(os.getppid(), self.base + 3600)                       # its keeper runs: no second one
             ctxtree.hook(event, now=self.base + 120)
             self.assertEqual(started.call_count, 1)
 
