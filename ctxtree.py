@@ -17,7 +17,8 @@ For you:
   ctxtree warm --hours H        keep this session's prompt cache warm while it sits idle, H hours after its last
                                 reply (0 stops it): a throwaway copy of it reads the cache after each 55 minutes of
                                 quiet. The plugin does this after every turn, for 2 hours; `warm --auto H|off` sets
-                                how long (CTXTREE_WARM beats it). Each ping is journaled in ctxtree's state folder
+                                how long (CTXTREE_WARM beats it). A turn waiting at a permission prompt is kept warm
+                                up to 12 hours. Each ping is journaled in ctxtree's state folder
   ctxtree report [--days N]     how often you went back to a cold session lately, and what that cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
@@ -1546,6 +1547,10 @@ def detach(cmd, env=None):
 KEEPWARM_ENV = "CTXTREE_KEEPWARM"  # set on a keeper's copy: ctxtree's hooks there do nothing (no keeper of a keeper)
 WARM_HOOKS_OFF = {"disableAllHooks": True}  # the copy's settings, on top of its own: hooks aren't in what it sends first
 WARM_HOURS = 2.0      # how long after each turn a session is kept warm, unless `warm --auto` or CTXTREE_WARM say
+WARM_WAITING = 12 * 3600  # seconds after its request a turn that waits on a tool call is kept warm, where that is longer
+# (warm_limit): a permission prompt nobody has answered yet. One ping costs about a seventeenth of writing the whole
+# window again (165k tokens on Opus 5.5, 2026-12-21: $0.07 and $1.16), and the turn goes on with that window as soon as
+# the prompt is answered; a session that sat 9 hours at one, kept 2, wrote 144k when it went on
 WARM_EVERY = 55 * 60  # seconds of quiet before a ping: inside the hour the cache lives
 WARM_NAP = 300        # the longest single sleep: the clock is read after each, so a machine that slept is seen
 WARM_STALE = 900      # a keeper's mark this long past the wake it gave is taken for one that is gone
@@ -1704,9 +1709,10 @@ def keeper_start(path, sid):
 
 
 def warm_after_turn(event, now):
-    """At a turn's end (the Stop hook): a keeper for the session, unless keep-warm is off for it, a program runs it,
-    or its keeper runs already (it reads the log again as it wakes, so this turn starts its count over). The log is
-    not read here: the keeper does that."""
+    """At a turn's end (the Stop hook), and as a turn stops at a permission prompt (the Notification hook, for a session
+    whose keeper had stopped before the turn began): a keeper for the session, unless keep-warm is off for it, a program
+    runs it, or its keeper runs already (it reads the log again as it wakes, so this turn starts its count over). The
+    log is not read here: the keeper does that."""
     path = str(event.get("transcript_path") or "")
     sid = str(event.get("session_id") or os.path.basename(path)[:-len(".jsonl")])
     if not path.endswith(".jsonl") or not re.fullmatch(r"[0-9A-Za-z-]{6,}", sid) or machine_run():
@@ -1753,7 +1759,100 @@ def warm_read(path):
     info = tail(path)
     return {"t": last[0], "active": max(last[0], info["last"] or 0), "window": info["window"] or last[1],
             "life": last[2], "model": info["model"],
-            "cwd": info["cwd"], "entrypoint": info["entrypoint"]}
+            "cwd": info["cwd"], "entrypoint": info["entrypoint"], "waiting": turn_waits(path)}
+
+
+def turn_waits(path, size=262144):
+    """Whether a session's turn waits on a tool call: its newest request asked for one whose result isn't in the log.
+    A permission prompt nobody has answered reads so (tried on 2.1.340: the log ends on the call; No or Esc writes its
+    result and an interrupt after it), as does a subagent that runs long. A request's calls can be written over several
+    rows, with results between them, so every row of the newest request is read."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        end = f.tell()
+        f.seek(max(0, end - size))
+        chunk = f.read().decode("utf-8", "replace").split("\n")  # not splitlines: a message can hold U+2028
+    done, newest = set(), None
+    for n, line in enumerate(reversed(chunk[1:] if end > size else chunk)):  # a cut chunk's first line is half a line
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
+            continue
+        message = e.get("message") if isinstance(e.get("message"), dict) else {}
+        content = message.get("content")
+        blocks = [x for x in content if isinstance(x, dict)] if isinstance(content, list) else []
+        if e.get("type") == "user":
+            results = {x.get("tool_use_id") for x in blocks if x.get("type") == "tool_result"}
+            if results and not text_of(content).startswith("[Request interrupted"):
+                done |= results
+                continue
+            if ends_on_answer(e) is None:
+                continue
+            return False  # a prompt or an interrupt: no call waits
+        if message.get("model") == "<synthetic>":
+            return False
+        mid = message.get("id") or ("row", n)
+        if newest is not None and mid != newest:
+            return False  # the request before it: every call of the newest one has its result
+        newest = mid
+        if any(x.get("id") not in done for x in blocks if x.get("type") == "tool_use"):
+            return True
+    return False
+
+
+def session_held(sid):
+    """Whether a Claude Code running now holds this session: its record of the session it runs (sessions/<pid>.json
+    beside its projects, which it removes as it exits; tried on 2.1.340) names it, and that process is alive"""
+    d = os.path.join(os.path.dirname(ROOT), "sessions")
+    try:
+        names = [x for x in os.listdir(d) if x.endswith(".json")]
+    except OSError:
+        return False
+    for name in names:
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                r = json.load(f)
+            if r.get("sessionId") == sid and pid_alive(int(r["pid"])):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
+
+
+def warm_limit(seen, sid, hours):
+    """Seconds after a session's newest request that it is kept warm: its hours, or WARM_WAITING where that is longer and
+    the turn waits on a tool call in a Claude Code still running. A session whose Claude Code has gone is left to its
+    hours: its log ends on the same call, and nobody may come back to it."""
+    if seen.get("waiting") and WARM_WAITING > hours * 3600 and session_held(sid):
+        return WARM_WAITING
+    return hours * 3600
+
+
+def warm_pinged(sid, size=65536):
+    """When a keeper last pinged this session, by keep-warm's journal (its newest lines), or None. A ping's copy reads
+    the session's cache or writes it again, so the cache lives a lifetime past the ping either way, and a fold or a
+    status that reads only the session's own log would take it for lapsed an hour early."""
+    path = os.path.join(state_dir(), "keepwarm", "journal.jsonl")
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            end = f.tell()
+            f.seek(max(0, end - size))
+            lines = f.read().decode("utf-8", "replace").split("\n")
+    except OSError:
+        return None
+    for line in reversed(lines[1:] if end > size else lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or r.get("session") != sid or "read" not in r:
+            continue
+        if isinstance(r.get("t"), (int, float)) and not isinstance(r.get("t"), bool):
+            return float(r["t"])
+    return None
 
 
 def warm_never(path, seen):
@@ -1854,7 +1953,8 @@ def keep_warm(path, sid, now=time.time, sleep=time.sleep, pid=None):
     """A keeper: one a session, left running by the Stop hook or `warm`. It sleeps until 55 minutes after the later
     of the session's newest reply and its own last ping, reads the log again (a newer reply: the session is in use,
     and the count starts over), and pings: runs the throwaway copy, which reads the cache and so keeps it. Each ping
-    is journaled. It stops at the deadline (the session's hours after its newest reply), at a ping that finds the
+    is journaled. It stops at the deadline (the session's hours after its newest reply; up to WARM_WAITING while the
+    turn waits on a tool call, warm_limit), at a ping that finds the
     cache lapsed already, when claude fails or isn't found, when keep-warm is turned off, and when a /clear leaves
     the session (warm_let_go); it never pings a
     session warm_never rules out. Returns why it stopped."""
@@ -1896,7 +1996,7 @@ def warm_loop(path, sid, now, sleep, pid):
             return "its log is gone"
         quiet = max(seen["active"], pinged)
         due = quiet + WARM_EVERY
-        if due > seen["t"] + hours * 3600:
+        if due > seen["t"] + warm_limit(seen, sid, hours):
             return "deadline"
         t = now()
         if t < due:
@@ -2052,7 +2152,9 @@ def warm_session(path, now):
     own = warm_own(sid)
     return {"session": sid, "folder": seen["cwd"] if seen else None, "hours": warm_hours(sid),
             "from": "own" if own is not None else warm_auto_from()[1], "keeper": warm_keeper(sid, now), "never": why,
-            "cache_until": seen["t"] + seen["life"] if seen else None, "journal": warm_ledger(None, sid=sid)}
+            "cache_until": max(seen["t"], warm_pinged(sid) or 0) + seen["life"] if seen else None,
+            "waiting": bool(seen and warm_limit(seen, sid, warm_hours(sid)) > warm_hours(sid) * 3600),
+            "journal": warm_ledger(None, sid=sid)}
 
 
 def warm_session_lines(s, now):
@@ -2063,6 +2165,9 @@ def warm_session_lines(s, now):
     out.append("It is kept warm %s, %s." % (
         "for %g hours after each turn" % s["hours"] if s["hours"] else "by no one: keep-warm is off for it",
         "its own (%s warm %s --hours)" % (YOU, sid) if s["from"] == "own" else "as each session is (%s warm --auto)" % YOU))
+    if s.get("waiting"):
+        out.append("Its turn waits on a tool call, a permission prompt say: it is kept warm up to %d hours after its "
+                   "last request, while its Claude Code runs." % (WARM_WAITING // 3600))
     if s["never"]:
         out.append("It can't be kept warm: %s." % s["never"])
     elif s["cache_until"]:
@@ -2518,7 +2623,8 @@ def fold_idle(path, size, now):
     if last is None:
         return None
     at, window, life = last
-    lives = at + life + FOLD_LAPSED - now
+    # a keeper's ping since then kept the cache: it lives from the ping (2026-12-21, one folded 9 minutes after a ping)
+    lives = max(at, warm_pinged(os.path.basename(path)[:-len(".jsonl")]) or 0) + life + FOLD_LAPSED - now
     if lives > 0:
         return {"wait": int(lives) + 1}
     if window < size // 2 or not tail(path)["answered"]:
@@ -4321,10 +4427,17 @@ def hook(event, now=None):
     """What the plugin's hooks say, if anything (hook_says), and beside it, in a Claude Code that began before
     ctxtree's hooks last changed, a word about that (stale_word); and under a marketplace install older than the
     newest on the machine, a word about that (old_word). When the hooks last changed is noted at each call. As a turn
-    ends, a keeper for the session's cache (warm_after_turn). In a keeper's throwaway copy, nothing at all."""
+    ends, and as one stops at a permission prompt, a keeper for the session's cache (warm_after_turn); nothing else
+    then. In a keeper's throwaway copy, nothing at all."""
     if os.environ.get(KEEPWARM_ENV):
         return None
     now = now or time.time()
+    if event.get("hook_event_name") == "Notification":  # a permission prompt (hooks.json's matcher): the turn waits
+        try:
+            warm_after_turn(event, now)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return None
     out = hook_says(event, now)
     if event.get("hook_event_name") == "Stop":
         try:

@@ -193,7 +193,7 @@ ctxtree check --all          # prove nothing is lost: every tool call and result
 ctxtree mend <id>            # a session folded before 0.3.12: put its log right so `claude --resume` brings back the fold (--undo puts each byte back)
 ctxtree keep --all           # keep this folder's sessions past the day Claude Code deletes their logs: they still open by id
 ctxtree warm                 # keep-warm's status, which starts nothing: the automatic window, the keepers running now, and the last 7 days' pings, hits, misses and cost (`warm <id>`: one session's; --json for JSON)
-ctxtree warm --hours 3       # keep this session's cache warm while it sits idle, 3 hours after its last reply (a throwaway copy reads it each 55 minutes of quiet); the plugin does 2 after every turn, `warm --auto <hours|off>` changes that
+ctxtree warm --hours 3       # keep this session's cache warm while it sits idle, 3 hours after its last reply (a throwaway copy reads it each 55 minutes of quiet); the plugin does 2 after every turn, `warm --auto <hours|off>` changes that, and up to 12 while a turn waits at a permission prompt
 ctxtree statusline           # for Claude Code's status line: minutes left on the cache, then both prices
 ctxtree mcp                  # recall, search, open, show and report as an MCP server, for any MCP client
 ctxtree titles               # name each stretch of work in a few words (opt-in: asks Claude Haiku, or a model on your Ollama, see below)
