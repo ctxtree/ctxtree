@@ -128,6 +128,17 @@ ctxtree init               # what to set up for each agent here; --write makes t
 ctxtree recall "why did we drop the retry queue?"
 ```
 
+Read the agent name and UTC turn start beside each recall excerpt. A highly relevant answer may have
+been corrected later. Use the session ID and node with the MCP `open` tool to check the original words.
+When two sessions share an eight-character prefix, the results use a longer ID where needed.
+Run the query again if a saved short ID becomes ambiguous.
+
+Recall considers the newest 30 eligible sessions in the project over the last 30 days. It excludes
+program runs and Codex subagents, which may inherit an entire conversation. A fork you start yourself
+still counts. To find a worker’s output, use MCP `search` with the original project folder and a distinctive
+phrase, then `open` the matching session and node. Search includes workers and program runs within the
+newest 15 sessions. Both tools tell you when they hit the session limit.
+
 `ctxtree init --write` adds ctxtree's MCP server to Codex's config and one line to the project's AGENTS.md saying
 when to call `recall`. That line is what makes it work. In a test on 50 questions after a compaction, agents with
 the line called `recall` on 47 and answered 27 right, as well as with the same excerpts put into the prompt for them
@@ -171,7 +182,8 @@ With the plugin, a new session hears how many of the project's loose ends can be
 your yes), and which other projects have a sweep due. It hears it again a day later, or at once when one is new
 since it was said or swept, and not on a day you swept. Claude gets the list, so "what next?" has an answer.
 `nudge = off` turns it off, along with the word about folding a big window. A stalled handoff gets a message to its
-session when that session is running.
+running session unless it names a wait or Runwatch shows a session has claimed it. Claimed handoffs stay on the list.
+In a group, `ctxtree sweep --json` lists their handoff IDs under `claimed`.
 
 The rest, mostly for the agent (inside a session, each means that session; another is named by its id):
 
