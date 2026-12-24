@@ -3,6 +3,12 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.16 (2026-12-23)
+
+<!-- covers: #131, #111 -->
+- A turn left waiting at a permission prompt now keeps its prompt cache warm for up to 12 hours, instead of 2, while Claude Code is still running the session. The prompt also starts a keeper if none is running. Restart Claude Code after updating to load the new hook.
+- The automatic fold of a session whose cache has lapsed now counts the hour from keep-warm's last ping. Before, it counted from the session's own last request, so it could fold a session whose cache was still warm.
+
 ## 0.3.15 (2026-12-20)
 
 <!-- covers: #128 -->
