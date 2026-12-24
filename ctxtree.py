@@ -19,7 +19,7 @@ For you:
                                 quiet. The plugin does this after every turn, for 2 hours; `warm --auto H|off` sets
                                 how long (CTXTREE_WARM beats it). A turn waiting at a permission prompt is kept warm
                                 up to 12 hours. Each ping is journaled in ctxtree's state folder
-  ctxtree report [--days N]     how often you went back to a cold session lately, and what that cost
+  ctxtree report [--days N]     how often you reopened a cold Claude Code session and its estimated cost
   ctxtree titles [SESSION]      name each stretch of work in a few words (asks Claude Haiku: opt-in, sends excerpts)
 
 For Claude and other tools:
@@ -64,7 +64,8 @@ such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxt
 import argparse, contextlib, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
 
 __version__ = "0.3.15"
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timezone
 
 ROOT = os.path.expanduser("~/.claude/projects")
 GAP = 45 * 60  # a pause this long starts a new episode
@@ -5841,13 +5842,35 @@ def codex_meta(path):
     p = e.get("payload") if isinstance(e, dict) and e.get("type") == "session_meta" else None
     if not isinstance(p, dict):
         return None
+    # A spawned thread can contain its parent's full history. A person can also fork a session,
+    # so use the recorded source, never the presence of forked_from_id, to tell workers apart.
+    source = p.get("source")
+    worker = source == "subagent" or (isinstance(source, dict) and "subagent" in source)
     return {"cwd": p.get("cwd"), "id": p.get("id"),
-            "machine": p.get("source") == "exec" or p.get("originator") == "codex_exec"}
+            "machine": worker or source == "exec" or p.get("originator") == "codex_exec"}
 
 
-def codex_index():
-    """Every Codex CLI session on this machine: its log -> codex_meta. Each log's first line is read once and kept,
-    since a Codex log is filed by date, not by folder."""
+def history_stat(path):
+    """A log can be rewritten in place or replaced under the same name, even with the same length."""
+    st = os.stat(path)
+    return [st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino]
+
+
+def cache_history(path, data):
+    """Publish a complete private cache in one rename. Concurrent readers can always rebuild from the log."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
+
+def codex_index(include_pending=False):
+    """Index each log by its first line. Recheck the project and origin when the underlying file changes."""
     keep = os.path.join(state_dir(), "codex-index.json")
     try:
         with open(keep, encoding="utf-8") as f:
@@ -5855,14 +5878,23 @@ def codex_index():
         known = known if isinstance(known, dict) else {}
     except (OSError, ValueError):
         known = {}
-    found = {p: known.get(p) or codex_meta(p) for p in glob.glob(os.path.join(CODEX, "**", "*.jsonl"), recursive=True)}
-    if found != known:  # a log that couldn't be read yet is kept as None, and read again next time
+    found = {}
+    for p in glob.iglob(os.path.join(CODEX, "**", "*.jsonl"), recursive=True):
         try:
-            with os.fdopen(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                json.dump(found, f)
+            key = ["origin-v2", *history_stat(p)]  # older indexes counted spawned threads as interactive
         except OSError:
-            pass
-    return {p: m for p, m in found.items() if m}
+            continue
+        old = known.get(p)
+        if isinstance(old, dict) and old.get("_file") == key:
+            found[p] = old
+        else:
+            meta = codex_meta(p)
+            found[p] = dict(meta, _file=key) if meta else None
+    if found != known:
+        with contextlib.suppress(OSError):
+            cache_history(keep, found)
+    # An empty rollout still matches open's filename lookup, even before it has a readable header.
+    return found if include_pending else {p: m for p, m in found.items() if m}
 
 
 def same_folder(a, b):
@@ -5874,8 +5906,16 @@ def here(cwd=None, agents=("claude",)):
     Claude Code's alone by default; with agents=AGENTS, every source's that ran in the same folder."""
     folder = os.path.abspath(cwd or os.getcwd())
     found = [p for x in SOURCES if x.name in agents for p in x.in_folder(folder)]
-    return sorted((p for p in found if os.path.exists(p) and os.path.getsize(p) > 2000), key=os.path.getmtime,
-                  reverse=True)
+
+    def usable(p):
+        if not os.path.exists(p):
+            return False
+        if os.path.getsize(p) > 2000:
+            return True
+        # History may be one brief exchange. Keep the old threshold for Claude Code's resume and hook paths.
+        return "codex" in agents and any(e.get("type") == "user" and starter(e) for _, e in entries(p))
+
+    return sorted(filter(usable, found), key=os.path.getmtime, reverse=True)
 
 
 def elsewhere(cwd=None, n=5):
@@ -6506,6 +6546,9 @@ def main(argv):
     if a.verb == "report":
         r = report(a.days)
         print(json.dumps(r) if a.json else say_report(r))
+        if not a.json and not r["spend_usd"] and not r.get("last_use"):
+            print('Using Codex CLI? From a project folder, search your local history with %s recall "your question".'
+                  % YOU)
         return 0
     if a.verb == "aside":
         print(masked(aside_command(a.args, a.back, a.previous)))
@@ -6744,16 +6787,42 @@ def statusline(info, now=None):
     return "cache cold: %s to reopen%s" % (back, fresh)
 
 
+def history_refs(paths, index=None):
+    """Each log, its id and the reference to give open. Codex sessions started close together can share the first
+    eight characters. Open looks across all folders (Claude Code first), even at logs this search left out."""
+    names = None
+    claude = Counter(os.path.basename(p)[:8] for p in glob.iglob(os.path.join(ROOT, "*", "*.jsonl")))
+    for path in paths:
+        if agent_of(path) != "codex":
+            sid = sid_of(path)
+            yield path, sid, sid if claude[sid[:8]] > 1 else sid[:8]
+            continue
+        if names is None:  # one snapshot per search, shared by all hits
+            if index is None:
+                index = codex_index(include_pending=True)
+            names = {p: os.path.basename(p) for p in index}
+        sid = (index.get(path) or {}).get("id") or sid_of(path)
+        prefix = sid[:8]
+        # Codex.find matches anywhere in a rollout's name, including the end of another id.
+        shared = prefix in claude or any(prefix in name for p, name in names.items() if p != path)
+        yield path, sid, sid if shared else prefix
+
+
+def history_scope(count, total):
+    return "Only the newest %d of %d eligible sessions included.\n" % (count, total) if count < total else ""
+
+
 def search_here(cwd, pattern, days=30):
     """Every session in a folder from the last `days` (Claude Code's and the Codex CLI's), newest first, searched;
     each hit names its session and node"""
-    paths = [p for p in here(cwd, AGENTS) if os.path.getmtime(p) > time.time() - days * 86400][:15]
+    recent = [p for p in here(cwd, AGENTS) if os.path.getmtime(p) > time.time() - days * 86400]
+    paths = recent[:15]
     hits = []
-    for path in paths:
-        hits += ["%s %s" % (sid_of(path)[:8], h) for h in search(Session(path), pattern, most=20)
+    for path, _, ref in history_refs(paths):
+        hits += ["%s %s" % (ref, h) for h in search(Session(path), pattern, most=20)
                  if not h.startswith("…")]
-    return masked("\n".join(hits[:60]) + ("\n… and %d more" % (len(hits) - 60) if len(hits) > 60 else "")
-                  if hits else "nothing matches")
+    result = "\n".join(hits[:60]) + ("\n… and %d more" % (len(hits) - 60) if len(hits) > 60 else "")
+    return history_scope(len(paths), len(recent)) + masked(result or "nothing matches")
 
 
 AGENTS_LINE = ("When asked about earlier work in this project that you can't see (a decision and its reason, what "
@@ -6818,23 +6887,30 @@ def recall(cwd, question, days=30, now=None):
     program ran): the best-matching excerpts, each naming its session and node. For any agent, through the MCP tool
     or `ctxtree recall`."""
     now = now or time.time()
-    paths = [p for p in here(cwd, AGENTS) if os.path.getmtime(p) >= now - days * 86400
-             and not run_by_program(p)][:RECALL_SESSIONS]
-    blocks, _ = recall_from(session_nodes(paths), question)
+    recent = [p for p in here(cwd, AGENTS) if os.path.getmtime(p) >= now - days * 86400]
+    # Reuse the same Codex index to exclude programs and label the remaining sessions.
+    index = codex_index(include_pending=True) if any(agent_of(p) == "codex" for p in recent) else {}
+    eligible = [p for p in recent if not (index[p].get("machine") if index.get(p) else run_by_program(p))]
+    paths = eligible[:RECALL_SESSIONS]
+    scope = history_scope(len(paths), len(eligible))
+    sources = {}
+    blocks, _ = recall_from(session_nodes(paths, index, sources), question, sources=sources)
     if not blocks:
-        return ("Nothing in this folder's sessions from the last %d days matches that well enough (%d searched). The "
-                "search tool takes a word or a regular expression." % (days, len(paths)))
+        return scope + ("Nothing in this folder's sessions matched well enough (%d searched in the last %d days). "
+                        "The search tool takes a word or a regular expression." % (len(paths), days))
     codex = sum(agent_of(p) == "codex" for p in paths)
-    return masked("From %d session%s in %s%s, the last %d days, best first. Each excerpt is cut around a match and "
-                  "starts with its session and node: open the node for the exact words before relying on it.\n\n"
-                  % (len(paths), "s"[:len(paths) != 1], short(os.path.abspath(cwd)),
-                     " (%d of them Codex's)" % codex if codex else "", days) + "\n\n".join(blocks))
+    header = ("From %d session%s in %s%s, the last %d days, ranked by relevance. "
+              "Open the session and node to check the original words and any later corrections."
+              % (len(paths), "s"[:len(paths) != 1], short(os.path.abspath(cwd)),
+                 " (%d of them Codex's)" % codex if codex else "", days))
+    return scope + masked(header + "\n\n" + "\n\n".join(blocks))
 
 
 MCP_TOOLS = [
     {"name": "recall", "description": "What earlier work in this project says about a question: the best-matching "
      "excerpts from the folder's past sessions (Claude Code's and the Codex CLI's, the last 30 days), each starting "
-     "with its session and node. Call it before answering about earlier work you can't see: a decision and its "
+     "with its session and node. For Codex worker threads or program runs use search. "
+     "Call it before answering about earlier work you can't see: a decision and its "
      "reason, what failed and why, a number, a file or a name. Open a node with the open tool for the exact words.",
      "inputSchema": {"type": "object", "required": ["question"], "properties": {
          "question": {"type": "string", "description": "the question, in plain words"},
@@ -7238,8 +7314,7 @@ def cached_nodes(path, key, build):
         pass
     nodes = build()
     os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
-    with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump({"key": key, "nodes": nodes}, f)  # history: for its owner only
+    cache_history(p, {"key": key, "nodes": nodes})
     return nodes
 
 
@@ -7290,17 +7365,29 @@ def chain(s, most=12):
     return list(reversed(back)) + [me] + ahead
 
 
-def session_nodes(paths):
-    """Every turn and tool call of these sessions, each labelled with its session's id, kept between calls"""
+def history_rows(path):
+    """Keep the original turn start with its text, independently of the session's current short ID."""
+    turns = Session(path).turns
+    starts = {t.node: t.t0 for t in turns}
+    return [(node, text, starts[node.partition(".")[0]]) for node, text in recall_nodes(turns)]
+
+
+def session_nodes(paths, index=None, sources=None):
+    """Label cached turns and calls with references that resolve against the current set of logs."""
     nodes = []
-    for p in paths:
-        sid = sid_of(p)
-        nodes += cached_nodes(p, "size:%d%s" % (os.path.getsize(p), aside_key(sid)),
-                              lambda p=p, sid=sid: recall_nodes(Session(p).turns, sid[:8] + " "))
+    for p, sid, ref in history_refs(paths, index):
+        key = ["turns-v2", history_stat(p), aside_key(sid)]
+        rows = cached_nodes(p, key, lambda p=p: history_rows(p))
+        agent = "Codex" if agent_of(p) == "codex" else "Claude Code"
+        for node, text, started in rows:
+            label = ref + " " + node
+            nodes.append((label, text))
+            if sources is not None:
+                sources[label] = agent, started
     return nodes
 
 
-def recall_from(nodes, text, chars=RECALL_CHARS, least=RECALL_MIN):
+def recall_from(nodes, text, chars=RECALL_CHARS, least=RECALL_MIN, sources=None):
     """The excerpts a question points at, best first, each around its first match: (the blocks, the best score).
     Whether any is given: the best node's words, each weighed by how rare it is, against `least` (set on real messages).
     What it shows first: BM25, where a word found often counts more, up to a point, and a long node counts less."""
@@ -7336,6 +7423,11 @@ def recall_from(nodes, text, chars=RECALL_CHARS, least=RECALL_MIN):
     for _score, _, node, x, hit in scored:
         at = x.lower().find(hit[0])
         block = "[%s] ...%s..." % (node, re.sub(r"\s+", " ", masked(x[max(0, at - 500):at + 700])).strip())
+        if sources and node in sources:
+            agent, started = sources[node]
+            date = datetime.fromtimestamp(started, timezone.utc) if started is not None else None
+            block += " · " + agent + (" · turn started %s UTC" % date.strftime("%Y-%m-%d %H:%M:%S")
+                                       if date else " · turn time unknown")
         if used + len(block) > chars:
             break
         out.append(block)
@@ -7444,9 +7536,79 @@ def target_here(h):
     return not h.get("target_machine")
 
 
+def handoff_claimed(h, running):
+    """Runwatch gives the current taker in `taken`. `primed` says only that a hook pointed it out.
+    Without one matching recipient, check the taker against the current local session list."""
+    sid, fits, target = h.get("taken"), h.get("fits"), h.get("target")
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{6,96}", sid):
+        return False
+    if not target_here(h) or h.get("sent") or h.get("remote"):
+        return False
+    if fits is not None and (type(fits) is not int or fits < 1):
+        return False
+    if target is not None and not isinstance(target, str):
+        return False
+    if sid == target and h.get("target_state") in ("ended", "no such session here"):
+        return False
+    return (fits == 1 and sid == target) or sid in running
+
+
+def sweep_pointer(h, path, lines):
+    """A sweep reminder is a pointer to the work. Counting it as work keeps the reminder alive forever."""
+    sid = h.get("to")
+    if not isinstance(sid, str) or h.get("target") != sid or not re.fullmatch(
+            r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid):
+        return False
+    match = re.fullmatch(r"note-([A-Za-z0-9.-]{1,100})-loose-ends-[0-9]{4}-[0-9]{2}-[0-9]{2}\.md",
+                         os.path.basename(path))
+    if not match or len(lines) != 9:
+        return False
+    project = match[1]
+    return (lines[:6] == ["---", f"handoff: {sid}", "from: framework", f"asks: {sid}",
+                          f"done-when: ctxtree sweep shows none of the agent's moves left in {project}", "---"]
+            and re.fullmatch(r"# [1-9][0-9]* of your moves wait in " + re.escape(project)
+                             + r" \(the oldest [0-9]+ days\): run /ctxtree:sweep and clear what's yours", lines[6])
+            and not lines[7]
+            and bool(re.fullmatch(r"Sent by chew's flow, once a day at most, so the owner need not kick each session "
+                                  r'himself \(his words, [0-9]{4}-[0-9]{2}-[0-9]{2}: "[^"]{1,80}"\)\.', lines[8])))
+
+
+def handoff_information(h):
+    """Verified receipts and sweep reminders stay in Runwatch without creating another sweep.
+    Older, unreadable or changed records still count. Never read a pipe or follow a file link."""
+    path, digest = h.get("path"), h.get("hash")
+    if not isinstance(path, str) or not os.path.isabs(path) or not isinstance(digest, str) or not re.fullmatch(
+            r"[a-f0-9]{12}", digest) or h.get("waits"):
+        return False
+    import stat
+    try:
+        size = 512 * 1024
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > size:
+            return False
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return False
+            data = f.read(size + 1)
+        if len(data) > size or hashlib.sha256(data).hexdigest()[:12] != digest:
+            return False
+        lines = data[:4096].decode("utf-8").splitlines()
+    except (OSError, ValueError):
+        return False
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        return False
+    if len(data) <= 4096 and sweep_pointer(h, path, lines):
+        return True
+    header = [line.strip().lower() for line in lines[1:lines.index("---", 1)]]
+    asks = [line.partition(":")[2].strip() for line in header if line.partition(":")[0].strip() == "asks"]
+    return asks == ["none"] and any(line.startswith("handoff:") for line in header) and not any(
+        line.startswith(("done-when:", "waits:")) for line in header)
+
+
 def handoffs_now():
     """The open handoffs runwatch (an optional session watcher) knows on this machine; empty without it. Read from
-    its whole list (`--all`), keeping each one not done, not closed and whose file is still there: its plain list is
+    its whole list (`--all`), keeping requests still open and awake with a file present: its plain list is
     that, less every handoff it marked sent to another machine. Most of those went where their session is, and stay
     off. But it keeps one so marked off the list here for as long as its file is unchanged, even once a session on
     this machine fits it, and the sweep lost those from "waiting on others" with no reply (ctxtree's replies to
@@ -7474,8 +7636,9 @@ def handoffs_now():
         rows = out.get("handoffs") if isinstance(out, dict) else out
         if ran.returncode or not isinstance(rows, list):
             continue
-        return [h for h in rows if isinstance(h, dict) and str(h.get("state") or "") != "done" and not h.get("closed")
-                and h.get("there") is not False and (not h.get("sent") or fits_here(h))]
+        return [h for h in rows if isinstance(h, dict) and str(h.get("state") or "") not in ("done", "snoozed")
+                and not h.get("snoozed") and not h.get("closed") and h.get("there") is not False
+                and (not h.get("sent") or fits_here(h)) and not handoff_information(h)]
     return Unread()
 
 
@@ -8108,7 +8271,8 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     for h in handoffs:
         to, frm = str(h.get("to") or ""), str(h.get("from") or "")
         # by session id where runwatch gives one; a name only where it can't, since two folders can share a name
-        ours_to = h.get("target") in ids if h.get("target") and target_here(h) else \
+        target = h.get("target")
+        ours_to = target in ids if isinstance(target, str) and target and target_here(h) else \
             (to == name or (len(to) >= 6 and any(i.startswith(to) for i in ids)))
         ours_from = frm in ids if frm else h.get("from_name") == name
         title = one_line(str(h.get("title") or os.path.basename(str(h.get("path") or ""))), 110)
@@ -8132,10 +8296,20 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         at = min((x.get("at") for x, _ in group if x.get("at")), default=None)
         source = dict(handoff=h.get("id"), path=h.get("path"), **({"waits": waits} if waits else {}),
                       **({"handoffs": ids, "paths": [x.get("path") for x, _ in group]} if n > 1 else {}))
+        claimed = [str(x.get("id")) for x, _ in group if handoff_claimed(x, running)]
+        if claimed:
+            source["claimed"] = claimed
+        if len(claimed) == n:
+            play, reply = "claimed, wait for a reply", "wait for %s" % to
+        elif claimed:
+            play = "%d of %d claimed, check only the unclaimed handoffs if they stall" % (len(claimed), n)
+            reply = "check the unclaimed handoffs to %s" % to
+        else:
+            play, reply = "nothing yet: tell it again if it stalls", "tell %s again" % to
         kind, _, rest = waits.partition(" ")
         if n == 1 and not waits:
             leaf("handoff-out", ids[0], "waiting", "to %s%s: \"%s\"" % (to, " (%s)" % state if state else "", title),
-                 at, "nothing yet: tell it again if it stalls", "tell %s again: \"%s\"" % (to, first_words(title)), **source)
+                 at, play, "%s: \"%s\"" % (reply, first_words(title)), **source)
             continue
         titles = "; ".join("\"%s\"" % first_words(t, 7) for _, t in group[:2]) + (" and %d more" % (n - 2) if n > 2 else "")
         count = "%d handoff%s" % (n, "" if n == 1 else "s")
@@ -8151,8 +8325,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             on = "the release of %s" % rest.strip() if kind.lower() == "release" and rest.strip() else waits
             leaf("handoff-out", "+".join(sorted(ids)) + waits, "waiting", "to %s%s: %s%s: %s" % (
                 to, " (%s)" % state if state else "", count, ", waiting for %s" % on if on else "", titles), at,
-                "nothing to do until then" if on else "nothing yet: tell it again if it stalls",
-                "tell %s again" % to, **source)
+                "nothing to do until then" if on else play, "wait for %s" % on if on else reply, **source)
     st = sweep_state(folder)
 
     def gone(x):
