@@ -36,7 +36,9 @@ to about two minutes. You guide it; the user decides.
      one handoff that names each lead and where it is, to the session that should carry it, and only then let the
      session go; or, having seen the leads, they say to let it go as it is. Where the line says something couldn't
      be read, look at it yourself (the working tree, the pull request) and say what you found before anything goes.
-   - **Waiting on others:** nothing, unless it has stalled; then tell the session it waits on. If that session is
+   - For **waiting on others**, leave claimed handoffs and explicit waits alone. In a group, `claimed` in
+     `ctxtree sweep --json` lists the handoff IDs a session has taken. If an unclaimed handoff with no wait
+     has stalled, tell the session about that handoff alone. If that session is
      running on this machine (`ListAgents` shows it), send it a message (`SendMessage`): the handoff's title, its
      path and the ask, in a first line that says what it wants. Then it doesn't wait for the user to open that
      session. If two sessions fit, pick the one whose tmux session is named for the project, and say which you

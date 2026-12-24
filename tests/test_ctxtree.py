@@ -3388,6 +3388,70 @@ class Sweep(unittest.TestCase):
         self.assertIn('3 handoffs, waiting for the release of sawbuck 0.2.18: "A read of the settings file stops…"; '
                       '"Say it once, not at the end…" and 1 more', " ".join(x["what"] for x in self.run_sweep()["leaves"]))
 
+    def test_a_claim_changes_the_advice_but_a_hook_pointing_out_the_handoff_does_not(self):
+        h = self.handoffs[0]
+        h.update(state="new", there=True, fits=1, primed=True, taken=None)
+
+        def outgoing():
+            return next(x for x in self.run_sweep()["leaves"] if x["kind"] == "handoff-out")
+        before = outgoing()
+        self.assertIn("tell it again", before["play"])
+        self.assertIn("tell framework again", before["name"])
+        h["taken"] = h["target"]
+        after = outgoing()
+        self.assertIn("claimed", after["play"])
+        self.assertEqual((after["id"], after["who"], after["claimed"]), (before["id"], "waiting", ["h2"]))
+        self.assertNotIn("again", ctxtree.say_sweep(dict(self.run_sweep(), leaves=[after])))
+        h.update(primed=False)
+        self.assertEqual(outgoing(), after)
+        # A stale, malformed or remote claim must not suppress the normal advice.
+        for change in ({"taken": None}, {"taken": True}, {"taken": ["ffff0000"]}, {"taken": "ffff0000\n"},
+                       {"taken": "short", "target": "short"}, {"fits": True}, {"target": ["ffff0000"]},
+                       {"taken": "other-session"}, {"fits": 2, "target": None}, {"target_state": "no such session here"},
+                       {"target_state": "ended"}, {"fits": 0}, {"fits": 2},
+                       {"target_machine": "wavecutter"}, {"sent": "wavecutter"}, {"remote": True}):
+            with self.subTest(change=change):
+                self.handoffs[0] = dict(h, **change)
+                self.assertEqual(outgoing()["play"], before["play"])
+        # Another local session can take a request by name. A prefix match cannot establish that.
+        self.handoffs[0] = dict(h, taken="other-session")
+        for sid in ("other-session", "other-session-2"):
+            r = ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=self.handoffs, running={sid: {"session": sid}})
+            x = next(x for x in r["leaves"] if x["kind"] == "handoff-out")
+            self.assertEqual(x, after if sid == "other-session" else before)
+
+    def test_no_unique_recipient_needs_a_live_local_taker(self):
+        h = dict(self.handoffs[0], taken="ffff0000")
+        running = {"ffff0000": {"session": "ffff0000", "state": "working"}}
+
+        def claimed(row, live):
+            r = ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=[row], running=live)
+            return next(x.get("claimed") for x in r["leaves"] if x["kind"] == "handoff-out")
+        for row in (h, dict(h, fits=2, target=None, target_state=None)):
+            self.assertIsNone(claimed(row, {}))
+            self.assertEqual(claimed(row, running), ["h2"])
+        self.assertIsNone(claimed(dict(h, fits=1, target_state="ended"), running))
+        self.assertIsNone(claimed(dict(h, fits=1, target_machine="wavecutter"), running))
+
+    def test_claims_in_a_group_leave_other_handoffs_and_waits_visible(self):
+        h = dict(self.handoffs[0], fits=1, taken="ffff0000")
+        self.handoffs = [h, dict(h, id="h4", title="Another request", taken=None),
+                         dict(h, id="h5", waits="owner https://github.com/o/r/pull/6"),
+                         dict(h, id="h6", waits="release sawbuck 0.2.18")]
+        sent = {x["handoff"]: x for x in self.run_sweep()["leaves"] if x["kind"] == "handoff-out"}
+        mixed = sent["h2"]
+        self.assertIn("unclaimed", mixed["play"])
+        self.assertEqual((mixed["handoffs"], mixed["claimed"]), (["h2", "h4"], ["h2"]))
+        self.assertIn("unclaimed", mixed["name"])
+        self.assertEqual((sent["h5"]["who"], sent["h5"]["play"]), ("you", "open https://github.com/o/r/pull/6"))
+        self.assertEqual(sent["h6"]["play"], "nothing to do until then")
+        self.assertNotIn("again", sent["h6"]["name"])
+        self.handoffs[1]["taken"] = h["taken"]
+        both = next(x for x in self.run_sweep()["leaves"] if x.get("handoff") == "h2")
+        self.assertEqual((both["id"], both["claimed"]), (mixed["id"], ["h2", "h4"]))
+        self.assertIn("claimed", both["play"])
+        self.assertNotIn("again", both["play"] + both["name"])
+
     def test_a_target_on_another_machine_is_not_a_session_here(self):
         # runwatch names a sent handoff's session on the machine it went to; a log here can share that id (one copied
         # from there), and the sweep showed another project's handoffs as this one's
@@ -4152,6 +4216,71 @@ class Sweep(unittest.TestCase):
                     got = ctxtree.handoffs_now()
                 self.assertEqual((isinstance(got, ctxtree.Unread), len(got)), (unread, 0 if unread or out.endswith("[]}") else 1), out)
 
+    def test_sweep_respects_runwatch_snooze_and_wake(self):
+        from unittest import mock
+        rows = [{"id": "trip", "state": "snoozed", "snoozed": {"until": None}},
+                {"id": "later", "state": "snoozed"}, {"id": "old", "snoozed": {"until": 123}},
+                {"id": "wake", "state": "new", "snoozed": None}, {"id": "legacy"}]
+        with mock.patch.object(ctxtree.shutil, "which", return_value=sys.executable), \
+                mock.patch.object(ctxtree.subprocess, "run", return_value=mock.Mock(
+                    stdout=json.dumps({"handoffs": rows}), returncode=0)):
+            self.assertEqual([r["id"] for r in ctxtree.handoffs_now()], ["wake", "legacy"])
+
+    def test_sweep_does_not_count_its_own_reminder(self):
+        import hashlib
+        from unittest import mock
+        sid = "a2345678-1234-1234-1234-123456789abc"
+        note = (f"---\nhandoff: {sid}\nfrom: framework\nasks: {sid}\n"
+                "done-when: ctxtree sweep shows none of the agent's moves left in my-app\n---\n"
+                "# 2 of your moves wait in my-app (the oldest 8 days): run /ctxtree:sweep and clear what's yours\n\n"
+                "Sent by chew's flow, once a day at most, so the owner need not kick each session himself "
+                "(his words, 2026-01-01: \"keep going\").\n")
+        path = os.path.join(self.dir.name, "note-my-app-loose-ends-2026-01-02.md")
+
+        def remaining(body=note, **changes):
+            with open(path, "wb") as f:
+                f.write(body.encode())
+            item = dict(path=path, hash=hashlib.sha256(body.encode()).hexdigest()[:12], to=sid, target=sid)
+            item.update(changes)
+            with mock.patch.object(ctxtree.shutil, "which", return_value=sys.executable), \
+                    mock.patch.object(ctxtree.subprocess, "run", return_value=mock.Mock(
+                        stdout=json.dumps({"handoffs": [item, {"id": "real"}]}), returncode=0)):
+                return ctxtree.handoffs_now()
+
+        self.assertEqual(remaining(), [{"id": "real"}])
+        self.assertEqual(remaining(note.replace("\n", "\r\n")), [{"id": "real"}])
+        for changed in (note + "Also fix the build.\n", note.replace("framework", "someone"),
+                        note.replace("in my-app", "in other", 1), note.replace("asks: ", "asks: person\nasks: "),
+                        note.replace("clear what's yours", "fix all issues"), note + " " * 4200 + "and release"):
+            self.assertEqual(len(remaining(changed)), 2)
+        for other in (dict(hash="0" * 12), dict(target="other"), dict(to="other"), dict(waits={"on": "owner"})):
+            self.assertEqual(len(remaining(**other)), 2)
+
+    def test_sweep_ignores_only_verified_information(self):
+        import hashlib
+        from unittest import mock
+        rows = []
+        for name, header in (("reply", "asks: none"), ("owner", "asks: owner"),
+                             ("body", "from: someone"), ("unknown", "asks: none now"),
+                             ("mixed", "asks: none\nasks: owner"), ("changed", "asks: none"),
+                             ("pending", "asks: none\ndone-when: deploy"), ("unhashed", "asks: none")):
+            path = os.path.join(self.dir.name, name + ".md")
+            data = ("---\nhandoff: app\n" + header + "\n---\n# Status\nasks: none\n").replace("\n", "\r\n").encode()
+            with open(path, "wb") as f:
+                f.write(data)
+            rows.append(dict(id=name, path=path, hash=hashlib.sha256(data).hexdigest()[:12]))
+            if name == "changed":
+                with open(path, "ab") as f:
+                    f.write(b"new request")
+            if name == "unhashed":
+                del rows[-1]["hash"]
+        rows.append(dict(id="missing", path=path + ".missing", hash="1" * 12))
+        with mock.patch.object(ctxtree.shutil, "which", return_value=sys.executable), \
+                mock.patch.object(ctxtree.subprocess, "run", return_value=mock.Mock(
+                    stdout=json.dumps({"handoffs": rows}), returncode=0)):
+            self.assertEqual([r["id"] for r in ctxtree.handoffs_now()],
+                             ["owner", "body", "unknown", "mixed", "changed", "pending", "unhashed", "missing"])
+
     def test_runwatch_is_read_whole_and_what_is_open_is_kept(self):
         # runwatch's plain list leaves out a handoff it marked sent to another machine, even once a session here fits
         # it, so the sweep reads `--all` and keeps what is open itself: not done, not closed, its file still there,
@@ -4572,6 +4701,43 @@ class Agents(unittest.TestCase):
         self.assertTrue(ctxtree.run_by_program(self.exec_))
         self.assertFalse(ctxtree.run_by_program(self.mine))
 
+    def test_codex_workers_stay_searchable_without_crowding_out_recall(self):
+        from unittest import mock
+        sid = "019bedee-0000-0000-0000-000000000000"
+        child = os.path.join(os.path.dirname(self.mine), "rollout-2026-12-05T12-00-01-" + sid + ".jsonl")
+        codex_log(child, sid, APP, "why does the webhook retry storm happen?",
+                  "The retry storm came from a visibility timeout of 700 seconds in the worker.",
+                  source={"subagent": {"thread_spawn": {"parent_thread_id": "019abcde", "depth": 1}}})
+        now = time.time()
+        for path in ctxtree.here(APP, ctxtree.AGENTS):
+            os.utime(path, (now - 30,) * 2)
+        os.utime(self.mine, (now - 10,) * 2)
+        os.utime(child, (now - 5,) * 2)
+        args = {"folder": APP, "question": "retry storm visibility timeout"}
+        with mock.patch.object(ctxtree, "RECALL_SESSIONS", 1):
+            out = ctxtree.mcp_call("recall", args)
+        self.assertNotIn("700 seconds", out)
+        self.assertIn("30 seconds", out)
+        self.assertTrue(ctxtree.run_by_program(child))
+        self.assertIn("019bedee", ctxtree.mcp_call("search", {"folder": APP, "pattern": "700 seconds"}))
+        self.assertIn("700 seconds", ctxtree.mcp_call("open", {"session": sid, "node": "t1"}))
+
+    def test_recheck_an_old_index_for_worker_origins_without_changing_interactive_forks(self):
+        sid = "019baaaa-0000-0000-0000-000000000000"
+        peer = os.path.join(os.path.dirname(self.mine), "rollout-2026-12-05T12-00-01-" + sid + ".jsonl")
+        codex_log(peer, sid, APP, "retry storm", "unrelated worker", source={"subagent": "review"})
+        legacy = {peer: {"cwd": APP, "id": sid, "_file": ctxtree.history_stat(peer), "machine": False}}
+        ctxtree.cache_history(os.path.join(ctxtree.state_dir(), "codex-index.json"), legacy)
+        self.assertTrue(ctxtree.run_by_program(peer))
+        with open(self.mine, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        rows[0]["payload"].update(source="vscode", forked_from_id=sid)
+        with open(self.mine, "w", encoding="utf-8") as f:
+            for row in rows:
+                print(json.dumps(row), file=f)
+        self.assertFalse(ctxtree.run_by_program(self.mine))
+        self.assertIn("30 seconds", ctxtree.recall(APP, "visibility timeout retry storm"))
+
     def test_each_codex_log_is_read_once(self):
         from unittest import mock
         ctxtree.codex_index()
@@ -4598,6 +4764,117 @@ class Agents(unittest.TestCase):
         self.assertIn("019abcde t1", hits)
         self.assertEqual(ctxtree.find_session("019abcde"), self.mine)
         self.assertIn("visibility timeout of 30 seconds", ctxtree.open_node(ctxtree.Session(self.mine), "t1"))
+
+    def test_brief_decisions_are_history_but_empty_headers_do_not_take_slots(self):
+        with open(self.mine, encoding="utf-8") as f:
+            rows = f.readlines()
+        with open(self.mine, "w", encoding="utf-8") as f:
+            f.writelines([rows[0], rows[1], rows[-1]])
+        self.assertLess(os.path.getsize(self.mine), 2000)
+        empty = self.mine.replace("019abcde", "019ffffa")
+        with open(empty, "w", encoding="utf-8") as f:
+            f.write(rows[0].replace("019abcde", "019ffffa"))
+        self.assertIn(self.mine, ctxtree.here(APP, ctxtree.AGENTS))
+        self.assertNotIn(empty, ctxtree.here(APP, ctxtree.AGENTS))
+        self.assertIn("019abcde t1", ctxtree.search_here(APP, "visibility timeout"))
+        self.assertIn("30 seconds", ctxtree.recall(APP, "visibility timeout retry storm"))
+
+    def test_updated_answer_of_the_same_size_replaces_a_warm_result(self):
+        q = "visibility timeout retry storm"
+        self.assertIn("30 seconds", ctxtree.recall(APP, q))
+        before = os.stat(self.mine)
+        with open(self.mine, "rb") as f:
+            data = f.read()
+        with open(self.mine, "wb") as f:
+            f.write(data.replace(b"30 seconds", b"90 seconds"))
+        os.utime(self.mine, (before.st_mtime + 10, before.st_mtime + 10))
+        self.assertEqual(os.path.getsize(self.mine), before.st_size)
+        got = ctxtree.recall(APP, q)
+        self.assertIn("90 seconds", got)
+        self.assertNotIn("30 seconds", got)
+
+    def test_turn_source_time_survives_the_cache_and_never_affects_matching(self):
+        q = "visibility timeout retry storm"
+        for _ in range(2):
+            text = ctxtree.recall(APP, q)
+            match = next(line for line in text.splitlines() if "30 seconds" in line)
+            self.assertIn("Codex · turn started 2026-12-05 10:00:02 UTC", match)
+            self.assertIn("[019abcde t1]", match)
+            self.assertNotIn("turn started", ctxtree.recall(APP, "2026-12-05 10:00:02 UTC"))
+
+    def test_claude_ids_colliding_across_projects_are_also_openable(self):
+        a = os.path.join(self.where, "face1234-aaaa-1111-2222-000000000000.jsonl")
+        b = os.path.join(self.root, "other", "face1234-bbbb-1111-2222-000000000000.jsonl")
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        for path in (a, b):
+            write_session(path, [human("turbine gauge", 0), says("m1", "Gauge pressure normal " + BIG, 1)])
+        for text in (ctxtree.recall(APP, "turbine gauge pressure"), ctxtree.search_here(APP, "turbine gauge")):
+            hit = next(line for line in text.splitlines() if "turbine gauge" in line)
+            ref = hit.lstrip("[").split()[0]
+            self.assertEqual(ctxtree.find_session(ref), a)
+
+    def test_replacement_log_is_only_visible_in_its_current_project(self):
+        q = "visibility timeout retry storm"
+        self.assertIn("30 seconds", ctxtree.recall(APP, q))
+        before = os.stat(self.mine)
+        other = APP[:-1] + "z"
+        sid = "019abcde-1111-2222-3333-444455556666"
+        codex_log(self.mine, sid, other, "retry storm", "The new visibility timeout is 74 seconds.")
+        os.utime(self.mine, (before.st_mtime + 10, before.st_mtime + 10))
+        self.assertNotIn("74 seconds", ctxtree.recall(APP, q))
+        self.assertNotIn("74 seconds", ctxtree.search_here(APP, "74 seconds"))
+        self.assertIn("74 seconds", ctxtree.recall(other, q))
+
+    def test_partial_recall_names_the_limit_even_on_a_miss(self):
+        from unittest import mock
+        with mock.patch.object(ctxtree, "RECALL_SESSIONS", 1):
+            for question in ("zebra quokka marmalade", "visibility timeout retry storm"):
+                self.assertIn("Only the newest 1 of 3", ctxtree.recall(APP, question))
+
+    def test_codex_hits_still_open_after_a_second_session_shares_the_prefix(self):
+        question = "visibility timeout retry storm"
+        self.assertIn("019abcde t1", ctxtree.recall(APP, question))  # warm the first session's cache
+        sid = "019abcde-1112-7333-8000-555566667777"
+        peer = os.path.join(os.path.dirname(self.mine), "rollout-2026-12-05T10-00-01-" + sid + ".jsonl")
+        codex_log(peer, sid, APP, "retry storm after failover", "Set the visibility timeout to 90 seconds.")
+        for method, args in (("search", {"pattern": "visibility timeout"}), ("recall", {"question": question})):
+            hits = ctxtree.mcp_call(method, dict(args, folder=APP)).splitlines()
+            for marker, path in (("30 seconds", self.mine), ("90 seconds", peer)):
+                with self.subTest(method=method, marker=marker):
+                    hit = next(line for line in hits if marker in line)
+                    ref, node = hit.strip("[").split()[:2]
+                    self.assertEqual(ctxtree.find_session(ref), path)
+                    self.assertIn(marker, ctxtree.mcp_call("open", {"session": ref, "node": node.rstrip("]")}))
+        os.remove(peer)
+        self.assertIn("019abcde t1", ctxtree.recall(APP, question))  # short again when unambiguous
+
+    def test_codex_refs_account_for_sessions_outside_the_search(self):
+        sid = "019abcde-9999-7333-8000-555566667777"
+        other = os.path.join(os.path.dirname(self.mine), "rollout-2026-12-05T10-00-20-" + sid + ".jsonl")
+        open(other, "w").close()  # a new rollout, before the first line is written, still matches open's glob
+        ref = ctxtree.search_here(APP, "retry storm").split()[0]
+        self.assertEqual(ctxtree.find_session(ref), self.mine)
+        self.assertIn(ctxtree.sid_of(self.mine), ctxtree.recall(APP, "visibility timeout retry storm"))
+        codex_log(other, sid, WORK_APP, "unrelated", "outsider", source="exec")
+        ref = ctxtree.search_here(APP, "retry storm").split()[0]
+        self.assertEqual(ctxtree.find_session(ref), self.mine)
+        os.remove(other)
+        # A Claude Code log wins a short lookup even when it is too small to appear in search.
+        write_session(os.path.join(self.where, "019abcde-0000.jsonl"), [human("unrelated", 0)])
+        ref = ctxtree.search_here(APP, "retry storm").split()[0]
+        self.assertEqual(ctxtree.find_session(ref), self.mine)
+
+    def test_recall_does_not_walk_the_codex_history_once_per_session(self):
+        from unittest import mock
+        for i in range(8):
+            sid = "019abcde-1111-7333-8000-%012d" % i
+            peer = os.path.join(os.path.dirname(self.mine), "rollout-2026-12-05T10-00-01-" + sid + ".jsonl")
+            codex_log(peer, sid, APP, "retry storm", "hidden batch", source="exec")
+        with mock.patch.object(ctxtree, "codex_index", wraps=ctxtree.codex_index) as scans:
+            hits = ctxtree.recall(APP, "visibility timeout retry storm")
+        self.assertIn("30 seconds", hits)
+        self.assertNotIn("hidden batch", hits)
+        self.assertLessEqual(scans.call_count, 2)  # discovery, then one snapshot for filtering and references
 
     def test_the_mcp_open_tool_finds_inside_a_node_and_search_takes_any_words(self):
         out = ctxtree.mcp_call("open", {"session": "019abcde", "node": "t1", "find": "visibility timeout", "around": 4})
@@ -4724,6 +5001,19 @@ class FirstRun(unittest.TestCase):
         # use in the window that cost nothing it can price: no older use to point at
         self.assertEqual(ctxtree.say_report(dict(r, last_use=self.now - 3600)),
                          "No Claude Code use in the last 7 days to report on.")
+
+    def test_empty_report_points_to_local_recall_without_reading_codex(self):
+        from unittest import mock
+        with mock.patch.object(ctxtree, "recall", side_effect=AssertionError("report ran a search")), \
+                mock.patch.object(ctxtree, "codex_index", side_effect=AssertionError("report scanned Codex")):
+            for command in ("ctxtree", "npx ctxtree"):
+                with mock.patch.object(ctxtree, "YOU", command), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(ctxtree.main(["report"]), 0)
+                self.assertIn('with ' + command + ' recall "your question"', out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ctxtree.main(["report", "--json"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["spend_usd"], 0)
+            self.assertNotIn("recall", out.getvalue())
 
     def test_report_with_no_use_at_all_says_what_it_shows_and_the_first_step(self):
         said = ctxtree.say_report(ctxtree.report(7, now=self.now))
