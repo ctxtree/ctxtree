@@ -98,8 +98,7 @@
       "paths": [
         "CODEOWNERS"
       ],
-      "reason": "review ownership is set by people (--allow), never as a side effect of a change",
-      "allowable": "flag"
+      "reason": "review ownership is set by people"
     },
     {
       "name": "hooks-frozen",
