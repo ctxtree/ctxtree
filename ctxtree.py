@@ -7499,7 +7499,8 @@ def ships_test(top, tracked):
     """A test for a repository's path: whether a release would carry a change to it. Read from what the repository says
     of itself, since release.json's own "ships" command can be a whole build. Where package.json's `files` list can't
     answer for the sources (none given, a listed file that is built rather than kept in git, another language's
-    package beside it), everything counts but .github/: one release too many suggested, never one left unsaid."""
+    package beside it, a GitHub Action or Gemini extension, which people take from the repository itself), everything
+    counts but .github/: it errs toward suggesting a release."""
     import fnmatch
 
     def load(*name):
@@ -7522,7 +7523,8 @@ def ships_test(top, tracked):
     pkg = load("package.json")
     files = pkg.get("files")
     if pkg.get("private") or not isinstance(files, list) or not files or not tracked or any(
-            os.path.exists(os.path.join(top, x)) for x in ("Cargo.toml", "go.mod", "setup.py", "setup.cfg")):
+            os.path.exists(os.path.join(top, x)) for x in ("Cargo.toml", "go.mod", "setup.py", "setup.cfg",
+                                                      "action.yml", "action.yaml", "gemini-extension.json")):
         return anything
     bins = pkg.get("bin")
     entries = files + (list(bins.values()) if isinstance(bins, dict) else [bins]) + [pkg.get("main")]

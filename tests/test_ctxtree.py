@@ -3810,7 +3810,7 @@ class Sweep(unittest.TestCase):
         return ctxtree.release_state(self.app)["since"]
 
     def test_a_commit_that_changes_nothing_that_ships_asks_for_no_release(self):
-        self.put("release 0.2.0", "app.js", "lib/a.js", "page.html", "README.md", tag="v0.2.0",
+        self.put("release 0.2.0", "app.js", "lib/a.js", "lib/b.js", "page.html", "README.md", tag="v0.2.0",
                  package__json=self.package(files=["app.js", "./lib/", "*.html"], bin={"app": "app.js"}))
         self.put("chore: the contract", "promptwheel.config.json")
         self.put("ci: a time limit", ".github/workflows/test.yml")
@@ -3838,6 +3838,7 @@ class Sweep(unittest.TestCase):
                 ("private: nothing goes to npm", {"private": True, "files": ["app.js"]}, []),
                 ("a listed folder that is built, not kept in git", {"files": ["app.js", "dist"]}, []),
                 ("a program that is built", {"files": ["app.js"], "bin": "out/app.js"}, []),
+                ("an Action, taken from the repository", {"files": ["app.js"]}, ["action.yml"]),
                 ("another language beside it", {"files": ["app.js"]}, ["Cargo.toml"]))):
             with self.subTest(why):
                 tag = "v0.%d.0" % (i + 2)
@@ -3845,6 +3846,8 @@ class Sweep(unittest.TestCase):
                 self.put("fix %d" % i, "src/a.ts")
                 self.put("ci %d" % i, ".github/workflows/test.yml")
                 self.assertEqual(self.unreleased(), ["fix %d" % i])
+                for f in beside:  # the next case stands on its own
+                    os.remove(os.path.join(self.app, f))
 
     def test_a_plugins_own_files_and_a_python_package_beside_npms_ship_too(self):
         self.put("release 0.2.0", "app.py", "plugin/hooks/register.ts", tag="v0.2.0",
