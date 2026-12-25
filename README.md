@@ -150,8 +150,8 @@ To gather what's lying around in this project and clear it in one pass:
 ctxtree sweep
 ```
 
-It finds questions an agent left unanswered, big sessions gone cold, commits not released, a package with no release
-path, and handoffs to or from this project (when a session watcher is installed), numbered and grouped by whose each is: yours,
+It finds questions an agent left unanswered, big sessions gone cold, commits that ship something and aren't released,
+a package with no release path, and handoffs to or from this project (when a session watcher is installed), numbered and grouped by whose each is: yours,
 the agent's on your yes, or waiting on others. With the plugin, `/ctxtree:sweep` has Claude walk it with you: it
 proposes what to do, you answer in one line (`all`, `1 3`, `skip`), it does its part and tells you yours.
 `ctxtree sweep clear 2 3` lets loose ends 2 and 3 go; they stay away until they change. `ctxtree sweep mute cooled`

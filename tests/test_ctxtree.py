@@ -3791,6 +3791,75 @@ class Sweep(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ctxtree.sweep_act(self.app, "clear", ["99"])  # not in the last sweep shown
 
+    def put(self, subject, *paths, tag=None, **texts):
+        """A commit that writes these files (a keyword's `__` stands for a dot, for the few whose text matters)"""
+        for path, text in [(p, subject) for p in paths] + [(k.replace("__", "."), v) for k, v in texts.items()]:
+            path = os.path.join(self.app, *path.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        self.git("add", "-A", "-f")
+        self.git("commit", "-qm", subject)
+        if tag:
+            self.git("tag", tag)
+
+    def package(self, **more):
+        return json.dumps(dict({"name": "app", "version": "0.2.0"}, **more))
+
+    def unreleased(self):
+        return ctxtree.release_state(self.app)["since"]
+
+    def test_a_commit_that_changes_nothing_that_ships_asks_for_no_release(self):
+        self.put("release 0.2.0", "app.js", "lib/a.js", "page.html", "README.md", tag="v0.2.0",
+                 package__json=self.package(files=["app.js", "./lib/", "*.html"], bin={"app": "app.js"}))
+        self.put("chore: the contract", "promptwheel.config.json")
+        self.put("ci: a time limit", ".github/workflows/test.yml")
+        self.put("test: one more", "tests/a.js", "library/a.js")  # library/ only starts like lib/
+        self.assertEqual(self.unreleased(), [])
+        self.assertNotIn("release", [x["kind"] for x in self.run_sweep()["leaves"]])
+        self.put("fix: the lib", "lib/a.js", "tests/a.js")  # one of its files ships
+        self.put("docs: the readme", "README.md")           # npm packs it, listed or not
+        self.put("feat: a page", "page.html")
+        self.git("rm", "-q", "lib/a.js")
+        self.git("commit", "-qm", "refactor: the lib goes")
+        self.assertEqual(self.unreleased(), ["refactor: the lib goes", "feat: a page", "docs: the readme", "fix: the lib"])
+        self.assertIn("4 commits since v0.2.0", " ".join(x["what"] for x in self.run_sweep()["leaves"]))
+
+    def test_a_shipped_file_moved_out_of_the_package_still_asks_for_a_release(self):
+        self.put("release 0.2.0", "lib/a.js", "lib/b.js", tag="v0.2.0", package__json=self.package(files=["lib"]))
+        os.makedirs(os.path.join(self.app, "old"))
+        self.git("mv", "lib/a.js", "old/a.js")
+        self.git("commit", "-qm", "move it out")
+        self.assertEqual(self.unreleased(), ["move it out"])
+
+    def test_where_the_package_list_cannot_say_every_file_counts_but_ci(self):
+        for i, (why, more, beside) in enumerate((
+                ("no list", {}, []),
+                ("private: nothing goes to npm", {"private": True, "files": ["app.js"]}, []),
+                ("a listed folder that is built, not kept in git", {"files": ["app.js", "dist"]}, []),
+                ("a program that is built", {"files": ["app.js"], "bin": "out/app.js"}, []),
+                ("another language beside it", {"files": ["app.js"]}, ["Cargo.toml"]))):
+            with self.subTest(why):
+                tag = "v0.%d.0" % (i + 2)
+                self.put(tag, "app.js", *beside, tag=tag, package__json=self.package(**more))
+                self.put("fix %d" % i, "src/a.ts")
+                self.put("ci %d" % i, ".github/workflows/test.yml")
+                self.assertEqual(self.unreleased(), ["fix %d" % i])
+
+    def test_a_plugins_own_files_and_a_python_package_beside_npms_ship_too(self):
+        self.put("release 0.2.0", "app.py", "plugin/hooks/register.ts", tag="v0.2.0",
+                 package__json=self.package(files=["app.py"]))
+        self.put("the plugin's hook", "plugin/hooks/register.ts")
+        self.assertEqual(self.unreleased(), [])  # nothing says it is a plugin
+        self.put("a marketplace", **{".claude-plugin/marketplace__json": json.dumps(
+            {"plugins": [{"name": "app", "source": "./plugin"}, {"name": "far", "source": {"source": "github"}}]})})
+        self.assertEqual(self.unreleased(), ["the plugin's hook"])
+        self.put("a module", "more.py")
+        self.assertEqual(self.unreleased(), ["the plugin's hook"])  # no Python package yet
+        self.put("python too", "tests/test_app.py", pyproject__toml="[project]\nname = 'app'\n")
+        self.put("a test", "tests/test_app.py")
+        self.assertEqual(self.unreleased(), ["python too", "a module", "the plugin's hook"])
+
     def test_the_yard_shows_every_project_the_fullest_first(self):
         other = os.path.join(self.dir.name, "elsewhere", "app")  # a second project, by the same folder name
         os.makedirs(other)

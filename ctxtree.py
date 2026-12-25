@@ -7495,12 +7495,67 @@ def asked_in(path, ask):
                                                           for k, x in t.items)), None)
 
 
+def ships_test(top, tracked):
+    """A test for a repository's path: whether a release would carry a change to it. Read from what the repository says
+    of itself, since release.json's own "ships" command can be a whole build. Where package.json's `files` list can't
+    answer for the sources (none given, a listed file that is built rather than kept in git, another language's
+    package beside it), everything counts but .github/: one release too many suggested, never one left unsaid."""
+    import fnmatch
+
+    def load(*name):
+        try:
+            with open(os.path.join(top, *name), encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def tidy(x):
+        return re.sub(r"^(\./|/)+", "", x).rstrip("/")
+
+    def under(path, entry):
+        return path == entry or path.startswith(entry + "/") or bool(re.search(r"[*?\[]", entry)) and (
+            fnmatch.fnmatchcase(path, entry) or fnmatch.fnmatchcase(path, entry + "/*"))
+
+    def anything(path):
+        return not path.startswith(".github/")
+    pkg = load("package.json")
+    files = pkg.get("files")
+    if pkg.get("private") or not isinstance(files, list) or not files or not tracked or any(
+            os.path.exists(os.path.join(top, x)) for x in ("Cargo.toml", "go.mod", "setup.py", "setup.cfg")):
+        return anything
+    bins = pkg.get("bin")
+    entries = files + (list(bins.values()) if isinstance(bins, dict) else [bins]) + [pkg.get("main")]
+    entries = [tidy(x) for x in entries if isinstance(x, str) and not x.startswith("!")]
+    if not all(x not in ("", ".") and any(under(f, x) for f in tracked) for x in entries):
+        return anything
+    plugins = load(".claude-plugin", "marketplace.json").get("plugins")
+    for x in plugins if isinstance(plugins, list) else []:  # people get a plugin's own files with its next version
+        source = x.get("source") if isinstance(x, dict) else None
+        if isinstance(source, str):
+            if tidy(source) in ("", "."):
+                return anything
+            entries.append(tidy(source))
+    python = os.path.exists(os.path.join(top, "pyproject.toml"))
+
+    def ships(path):
+        if "/" not in path and re.match(r"(package\.json$|readme|licen[cs]e)", path, re.I):  # npm packs these always
+            return True
+        if python and anything(path) and (path == "pyproject.toml" or path.endswith(".py")
+                                          and not re.search(r"(^|/)tests?/", path)):
+            return True
+        return any(under(path, e) for e in entries)
+    return ships
+
+
 def release_state(folder):
-    """A repository's release: its last version tag, the commits since (not merges), whether it publishes a package,
-    and whether it has a release path (a release.json, which the release lane reads). None outside a repository."""
+    """A repository's release: its last version tag, the commits since that a release would carry (not merges, and not
+    those that touch only files that don't ship), whether it publishes a package, and whether it has a release path (a
+    release.json, which the release lane reads). None outside a repository."""
     def git(*a):
         try:
-            p = subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, timeout=20)
+            p = subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=20)
             return p.stdout.strip() if p.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             return None
@@ -7509,7 +7564,16 @@ def release_state(folder):
         return None
     top = os.path.normpath(top)
     tag = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
-    since = (git("log", "--no-merges", "--format=%s", "%s..HEAD" % tag) or "").splitlines() if tag else []
+    since = []
+    log = git("-c", "core.quotepath=off", "log", "--no-merges", "--no-renames", "--name-only", "--format=%x01%s",
+              "%s..HEAD" % tag) if tag else None
+    if log:
+        ships = ships_test(top, (git("-c", "core.quotepath=off", "ls-files", "--full-name", top) or "").splitlines())
+        for commit in log.split("\x01")[1:]:
+            subject, *files = commit.split("\n")
+            files = [f for f in files if f]
+            if not files or any(ships(f) for f in files):  # an empty commit was made to say something: it counts
+                since.append(subject)
     publishes = False
     try:
         with open(os.path.join(top, "package.json"), encoding="utf-8") as f:
