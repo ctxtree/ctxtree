@@ -3,6 +3,15 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.16 (2026-12-23)
+
+<!-- covers: #131, #111, #132, ad1c580 -->
+- A turn left waiting at a permission prompt now keeps its prompt cache warm for up to 12 hours, instead of 2, while Claude Code is still running the session. The prompt also starts a keeper if none is running. Restart Claude Code after updating to load the new hook.
+- The automatic fold of a session whose cache has lapsed now counts the hour from keep-warm's last ping. Before, it counted from the session's own last request, so it could fold a session whose cache was still warm.
+- `ctxtree recall` names the agent and the UTC turn start beside each excerpt, and gives a longer session ID where two sessions share a short one.
+- Recall leaves out spawned Codex workers, which can carry a copy of their parent's whole conversation. Forks you start yourself still count. MCP `search` still finds workers' output.
+- `ctxtree sweep` keeps a handoff on the list once a session has claimed it, but no longer suggests telling that session again. Snoozed handoffs, receipts that ask for nothing and the sweep's own reminders are left out.
+
 ## 0.3.15 (2026-12-20)
 
 <!-- covers: #128 -->
