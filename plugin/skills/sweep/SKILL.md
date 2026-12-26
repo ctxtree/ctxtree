@@ -36,6 +36,8 @@ to about two minutes. You guide it; the user decides.
      one handoff that names each lead and where it is, to the session that should carry it, and only then let the
      session go; or, having seen the leads, they say to let it go as it is. Where the line says something couldn't
      be read, look at it yourself (the working tree, the pull request) and say what you found before anything goes.
+     A line that starts "you last said" is a small session the user typed in that ended with something open: the
+     same three ways on, and its line has the command that reopens it.
    - For **waiting on others**, leave claimed handoffs and explicit waits alone. In a group, `claimed` in
      `ctxtree sweep --json` lists the handoff IDs a session has taken. If an unclaimed handoff with no wait
      has stalled, tell the session about that handoff alone. If that session is
