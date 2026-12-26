@@ -4164,10 +4164,13 @@ def tail(path, size=262144):
         if info["last"] and info["model"] and info["said"] and info["cwd"]:
             break
     info["last"], info["answered"] = info["last"] or os.path.getmtime(path), bool(info["answered"])
-    # After a fold in place the newest replies in the log are the ones it kept, written again with what the window
-    # held before it. Until a reply comes after the fold, the window is what the fold left.
+    # After a fold in place the newest replies in the log are the ones it kept, written again: with counts of 0, or by
+    # an older Claude Code with what the window held before the fold. Until a reply comes after the fold, the window is
+    # what the fold left. The fold's time is in whole seconds, so a reply of that same second is a kept one: the fold is
+    # noted before its compaction is done, and no new reply comes that soon.
     folded = inplace(os.path.basename(path))
-    if folded.get("folded") and (replied or 0) < folded["folded"] and isinstance(folded.get("tokens"), int):
+    if folded.get("folded") and isinstance(folded.get("tokens"), int) and \
+            (not info["window"] or int(replied or 0) <= folded["folded"]):
         info["window"] = folded["tokens"]
     return info
 
