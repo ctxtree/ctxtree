@@ -3951,6 +3951,90 @@ class Sweep(unittest.TestCase):
     def cooled_leaf(self, r, sid):
         return next((x for x in r["leaves"] if x["kind"] == "cooled" and x["session"] == sid), None)
 
+    def small(self, sid, hours, *rows, **more):
+        """`cold`, with a window of 30k tokens: under the size a session is listed for by itself"""
+        path = self.cold(sid, hours, *rows, **more)
+        with open(path) as f:
+            text = f.read()
+        with open(path, "w") as f:
+            f.write(text.replace("250000", "30000"))
+        return path
+
+    def test_a_small_ended_session_the_person_spoke_in_is_listed_when_something_is_left_open(self):
+        left = "The parser is split.\n\nNot done: the tests for it."
+        self.small("smal0001", 30, "split the parser", last=left)
+        self.small("smal0002", 30, "split the lexer", last="Done.")             # nothing left open
+        self.small("smal0003", 0.5, "split the printer", last=left)             # half an hour ago: not over yet
+        self.small("smal0004", 30, "split it", last="Split. Want me to test it?")  # its question has a line of its own
+        self.small("smal0005", 30, "go", last="Done.", then="what now")         # their last words were never answered
+        path = self.small("smal0006", 30, "go", last="API Error: 500")          # no reply ever came: nothing was begun
+        with open(path) as f:
+            text = f.read()
+        with open(path, "w") as f:
+            f.write(text.replace("claude-opus-5-5", "<synthetic>"))
+        r = self.run_sweep()
+        ended = [x for x in r["leaves"] if x.get("ended")]
+        self.assertEqual({x["session"] for x in ended}, {"smal0001", "smal0005"})
+        x = self.cooled_leaf(r, "smal0001")
+        self.assertTrue(x["what"].startswith('you last said "split the parser" in smal0001'), x["what"])
+        self.assertIn("resume smal0001", x["play"])
+        self.assertEqual([v["kind"] for v in x["left"]], ["reply"])
+        self.assertIn('"what now"', self.cooled_leaf(r, "smal0005")["what"])
+        self.assertEqual([v["kind"] for v in self.cooled_leaf(r, "smal0005")["left"]], ["turn"])
+        self.assertEqual(len([v for v in r["leaves"] if v.get("session") == "smal0004"]), 1)
+        # above the sessions listed for their size, though dddd4444 is the newer
+        yours = [v.get("session") for v in r["leaves"] if v["who"] == "you"]
+        self.assertLess(yours.index("smal0001"), yours.index("dddd4444"))
+        self.assertIn("left open: its last reply says something is left", ctxtree.say_sweep(r))
+        # one still open somewhere has not ended
+        r = ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=self.handoffs,
+                          running={"smal0001": {"session": "smal0001", "cwd": self.app, "state": "done"}})
+        self.assertIsNone(self.cooled_leaf(r, "smal0001"))
+
+    def test_only_the_persons_own_words_list_a_small_session(self):
+        left = "Not done: the tests."
+        queue = "runwatch queue: this conversation was started for one handoff in this project."
+        self.small("smal0011", 30, queue, last=left)
+        self.small("smal0012", 30, "Below is a folded view of an earlier session in this folder (0abc1234).", last=left)
+        self.small("smal0013", 30, ctxtree.FOLDED + " Nothing of it is lost.", last=left)
+        for sid, row in (("smal0014", {"origin": {"kind": "peer"}, "isMeta": True}),
+                         ("smal0015", {"origin": {"kind": "task-notification"}})):
+            path = self.small(sid, 30, "the tests failed", last=left)
+            with open(path) as f:
+                rows = [json.loads(x) for x in f]
+            rows[0].update(row)
+            write_session(path, rows)
+        r = self.run_sweep()
+        self.assertEqual([x["session"] for x in r["leaves"] if x.get("ended")], [])
+        # the person joins one: their words are said, not the queue's
+        path = os.path.join(self.where, "smal0011.jsonl")
+        with open(path) as f:
+            rows = [json.loads(x) for x in f]
+        write_session(path, rows[:1] + [dict(rows[0], message={"role": "user", "content": "and the icon too"})] + rows[1:])
+        self.assertIn('you last said "and the icon too"', self.cooled_leaf(self.run_sweep(), "smal0011")["what"])
+
+    def test_a_small_session_whose_open_things_are_carried_elsewhere_is_not_listed(self):
+        self.small("smal0021", 30, "split the parser", last="Not done: the tests.")
+        self.assertIsNotNone(self.cooled_leaf(self.run_sweep(), "smal0021"))
+        self.handoffs.append({"id": "h9", "to": "app", "from": "smal0021", "at": self.now, "title": "The tests"})
+        self.assertIsNone(self.cooled_leaf(self.run_sweep(), "smal0021"))
+        # a branch goes with its pull request only as far as origin holds it
+        lead = lambda kind: {"kind": kind, "key": kind, "what": kind, "path": "/r", "ref": "HEAD"}
+        for unpushed, kinds in (("0\n", []), ("2\n", ["branch"]), (None, ["branch"])):
+            got = ctxtree.left_loose("s", [lead("branch"), lead("pr"), lead("reply")], [], lambda *a, n=unpushed: n)
+            self.assertEqual([v["kind"] for v in got], kinds)
+        dirty = ctxtree.left_loose("s", [lead("worktree"), lead("pr")], [], lambda *a: "0\n")
+        self.assertEqual([v["kind"] for v in dirty], ["worktree"])  # no pull request holds what isn't committed
+
+    def test_a_quick_sweep_leaves_small_sessions_logs_for_later_once_its_time_is_spent(self):
+        from unittest import mock
+        self.small("smal0031", 30, "split the parser", last="Not done: the tests.")
+        quick = lambda: ctxtree.sweep(self.app, root=self.root, now=self.now, handoffs=[], running={}, quick=True)
+        with mock.patch.object(ctxtree, "QUICK_READ", 0):
+            self.assertIsNone(self.cooled_leaf(quick(), "smal0031"))
+            self.assertIsNotNone(self.cooled_leaf(self.run_sweep(), "smal0031"))  # a whole sweep reads it, and keeps it
+            self.assertIsNotNone(self.cooled_leaf(quick(), "smal0031"))
+
     def test_a_cold_session_that_left_nothing_says_so_and_is_let_go_as_before(self):
         r = self.run_sweep()
         x = self.cooled_leaf(r, "dddd4444")  # ended on an answer five hours ago: listed for a day

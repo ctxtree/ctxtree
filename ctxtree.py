@@ -7786,7 +7786,26 @@ LEFT = re.compile(
     r"|\b(?:left undone|(?:is|are|was|were) not (?:yet )?(?:done|finished|pushed|merged|committed|released|landed)\b"
     r"|not yet (?:done|finished|pushed|merged|committed|released|landed)\b|unpushed\b|uncommitted\b"
     r"|still (?:open|unmerged|has to|have to|needs?|to be done|waiting on you|waits on you)\b)", re.I)
-LEFT_V = 3  # what `touched` keeps: raise it when that changes, so what was kept is read again
+QUICK_READ = 3  # seconds a quick sweep (a session's start) gives to logs of small sessions not read yet: the rest wait
+LEFT_V = 4  # what `touched` keeps: raise it when that changes, so what was kept is read again
+
+
+# a first message a program types for the person: runwatch's queue starts a session with one, and the log marks it as
+# typed. A message another session sends, a notice and a fold's own row are told apart by `starter`.
+STARTED_BY = re.compile(r"\s*runwatch queue:", re.I)
+
+
+def own_words(e):
+    """What a person typed in a row of a log, else "": not what a program started the session with, nor the folded view
+    `ctxtree resume` opens one with"""
+    if e.get("isSidechain"):
+        return ""
+    said = e.get("type") == "user" and isinstance(e.get("message"), dict)
+    who, words = queued(e) or (starter(e) if said else None, None)
+    if who != "you":
+        return ""
+    words = words or text_of(e["message"].get("content"))
+    return "" if STARTED_BY.match(words) or CAME_FROM.search(words[:1000]) else words.strip()
 
 
 def left_undone(said):
@@ -7815,12 +7834,14 @@ def touched(path):
     - "went": the folders its commands that change what git holds went to by name (`cd <folder>`, `git -C <folder>`:
       a command's own cd leaves the row's folder as it was), and "cin": the folders it added commits in;
     - "prs": the pull requests its `gh pr create` printed; "ran": the handoffs it was started for or read by id;
+    - "said": the person's own last words in it (`own_words`), as [words, when], or [] where they typed none
+      or the agent never replied (nothing was begun);
     - "cut": which of these the log held more of than is kept, so no one reads the list as the whole of it.
     Its subagents' logs are its own. Only the rows that can say any of it are parsed: a cold session's log is long,
     and the sweep reads it once."""
-    t = {k: [] for k in ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran")}
+    t = {k: [] for k in ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran", "said")}
     most = {"edits": 2000, "dirs": 400, "at": 400, "on": 200, "made": 400, "went": 200, "cin": 200, "prs": 200, "ran": 100}
-    cut = set()
+    cut, replied = set(), False
 
     def add(kind, x):
         if x and x not in t[kind]:
@@ -7844,14 +7865,20 @@ def touched(path):
                     branch = word(ROW_BRANCH.search(raw))
                     if isinstance(branch, str) and branch not in ("", "HEAD"):
                         add("at", [cwd, branch])
+                # an error in a reply's place has <synthetic> for its model
+                replied = replied or (b'"assistant"' in raw and b'"usage"' in raw and b'"<synthetic>"' not in raw)
                 back = b'"tool_result"' in raw
-                if not (b'"tool_use"' in raw or (back and any(i in raw for i in pending)) or (not back and b"handoff" in raw)):
+                typed = log == path and not back and (b'"user"' in raw or b'"queued_command"' in raw)
+                if not (typed or b'"tool_use"' in raw or (back and any(i in raw for i in pending)) or (not back and b"handoff" in raw)):
                     continue
                 try:
                     e = json.loads(raw)
                 except ValueError:
                     continue
                 message = e.get("message") if isinstance(e, dict) and isinstance(e.get("message"), dict) else {}
+                words = own_words(e) if typed and isinstance(e, dict) else ""
+                if words:
+                    t["said"] = [one_line(masked(words), 200), when(e)]
                 content = message.get("content")
                 if isinstance(content, str):
                     content = [{"type": "text", "text": content}]
@@ -7895,14 +7922,14 @@ def touched(path):
                         if call in adding:  # where git said the commit went: a quiet commit says nothing
                             for b in ADDED.findall(said):
                                 add("on", b)
-    return dict(t, cut=sorted(cut))
+    return dict(t, cut=sorted(cut), **({} if replied else {"said": []}))
 
 
 def left_file(folder):
     return os.path.join(state_dir(), "left-%s.json" % folder_key(folder)[-80:])
 
 
-TOUCHED = ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran", "cut")
+TOUCHED = ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran", "said", "cut")
 
 
 def left_kept(folder):
@@ -7917,13 +7944,16 @@ def left_kept(folder):
     return kept
 
 
-def touched_kept(sid, path, kept):
-    """What a session's log says it touched, read once and kept while the log's size and time hold"""
+def touched_kept(sid, path, kept, read=True):
+    """What a session's log says it touched, read once and kept while the log's size and time hold. `read` False: only
+    what is kept, None where that is nothing."""
     at = os.stat(path)
     key = [at.st_size, int(at.st_mtime)]
     row = kept["logs"].get(sid)
     if not (isinstance(row, dict) and row.get("key") == key and isinstance(row.get("touched"), dict)
             and all(isinstance(row["touched"].get(k), list) for k in TOUCHED)):
+        if not read:
+            return None
         row = kept["logs"][sid] = {"key": key, "touched": touched(path)}
         kept["new"] = True
     return row["touched"]
@@ -8203,10 +8233,10 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
                 seen.add((r[0], branch))
                 if branch in ("", "HEAD"):
                     lead("branch", real(w), "%d commit%s on a detached HEAD in %s that main doesn't hold" % (
-                        n, s(n), short(w, 70)), path=w)
+                        n, s(n), short(w, 70)), path=w, ref="HEAD")
                 else:
                     key, there = where(r[0], branch) if r[0] in repos else (branch, "")
-                    lead("branch", key, "%d commit%s on %s that main doesn't hold%s" % (n, s(n), branch, there), path=w)
+                    lead("branch", key, "%d commit%s on %s that main doesn't hold%s" % (n, s(n), branch, there), path=w, ref="HEAD")
     for rid in sorted(own):
         for b in sorted(own[rid]):
             if (rid, b) in seen:
@@ -8216,7 +8246,8 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
                 unread.append("git in %s" % short(repos[rid]))
             elif n:
                 key, there = where(rid, b)
-                lead("branch", key, "%d commit%s on %s that main doesn't hold%s" % (n, s(n), b, there), path=repos[rid])
+                lead("branch", key, "%d commit%s on %s that main doesn't hold%s" % (n, s(n), b, there), path=repos[rid],
+                     ref="refs/heads/" + b)
     blind = {}  # the pull requests that couldn't be read, by why
     for u in t["prs"]:
         owner, name, num = PR_URL.match(u).groups()
@@ -8253,6 +8284,20 @@ def left_open(sid, path, info, ask, folder, handoffs, git, kept):
     return left, sorted(set(unread))
 
 
+def left_loose(sid, left, handoffs, git):
+    """Of what an ended session left open, what nothing else carries, for the list to stay short. A question has its own
+    line. An open pull request or handoff is followed where it is, and speaks for the session's last reply (what it says
+    is left is what they say) and, where it is a pull request, for a branch that origin holds whole."""
+    pr = any(v["kind"] == "pr" for v in left)
+    carried = pr or any(v["kind"] == "handoff" for v in left) or any(h.get("from") == sid for h in handoffs or [])
+
+    def pushed(v):
+        out = git(v["path"], "rev-list", "--count", v["ref"], "--not", "--remotes=origin")
+        return bool(out) and out.strip() == "0"
+    return [v for v in left if not (v["kind"] in ("ask", "pr", "handoff") or v["kind"] == "reply" and carried
+                                    or v["kind"] == "branch" and pr and pushed(v))]
+
+
 def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None, quick=False):
     """A project's loose ends: questions an agent left hanging, big sessions whose cache has cooled, commits not
     released or a package with no release path, and handoffs to or from its sessions. Each has an id that holds what
@@ -8277,6 +8322,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     let_go = 0
     handoffs = handoffs_now() if handoffs is None else handoffs  # an Unread: runwatch is here and didn't answer
     git, logs = Trees(), left_kept(folder)
+    reading = 0  # seconds spent on small sessions' logs
     for p in sorted(paths, key=os.path.getmtime, reverse=True):
         sid = os.path.basename(p)[:-len(".jsonl")]
         i = tail(p)
@@ -8290,7 +8336,32 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
             leaf("ask", sid + ask[0], "you", "%s asked you something, unanswered%s: \"%s\"" % (sid[:8], open_in,
                  one_line(masked(ask[0]), 140)), ask[1], "answer it there, or %s resume %s" % (YOU, sid[:8]),
                  "answer %s" % sid[:8], session=sid, **({} if quick else {"node": asked_in(p, ask[0])}))
-        if not (i["window"] >= 100000 and i["last"] + TTL <= now):
+        if i["last"] + TTL > now:
+            continue
+        if i["window"] < 100000:
+            # Too small for its size to matter, so it is a loose end only where the person spoke in it, it has ended,
+            # and something in it is left open that nothing else carries. Most hold none of their words: that is asked
+            # first, since git is slower.
+            if sid in running or sid in folded:
+                continue
+            loose = []
+            try:
+                began = time.monotonic()
+                t = touched_kept(sid, p, logs, read=not quick or reading < QUICK_READ)
+                reading += time.monotonic() - began
+                if t is None:
+                    continue
+                said = t["said"]
+                known = None if isinstance(handoffs, Unread) else handoffs
+                left, unread = left_open(sid, p, i, ask, folder, known, git, logs) if said else ([], [])
+                loose = left_loose(sid, left, known, git)
+            except Exception as err:  # never the whole sweep for one session: what it left isn't known, so it isn't said
+                unread = ["what it left open (%s)" % type(err).__name__]
+            if loose:
+                pick = "reopen it with %s resume %s" % (YOU, sid[:8])
+                leaf("cooled", "%s:%d" % (sid, int(i["last"])), "you", "you last said \"%s\" in %s, which ended with "
+                     "something open" % (one_line(said[0], 110), sid[:8]), i["last"], cooled_play(pick, loose, unread),
+                     "hand off what %s left open" % sid[:8], session=sid, pick=pick, left=loose, unread=unread, ended=True)
             continue
         # A cold session is let go without a word only when nothing is left open in it: its last turn ended on the
         # agent's answer with no question and nothing said to be left, no working tree, branch or pull request of
@@ -8402,7 +8473,8 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         return seen is not None and not any(v["key"] not in seen for v in x.get("left") or [])
     kept = [x for x in leaves if not gone(x) and x["kind"] not in st["muted"]]
     order = {w: k for k, (w, _) in enumerate(WHO)}
-    kept.sort(key=lambda x: (order[x["who"]], -(x["at"] or now)))
+    # the big cold sessions last of the person's: they are listed for their size, the others for what waits in them
+    kept.sort(key=lambda x: (order[x["who"]], x["kind"] == "cooled" and not x.get("ended"), -(x["at"] or now)))
     for n, x in enumerate(kept, 1):
         x["n"] = n
     lapses = report(7, root=root, now=now, only=where)

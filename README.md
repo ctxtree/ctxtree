@@ -172,6 +172,9 @@ whatever its age, and one you let go comes back only if it shows something it di
 your machine, from the session's log and from git as your checkout last fetched it: nothing is asked of GitHub, so
 a pull request merged there reads as merged once you fetch. Where something can't be read (git doesn't answer, or
 a session watcher doesn't), the line says what, and the session isn't let go by itself either.
+A session too small to matter for its size is listed only when you typed in it, it has ended, and it left something
+open that no open pull request or handoff carries. Its line starts with your last words there, says how to reopen it,
+and comes before the big cold ones.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
 `ctxtree sweep --due` says which of them need a sweep, and which can have one now. A sweep is due when a project has
 a loose end you or the agent can move that no sweep there has shown yet, or a handoff to another session that has
