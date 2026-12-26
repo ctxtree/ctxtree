@@ -1267,6 +1267,29 @@ class FoldInPlaceKeepsTheNewest(unittest.TestCase):
         with mock.patch.object(ctxtree, "when", lambda e: 2000.0):  # a reply after it says what the window holds
             self.assertEqual(ctxtree.tail(self.path)["window"], 400000)
 
+    def test_a_reply_kept_from_the_second_of_the_fold_is_not_the_window(self):
+        def log(tokens):
+            for r in self.rows:
+                if r["type"] == "assistant":
+                    r["message"].update(model="claude-opus-5-5", usage={"input_tokens": tokens})
+            write_session(self.path, self.rows)  # as it was before any fold
+            write_session(self.path, self.folded_log())
+            return ctxtree.inplace("f01d0000")["tokens"]
+
+        from unittest import mock
+        # the fold's time is noted in whole seconds (1000), and a reply's has fractions
+        for tokens in (0, 400000):  # a kept reply's counts: zeros as Claude Code writes them now, its old ones before
+            left = log(tokens)
+            self.assertGreater(left, 100)
+            for t in (1000.0, 1000.067, 1000.999):
+                with mock.patch.object(ctxtree, "when", lambda e, t=t: t):
+                    self.assertEqual(ctxtree.tail(self.path)["window"], left, (tokens, t))
+        with mock.patch.object(ctxtree, "when", lambda e: 1001.0):
+            self.assertEqual(ctxtree.tail(self.path)["window"], 400000)  # the next second's reply is a new one
+        left = log(0)
+        with mock.patch.object(ctxtree, "when", lambda e: 1002.5):  # no request is of 0 tokens, whatever its time
+            self.assertEqual(ctxtree.tail(self.path)["window"], left)
+
     def test_the_compactions_own_start_hook_says_nothing_after_a_fold_in_place(self):
         event = {"hook_event_name": "SessionStart", "source": "compact", "session_id": "f01d0000-0000",
                  "transcript_path": self.path}
