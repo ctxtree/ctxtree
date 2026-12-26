@@ -3929,6 +3929,25 @@ class Sweep(unittest.TestCase):
                      "The question was answered by the owner."):
             self.assertFalse(ctxtree.ASKS.search(text), text)
 
+    def test_a_question_with_a_short_sentence_after_it_is_left_for_the_user(self):
+        p = os.path.join(self.where, "abab0003.jsonl")
+
+        def ask(text):
+            write_session(p, [dict(human("do the pass", 0), cwd=self.app), says("m1", text, 1)])
+            return (ctxtree.last_ask(p) or (None,))[0]
+        after = "Should it run by itself, or only when you ask? Until you say, it does one unit and stops."
+        self.assertEqual(ask("The pass is done.\n\n" + after), after)
+        self.assertIn(after[:60], " ".join(x["what"] for x in self.run_sweep()["leaves"] if x["kind"] == "ask"))
+        self.assertEqual(ask("Still open:\n- **The pause:** stop pushes too? Nothing is built until you answer.\n- Not live yet."),
+                         "- The pause: stop pushes too? Nothing is built until you answer.")
+        self.assertEqual(ask("**Is it switched on?** If so, give it until 3.45 pm."),
+                         "Is it switched on? If so, give it until 3.45 pm.")
+        for text in ("Is it only for the Comet? No.", "Why now? Because the cache lapses.",       # it answers itself
+                     "Should it wait? I'd say so.\n\nThe owner said yes, and it's built.",         # settled further on
+                     "Which is it? The first run was slow. The second was not. Both are in the log.",  # no short tail
+                     "The listing: https://example.com/p?d=ddr5 has it.", "It asks \"ready?\" and waits."):
+            self.assertIsNone(ask(text), text)
+
     # What a cold session left open: it is listed with that, and only the person lets it go
 
     def cold(self, sid, hours, *rows, last="Done.", then=None, cwd=None, branch=None):

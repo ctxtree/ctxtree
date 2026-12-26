@@ -7444,6 +7444,11 @@ def machine_run(entrypoint=None):
 # for the user to clear in one pass with the agent's help. What is cleared or muted stays so, until it changes.
 ASKS = re.compile(r"(\?\s*$|\bsay (?:the word|go\b|\")|\btell me (?:when|which|if|whether)\b|\bwant me to\b|\bshall i\b"
                   r"|\bdo you want\b|\byour call\b|\bwhich do you (?:prefer|want)\b|\bon your (?:word|yes)\b)", re.I | re.M)
+# A question with one short sentence after it, to the end of its line ("Only when you ask? Until you say, it waits.").
+# Not one the agent answers itself ("Is it only for the Comet? No."). Measured on 14 days of turn ends, 2026-12-25:
+# a longer tail also matched questions quoted or already settled, and any "?" matched links.
+ASKS_THEN = re.compile(r"\?[*_)]*[ \t]+(?!(?:yes|no|because)\b)(?=[A-Z*_])(?:[^?.!\n]|[.!](?=\S)){1,80}[.!][*_)]*[ \t]*$",
+                       re.M | re.I)
 WHO = (("you", "YOURS"), ("me", "THE AGENT'S, on your yes"), ("waiting", "WAITING ON OTHERS"))
 KINDS = ("ask", "cooled", "release", "path", "handoff-in", "handoff-out")
 LET_GO = 86400  # seconds: a cooled session whose last turn ended on the agent's answer is a loose end this long
@@ -7479,9 +7484,14 @@ def last_ask(path, size=262144):
     """The question a session's last words from the agent ended on, if no one answered it: (the question, when), else
     None."""
     said, at = last_reply(path, size)
-    if not said or not ASKS.search(said[-600:]):
+    if not said:
         return None
-    asking = [ln for ln in said.splitlines() if ASKS.search(ln)] or [said.splitlines()[-1]]
+    if ASKS.search(said[-600:]):
+        asking = [ln for ln in said.splitlines() if ASKS.search(ln)] or [said.splitlines()[-1]]
+    else:  # in the last paragraph alone: further up, what follows a question has usually settled it
+        asking = [ln for ln in re.split(r"\n\s*\n", said)[-1].splitlines() if ASKS_THEN.search(ln)]
+        if not asking:
+            return None
     return re.sub(r"[*_`#>]+", "", asking[-1]).strip(), at
 
 
