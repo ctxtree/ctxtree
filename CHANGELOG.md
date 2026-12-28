@@ -3,6 +3,14 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.17 (2026-12-27)
+
+<!-- covers: #135, #136, #137, #138 -->
+- `ctxtree sweep` now lists a small ended session you typed in when it left something open that no pull request or handoff carries. The line starts with your last words and says how to reopen the session.
+- The sweep sees a question that has one short sentence after it. Before, it found a question only at the end of a line.
+- The sweep suggests a release only for commits that change what the package ships. Where it can't tell what ships, it counts everything outside `.github/`.
+- A session folded in place shows the window its fold left. Before, one folded right at a turn's end could show 0.
+
 ## 0.3.16 (2026-12-23)
 
 <!-- covers: #131, #111, #132, ad1c580 -->
