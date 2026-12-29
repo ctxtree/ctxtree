@@ -2597,6 +2597,46 @@ class Report(unittest.TestCase):
         self.assertAlmostEqual(r["lapse_usd"], 401000 * (8 - 0.2) / 1e6, places=4)
         self.assertIn("1 time, you went back to a cold session. Reopening it cost about $", ctxtree.say_report(r))
 
+    def test_a_newer_models_price_is_its_own_and_never_an_older_ones(self):
+        self.assertEqual(ctxtree.prices("claude-opus-5-6"), (4, 20, 0.20, 5, 8))
+        self.assertEqual(ctxtree.prices("claude-sonnet-5-6"), (2, 10, 0.10, 2.5, 4))
+        for name in ctxtree.PRICES:  # a dated name is the same model
+            self.assertEqual(ctxtree.prices(name + "-20261201"), ctxtree.PRICES[name])
+        # names that start with a listed one's, of models it doesn't know
+        for name in ("claude-opus-5-9", "claude-sonnet-5-9", "claude-fable-5-2-1", "claude-opus-5-9-20270101",
+                     "claude-opus-5-", "claude-opus", "", None):
+            self.assertIsNone(ctxtree.prices(name), name)
+            self.assertIsNone(ctxtree.READ.get(name), name)
+
+    def test_replies_by_a_model_with_no_price_are_named_and_count_toward_no_sum(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc).timestamp() + 401 * 60
+
+        def report(*rows):
+            with tempfile.TemporaryDirectory() as root:
+                folder = os.path.join(root, "-home-me-app")
+                os.makedirs(folder)
+                with open(os.path.join(folder, "s1.jsonl"), "w") as f:
+                    f.write("\n".join(json.dumps(e) for e in rows) + "\n")
+                return ctxtree.report(7, root=root, now=now)
+        first = dict(self.reply("a", 0, 0, 400000), cwd=APP)
+        new = [self.reply("b%d" % i, m, 400000, 1000, model="claude-opus-9") for i, m in enumerate((50, 100))]
+        r = report(first, *new, self.reply("c", 150, 350000, 1000))
+        self.assertEqual(r["unpriced"], {"claude-opus-9": 2})
+        self.assertAlmostEqual(r["spend_usd"], report(first, self.reply("c", 150, 350000, 1000))["spend_usd"], places=6)
+        self.assertEqual(r["lapses"], 0)  # the new model's replies kept the cache: 50 minutes since the last, not 150
+        self.assertIn("\n  Not counted, as ctxtree has no list price for it: claude-opus-9 (2 replies).\n", ctxtree.say_report(r))
+        r = report(*new[:1])
+        self.assertEqual(r["spend_usd"], 0)
+        self.assertEqual(ctxtree.say_report(r), "Nothing to price in the last 7 days. Not counted, as ctxtree has no "
+                                                "list price for it: claude-opus-9 (1 reply).")
+        # an error in a reply's place used nothing, so there is nothing to name
+        failed = self.reply("e", 10, 0, 0, model="<synthetic>")
+        failed["message"]["usage"]["output_tokens"] = 0
+        r = report(first, failed)
+        self.assertEqual(r["unpriced"], {})
+        self.assertNotIn("Not counted", ctxtree.say_report(r))
+
     def test_it_counts_whether_agents_look_back(self):
         from datetime import datetime, timezone
         with tempfile.TemporaryDirectory() as root:

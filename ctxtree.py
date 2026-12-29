@@ -98,18 +98,21 @@ FIXED = (("low", 2000), ("medium", 8000), ("high", 24000), ("xhigh", 64000), ("m
 NAMES = ("auto",) + tuple(n for n, _ in FIXED)
 # $ per million tokens, list prices (Nov 2026): written to a one-hour cache (coming back to a cooled window, or starting
 # fresh), and read from it (coming back while it's warm)
-# List prices, $ per million tokens: input, output, cache read, 5-minute cache write, 1-hour cache write (Nov 2026)
+# List prices, $ per million tokens: input, output, cache read, 5-minute cache write, 1-hour cache write (Dec 2026)
 PRICES = {"claude-fable-5-2": (8, 40, 0.20, 10, 16), "claude-fable-5-1": (10, 50, 0.25, 12.5, 20),
-          "claude-opus-5-5": (4, 20, 0.20, 5, 8), "claude-opus-5": (5, 25, 0.50, 6.25, 10),
-          "claude-opus-4-8": (5, 25, 0.50, 6.25, 10), "claude-sonnet-5-5": (2, 10, 0.10, 2.5, 4),
+          "claude-opus-5-6": (4, 20, 0.20, 5, 8), "claude-opus-5-5": (4, 20, 0.20, 5, 8),
+          "claude-opus-5": (5, 25, 0.50, 6.25, 10), "claude-opus-4-8": (5, 25, 0.50, 6.25, 10),
+          "claude-sonnet-5-6": (2, 10, 0.10, 2.5, 4), "claude-sonnet-5-5": (2, 10, 0.10, 2.5, 4),
           "claude-sonnet-5": (2, 10, 0.20, 2.5, 4), "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125, 0.20),
           "claude-haiku-4-5": (1, 5, 0.10, 1.25, 2)}
+DATED = re.compile(r"-20\d{6}$")  # the date a model's name can end with
 
 
 def prices(model):
-    """A model's list prices, also for a dated name such as claude-haiku-4-5-20251001; None for one it doesn't know"""
-    model = model or ""
-    return PRICES.get(model) or next((p for k, p in PRICES.items() if model.startswith(k + "-")), None)
+    """A model's list prices, also for a dated name such as claude-haiku-4-5-20251001; None for one it doesn't know. A
+    newer model's name can start with an older one's (claude-opus-5-6 with claude-opus-5), and its prices are its own:
+    only a date may follow a name that is listed."""
+    return PRICES.get(DATED.sub("", model or ""))
 
 
 class _Rate(dict):
@@ -7071,6 +7074,7 @@ def report(days=7, root=None, now=None, only=None):
     now, root = now or time.time(), root or ROOT
     since = now - days * 86400
     spend, lapses = 0.0, []
+    unpriced = Counter()  # replies by a model it has no list prices for, by model: in none of the sums below
     # the size carried: every reply reads its whole window again, so the part above CARRY is paid for at each one
     carry = {"over": CARRY, "replies": 0, "above": 0, "usd": 0.0, "fold_usd": 0.0, "sizes": []}
     # whether agents look back: ctxtree search, open and show run per session, and when
@@ -7127,13 +7131,19 @@ def report(days=7, root=None, now=None, only=None):
         for mid in order:
             r = replies[mid]
             u, t, p = r["usage"], r["t"], prices(r["model"])
-            if not u or t is None or not p:
+            if not u or t is None:
                 continue
             num = lambda k, u=u: u.get(k) if isinstance(u.get(k), (int, float)) else 0
             made = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else {}
             write, read = num("cache_creation_input_tokens"), num("cache_read_input_tokens")
             hour = min(write, made.get("ephemeral_1h_input_tokens") or 0)
             size = num("input_tokens") + read + write
+            if not p:  # a model it has no prices for: said as that, never counted at another's prices or as nothing
+                if size or num("output_tokens"):
+                    if t >= since:
+                        unpriced[one_line(str(r["model"] or "a model with no name"), 60)] += 1
+                    last = {"t": t, "size": size, "hour": hour > 0 if write else (last["hour"] if last else False)}
+                continue
             if t >= since:
                 spend += (num("input_tokens") * p[0] + num("output_tokens") * p[1] + read * p[2]
                           + (write - hour) * p[3] + hour * p[4]) / 1e6
@@ -7165,10 +7175,21 @@ def report(days=7, root=None, now=None, only=None):
     sizes = sorted(carry.pop("sizes"))
     carry["median"] = sizes[len(sizes) // 2] if sizes else 0
     return {"days": days, "spend_usd": spend, "lapses": len(lapses), "lapse_usd": sum(x["usd"] for x in lapses),
-            "biggest": lapses[:3], "carry": carry, "looking": look, "now": now, "last_use": newest}
+            "biggest": lapses[:3], "carry": carry, "looking": look, "now": now, "last_use": newest,
+            "unpriced": dict(unpriced)}
+
+
+def say_unpriced(r):
+    """What the report leaves out: the replies by models it has no list prices for; "" where there are none"""
+    rows = sorted((r.get("unpriced") or {}).items(), key=lambda x: (-x[1], x[0]))
+    return "Not counted, as ctxtree has no list price for %s: %s." % (
+        "it" if len(rows) == 1 else "them",
+        ", ".join("%s (%s repl%s)" % (m, format(n, ","), "y" if n == 1 else "ies") for m, n in rows)) if rows else ""
 
 
 def say_report(r):
+    if not r["spend_usd"] and say_unpriced(r):
+        return "Nothing to price in the last %g days. %s" % (r["days"], say_unpriced(r))
     if not r["spend_usd"]:
         last, now = r.get("last_use"), r.get("now") or time.time()
         if not last:
@@ -7187,6 +7208,8 @@ def say_report(r):
            " more than a warm cache would have: %.0f%% of the total." % (
                r["lapses"], "" if r["lapses"] == 1 else "s", "it" if r["lapses"] == 1 else "those",
                format(round(r["lapse_usd"]), ","), share)]
+    if say_unpriced(r):
+        out.insert(2, "  " + say_unpriced(r))
     if r["biggest"]:
         out.append("  The biggest:")
         out += ["    %-18s %5dk tokens   about %-8s %s" % (x["folder"][:18], x["tokens"] // 1000, "$%.2f" % x["usd"],
