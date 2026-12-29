@@ -4197,6 +4197,68 @@ class Sweep(unittest.TestCase):
         self.handoffs = self.handoffs[:-2]  # both closed since: nothing is left, and they go
         self.assertEqual(self.run_sweep()["let_go"], 2)
 
+    def test_a_queue_conversation_that_handed_its_work_on_is_let_go_and_no_other_is(self):
+        queue = ("runwatch queue: this conversation was started for one handoff in this project, written 1 day ago. Read "
+                 "it: `~/.local/bin/runwatch handoff show %s`. When it's done, run `~/.local/bin/runwatch handoff done %s`.")
+        left = "Merged.\n\nNot done: the docs, in a fresh handoff."
+        run = lambda command, out="": ("Bash", {"command": command}, out)
+        done = run("~/.local/bin/runwatch handoff done abcdef12")
+
+        def one(sid, *rows, opening=queue % ("abcdef12", "abcdef12"), hours=30, **more):
+            return self.cold(sid, hours, opening, *rows, **dict({"last": left}, **more))
+
+        def rewrite(path, change):
+            with open(path) as f:
+                rows = [json.loads(x) for x in f]
+            write_session(path, change(rows))
+        # let go: at once, however its command names runwatch, and whatever a session or a notice told it
+        one("qqqq0001", done)
+        one("qqqq0002", run("R=~/.local/bin/runwatch\ncd /tmp && $R handoff done abcdef1234567890 2>&1 | tail -1"), hours=5)
+        for sid, row in (("qqqq0003", {"origin": {"kind": "peer"}, "isMeta": True}),
+                         ("qqqq0004", {"origin": {"kind": "task-notification"}})):
+            rewrite(one(sid, done), lambda rows, row=row: rows[:1] + [
+                dict(rows[0], message={"role": "user", "content": "the tests failed"}, **row)] + rows[1:])
+        # listed: each lacks one thing
+        one("rrrr0001")                                                                    # it never closed its handoff
+        one("rrrr0002", run("~/.local/bin/runwatch handoff done 99999999"))                # it closed another
+        one("rrrr0003", run("~/.local/bin/runwatch queue done abcdef12 --not-mine 'its own'"))  # it gave it back
+        one("rrrr0004", run("echo 'then run: runwatch handoff done abcdef12'"))            # it only named the command
+        one("rrrr0005", done, opening="take up handoff abcdef12")                          # the person started it
+        one("rrrr0006", done, opening="runwatch queue: this conversation was started for one sweep in this project.")
+        rewrite(one("rrrr0007", done), lambda rows: rows[:1] + [                           # the person wrote in it
+            dict(rows[0], message={"role": "user", "content": "and the icon too"})] + rows[1:])
+        rewrite(one("rrrr0008", done), lambda rows: [                                      # its command failed
+            dict(e, message=dict(e["message"], content=[dict(x, is_error=True) if x.get("type") == "tool_result" else x
+                                                        for x in e["message"]["content"]]))
+            if isinstance(e["message"]["content"], list) else e for e in rows])
+        one("rrrr0009", done, last="Merged. Want me to do the docs too?")                  # a question hangs
+        one("rrrr0010", done, then="and now?")                                             # its last turn never finished
+        file = os.path.join(self.app, "docs.md")
+        with open(file, "w") as f:
+            f.write("one\n")
+        one("rrrr0011", ("Write", {"file_path": file, "content": "one\n"}, "written"), done)  # it left a file uncommitted
+        one("rrrr0012", run("gh pr create --fill -R o/else", "https://github.com/o/else/pull/3\n"), done)  # can't be read
+        # a session `ctxtree resume` opened with a queue conversation's folded view, which quotes its first message
+        one("rrrr0014", done, opening="Below is a folded view of an earlier session in this folder (0abc1234).\n\n" +
+            queue % ("abcdef12", "abcdef12"))
+        # nothing left open at all: as any session, listed for its first day
+        one("rrrr0013", done, last="Done.", hours=5)
+        r = self.run_sweep()
+        listed = sorted(x["session"] for x in r["leaves"] if x["kind"] == "cooled" and x["session"][:4] in ("qqqq", "rrrr"))
+        self.assertEqual(listed, ["rrrr%04d" % n for n in range(1, 15)])
+        self.assertEqual((r["handed_on"], r["let_go"]), (4, 0))
+        self.assertEqual({v["kind"] for v in self.cooled_leaf(r, "rrrr0011")["left"]}, {"reply", "worktree"})
+        self.assertIn("4 conversations of runwatch's queue let go by itself (closed its handoff; only its last reply says "
+                      "what is left)", ctxtree.say_sweep(r))
+        # its handoff is open again, or whether it is can't be read: each is listed
+        self.handoffs.append({"id": "abcdef1234567890", "to": "other", "target": "ffff0000", "from": "ffff0000",
+                              "from_name": "framework", "at": self.now - 7200, "title": "Take over health"})
+        self.assertIsNotNone(self.cooled_leaf(self.run_sweep(), "qqqq0001"))
+        self.handoffs = ctxtree.Unread()
+        r = self.run_sweep()
+        self.assertIsNotNone(self.cooled_leaf(r, "qqqq0001"))
+        self.assertEqual(r["handed_on"], 0)
+
     def test_a_last_reply_that_says_something_is_left_keeps_it_listed(self):
         self.cold("oooo0001", 30, last="Fixed, and the tests pass.\n\n- **Not tested:** the Windows path. I can't run it here.")
         self.cold("oooo0002", 30, last="The fix is merged. It is not released yet; it rides the next release.")
