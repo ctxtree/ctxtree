@@ -3,6 +3,13 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.18 (2026-12-30)
+
+<!-- covers: #141, #142 -->
+- Opus 5.6 and Sonnet 5.6 have their own list prices. Before, each was priced as an older model, so a cache read showed at 2.5 times its price for Opus 5.6 and twice for Sonnet 5.6.
+- A model ctxtree has no list price for shows no dollar figure. `ctxtree report` names it and says how many of its replies were left out, and `--json` lists them under `unpriced`.
+- `ctxtree sweep` lets go of a conversation runwatch's queue started once it has closed its handoff, you typed nothing in it and nothing else is open. Its last lines count them, and `ctxtree resume` still opens each one.
+
 ## 0.3.17 (2026-12-27)
 
 <!-- covers: #135, #136, #137, #138 -->
