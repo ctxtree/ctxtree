@@ -7808,6 +7808,9 @@ PR_URL = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 # GitHub's own subjects: a merge's, which names the owner of the branch it came from, and a squash's
 PR_MERGED = re.compile(r"^Merge pull request #(\d+)(?: from ([^/\s]+)/)?|\(#(\d+)\)$")
 RAN = re.compile(r"\bhandoff\s+(?:show|done)\s+([0-9a-f]{6,40})\b")
+# a command that closes a handoff: runwatch, or a variable that holds it, run at a command's start
+CLOSED = re.compile(r"""(?m)(?:^|[;&|({])\s*(?:timeout\s+\S+\s+)?["']?(?:[\w.~/-]*\brunwatch|\$\{?\w+\}?)["']?\s+"""
+                    r"""handoff\s+done\s+([0-9a-f]{6,40})\b""")
 ROW_CWD = re.compile(rb'"cwd":\s*"((?:[^"\\]|\\.)*)"')
 WENT = re.compile(r"""(?:\bcd|\bgit\s+-C)\s+(?:"((?:~?/|[A-Za-z]:[\\/])[^"\n]*)"|'((?:~?/|[A-Za-z]:[\\/])[^'\n]*)'"""
                   r"""|((?:~?/|[A-Za-z]:[\\/])[^\s"';&|()<>]*))""")  # where a command went: cd <folder>, git -C <folder>
@@ -7823,7 +7826,7 @@ LEFT = re.compile(
     r"|not yet (?:done|finished|pushed|merged|committed|released|landed)\b|unpushed\b|uncommitted\b"
     r"|still (?:open|unmerged|has to|have to|needs?|to be done|waiting on you|waits on you)\b)", re.I)
 QUICK_READ = 3  # seconds a quick sweep (a session's start) gives to logs of small sessions not read yet: the rest wait
-LEFT_V = 4  # what `touched` keeps: raise it when that changes, so what was kept is read again
+LEFT_V = 5  # what `touched` keeps: raise it when that changes, so what was kept is read again
 
 
 # a first message a program types for the person: runwatch's queue starts a session with one, and the log marks it as
@@ -7831,17 +7834,20 @@ LEFT_V = 4  # what `touched` keeps: raise it when that changes, so what was kept
 STARTED_BY = re.compile(r"\s*runwatch queue:", re.I)
 
 
-def own_words(e):
-    """What a person typed in a row of a log, else "": not what a program started the session with, nor the folded view
-    `ctxtree resume` opens one with"""
+def typed_words(e):
+    """The words of a row the log marks as typed by the person, else ""; a program's first message is one of them"""
     if e.get("isSidechain"):
         return ""
     said = e.get("type") == "user" and isinstance(e.get("message"), dict)
     who, words = queued(e) or (starter(e) if said else None, None)
-    if who != "you":
-        return ""
-    words = words or text_of(e["message"].get("content"))
-    return "" if STARTED_BY.match(words) or CAME_FROM.search(words[:1000]) else words.strip()
+    return (words or text_of(e["message"].get("content"))).strip() if who == "you" else ""
+
+
+def own_words(e):
+    """What a person typed in a row of a log, else "": not what a program started the session with, nor the folded view
+    `ctxtree resume` opens one with"""
+    words = typed_words(e)
+    return "" if STARTED_BY.match(words) or CAME_FROM.search(words[:1000]) else words
 
 
 def left_undone(said):
@@ -7870,14 +7876,17 @@ def touched(path):
     - "went": the folders its commands that change what git holds went to by name (`cd <folder>`, `git -C <folder>`:
       a command's own cd leaves the row's folder as it was), and "cin": the folders it added commits in;
     - "prs": the pull requests its `gh pr create` printed; "ran": the handoffs it was started for or read by id;
+    - "queue": the handoff runwatch's queue started it for, where its first message is the queue's and names one;
+    - "closed": the handoffs a `runwatch handoff done` of its own closed, with no error;
     - "said": the person's own last words in it (`own_words`), as [words, when], or [] where they typed none
       or the agent never replied (nothing was begun);
     - "cut": which of these the log held more of than is kept, so no one reads the list as the whole of it.
     Its subagents' logs are its own. Only the rows that can say any of it are parsed: a cold session's log is long,
     and the sweep reads it once."""
-    t = {k: [] for k in ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran", "said")}
-    most = {"edits": 2000, "dirs": 400, "at": 400, "on": 200, "made": 400, "went": 200, "cin": 200, "prs": 200, "ran": 100}
-    cut, replied = set(), False
+    t = {k: [] for k in TOUCHED if k != "cut"}
+    most = {"edits": 2000, "dirs": 400, "at": 400, "on": 200, "made": 400, "went": 200, "cin": 200, "prs": 200, "ran": 100,
+            "queue": 1, "closed": 100}
+    cut, replied, began = set(), False, False
 
     def add(kind, x):
         if x and x not in t[kind]:
@@ -7893,6 +7902,7 @@ def touched(path):
             return None
     for log in [path] + sorted(glob.glob(os.path.join(path[:-len(".jsonl")], "subagents", "agent-*.jsonl"))):
         creating, adding, pending = set(), set(), set()  # this log's calls whose results are still to come
+        closing = {}  # and the handoffs each of its calls would close
         with open(log, "rb") as f:
             for raw in f:
                 cwd = word(ROW_CWD.search(raw))
@@ -7912,6 +7922,11 @@ def touched(path):
                 except ValueError:
                     continue
                 message = e.get("message") if isinstance(e, dict) and isinstance(e.get("message"), dict) else {}
+                first = typed_words(e) if typed and not began and isinstance(e, dict) else ""
+                if first:  # the session's first message: the queue's names the handoff it is for
+                    began = True
+                    for h in RAN.findall(first)[:1] if STARTED_BY.match(first) else []:
+                        add("queue", h)
                 words = own_words(e) if typed and isinstance(e, dict) else ""
                 if words:
                     t["said"] = [one_line(masked(words), 200), when(e)]
@@ -7948,10 +7963,15 @@ def touched(path):
                                     pending.add(call.encode("utf-8"))
                             for h in RAN.findall(cmd):
                                 add("ran", h)
+                            if log == path and isinstance(call, str) and CLOSED.search(cmd):
+                                closing[call] = CLOSED.findall(cmd)
+                                pending.add(call.encode("utf-8"))
                     elif x.get("type") == "tool_result" and isinstance(x.get("tool_use_id"), str):
                         call = x["tool_use_id"]
                         pending.discard(call.encode("utf-8"))
                         said = text_of(x.get("content")) if call in creating or call in adding else ""
+                        for h in closing.pop(call, []) if not x.get("is_error") else []:
+                            add("closed", h)
                         if call in creating and not x.get("is_error"):
                             for u in PR_URL.finditer(said):
                                 add("prs", u.group(0))
@@ -7965,7 +7985,7 @@ def left_file(folder):
     return os.path.join(state_dir(), "left-%s.json" % folder_key(folder)[-80:])
 
 
-TOUCHED = ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran", "said", "cut")
+TOUCHED = ("edits", "dirs", "at", "on", "made", "went", "cin", "prs", "ran", "queue", "closed", "said", "cut")
 
 
 def left_kept(folder):
@@ -8334,6 +8354,15 @@ def left_loose(sid, left, handoffs, git):
                                     or v["kind"] == "branch" and pr and pushed(v))]
 
 
+def handed_on(left, unread, t):
+    """Whether a cold session is one runwatch's queue started that did its unit and handed the rest on: it closed the
+    handoff it was started for, the person typed nothing in it, and all it left open is its last reply saying what is
+    left. The queue has it write that as a fresh handoff, which is listed where it is. With any other lead, or one
+    that couldn't be read, it is not (a handoff still open is a lead of its own: `left_open`)."""
+    return bool(left) and not unread and all(v["kind"] == "reply" for v in left) and not t["said"] and any(
+        a.startswith(b) or b.startswith(a) for a in t["queue"] for b in t["closed"])
+
+
 def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None, quick=False):
     """A project's loose ends: questions an agent left hanging, big sessions whose cache has cooled, commits not
     released or a package with no release path, and handoffs to or from its sessions. Each has an id that holds what
@@ -8355,7 +8384,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     # names at its log's end) is not a loose end: its thread, and its last question, went on in the one that carries it
     carried = {came_from(p) for p in paths} - {None}
     folded = {x["session"] for x in folds_waiting(now)}  # a fold waits for its /clear there, and says so there
-    let_go = 0
+    let_go = handed = 0
     handoffs = handoffs_now() if handoffs is None else handoffs  # an Unread: runwatch is here and didn't answer
     git, logs = Trees(), left_kept(folder)
     reading = 0  # seconds spent on small sessions' logs
@@ -8403,12 +8432,17 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
         # agent's answer with no question and nothing said to be left, no working tree, branch or pull request of
         # its own waits, and no handoff of its own is open. Then it goes once it is folded or has sat a day: until
         # then, picking it up folded is worth saying. One with anything open, or whose leads couldn't be read, is
-        # listed whatever its age, and only the person lets it go.
+        # listed whatever its age, and only the person lets it go. The one exception is a conversation of runwatch's
+        # queue that handed its work on (handed_on): its last reply says what is left, and that is all, so it goes.
+        passed = False
         try:
             left, unread = left_open(sid, p, i, ask, folder, None if isinstance(handoffs, Unread) else handoffs, git, logs)
+            passed = handed_on(left, unread, touched_kept(sid, p, logs))
         except Exception as err:  # never the whole sweep for one session: it stays listed, and says what broke
             left, unread = [], ["what it left open (%s)" % type(err).__name__]
-        if not left and not unread and (sid in folded or now - i["last"] > LET_GO):
+        if passed:
+            handed += 1
+        elif not left and not unread and (sid in folded or now - i["last"] > LET_GO):
             let_go += 1
         elif left or unread or len([x for x in leaves if x["kind"] == "cooled" and not (x["left"] or x["unread"])]) < 6:
             st = {} if quick else status_of(p, level_in_force(), now)  # quick: the yard counts, it doesn't price
@@ -8529,6 +8563,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     return {"project": name, "folder": folder, "now": now, "leaves": kept, "muted": st["muted"],
             "live_here": [s for s in here if s["session"] not in shown], "busy_here": busy,
             "cleared_before": len([x for x in leaves if gone(x)]), "let_go": let_go,
+            "handed_on": handed,
             "last": st["runs"][-1] if st["runs"] else None,
             "numbers": {"lapses": lapses["lapses"], "lapse_usd": lapses["lapse_usd"], "spend_usd": lapses["spend_usd"],
                         "looking": lapses["looking"]}}
@@ -8769,6 +8804,9 @@ def say_sweep(r):
     if r.get("let_go"):
         tail_line.append("%d cold session%s let go by itself (ended on an answer; folded, or a day old), with nothing "
                          "left open" % (r["let_go"], "" if r["let_go"] == 1 else "s"))
+    if r.get("handed_on"):
+        tail_line.append("%d conversation%s of runwatch's queue let go by itself (closed its handoff; only its last "
+                         "reply says what is left)" % (r["handed_on"], "" if r["handed_on"] == 1 else "s"))
     if r["muted"]:
         tail_line.append("kinds let go here: %s" % ", ".join(r["muted"]))
     if leaves:
