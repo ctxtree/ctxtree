@@ -3926,6 +3926,82 @@ class Sweep(unittest.TestCase):
         self.put("a test", "tests/test_app.py")
         self.assertEqual(self.unreleased(), ["python too", "a module", "the plugin's hook"])
 
+    def pull(self, n, subject, *paths, squash=False):
+        """A pull request merged as GitHub does it: a branch of two commits and a merge, or one squashed commit"""
+        if squash:
+            return self.put("%s (#%d)" % (subject, n), *paths)
+        self.git("checkout", "-q", "-b", "pr-%d" % n)
+        self.put(subject, *paths)
+        self.put(subject + ", again", *[p + ".more" for p in paths])
+        self.git("checkout", "-q", "-")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge pull request #%d from o/pr-%d" % (n, n), "pr-%d" % n)
+
+    def notes(self, text, name="CHANGES.md", **release):
+        """The notes file as it stands in the working tree, and the release.json that names it"""
+        for path, x in ((name, text), ("release.json", json.dumps(dict({"notes": name}, **release)))):
+            with open(os.path.join(self.app, path), "w", encoding="utf-8", newline="\n") as f:
+                f.write(x)
+
+    def test_a_change_the_notes_say_no_reader_needs_asks_for_no_release(self):
+        # 2026-12-30: copy-blocks' sweep asked for a release of two pull requests its changelog already covered
+        self.put("release 0.2.0", "a.py", tag="v0.2.0")
+        self.pull(9, "chore: the rules", "AGENTS.md")
+        self.pull(13, "chore: the release file", "tools.json", squash=True)
+        self.put("chore: a typo", "NOTES.md")
+        typo = subprocess.run(["git", "-C", self.app, "rev-parse", "HEAD"], capture_output=True, text=True).stdout[:7]
+        self.assertEqual(len(self.unreleased()), 4)
+        self.notes("# Changes\n\n## Unreleased\n\n<!-- covers: #9, #13 -->\n\n## 0.2.0\n\n- First. (#1)\n")
+        self.assertEqual(self.unreleased(), ["chore: a typo"])  # pushed with no pull request, and not named
+        self.notes("# Changes\n\n## [Unreleased]\n\n<!-- covers: #9,\n  #13 (the lane's file)\n-->\n<!-- covers: %s -->\n" % typo)
+        self.assertEqual(self.unreleased(), [])
+        self.assertNotIn("release", [x["kind"] for x in self.run_sweep()["leaves"]])
+        self.pull(14, "feat: a mark", "mark.py")  # named by none: it shows, and only it
+        self.assertEqual(self.unreleased(), ["feat: a mark, again", "feat: a mark"])
+        self.assertIn("2 commits since v0.2.0: feat: a mark, again; feat: a mark",
+                      " ".join(x["what"] for x in self.run_sweep()["leaves"]))
+
+    def test_only_a_covers_comment_under_unreleased_covers_a_change(self):
+        self.put("release 0.2.0", "a.py", tag="v0.2.0")
+        self.pull(12, "fix: the parser", "a.py", squash=True)
+        covers = "<!-- covers: #12 -->\n"
+        self.notes("# Changes\n\n## Unreleased\n\n" + covers)
+        self.assertEqual(self.unreleased(), [])
+        for why, text in (
+                ("an older version's", "## Unreleased\n\n- A fix. (#12)\n\n## 0.2.0\n\n" + covers),
+                ("no Unreleased heading", "# Changes\n\n" + covers),
+                ("above the heading", "# Changes\n\n" + covers + "\n## Unreleased\n"),
+                ("a comment that explains the rule", '## Unreleased\n\n<!-- name it in one that says "covers: #12". -->\n'),
+                ("a heading that is a comment's own line", "<!-- as in\n## Unreleased\n-->\n\n" + covers),
+                ("words a reader sees", "## Unreleased\n\ncovers: #12\n"),
+                ("a comment never closed", "## Unreleased\n\n<!-- covers: #12\n"),
+                ("other numbers", "## Unreleased\n\n<!-- covers: #1, #121, o/r#12, &#12; -->\n")):
+            with self.subTest(why):
+                self.notes(text)
+                self.assertEqual(self.unreleased(), ["fix: the parser (#12)"])
+        for why, release in (("no notes named", {"notes": None}), ("a notes file that isn't there", {"notes": "GONE.md"})):
+            with self.subTest(why):
+                self.notes("## Unreleased\n\n" + covers, **release)
+                self.assertEqual(self.unreleased(), ["fix: the parser (#12)"])
+        os.remove(os.path.join(self.app, "release.json"))
+        self.assertEqual(self.unreleased(), ["fix: the parser (#12)"])
+
+    def test_a_release_line_let_go_comes_back_for_new_commits_once_the_old_are_covered(self):
+        # the line is let go by its id: by the number of commits alone, two new ones would read as the two let go
+        def line():
+            return next((x for x in self.run_sweep()["leaves"] if x["kind"] == "release"), None)
+        self.put("release 0.2.0", "a.py", tag="v0.2.0")
+        self.pull(9, "chore: the rules", "AGENTS.md")
+        ctxtree.sweep_act(self.app, "clear", [line()["id"]])
+        self.assertIsNone(line())
+        self.notes("## Unreleased\n\n<!-- covers: #9 -->\n")
+        self.assertIsNone(line())
+        self.pull(10, "feat: a mark", "mark.py")
+        self.assertIn("2 commits since v0.2.0", line()["what"])
+        ctxtree.sweep_act(self.app, "clear", [line()["id"]])
+        self.pull(11, "chore: more rules", "AGENTS.md")
+        self.notes("## Unreleased\n\n<!-- covers: #9, #11 -->\n")
+        self.assertIsNone(line())  # a covered change is no news
+
     def test_the_yard_shows_every_project_the_fullest_first(self):
         other = os.path.join(self.dir.name, "elsewhere", "app")  # a second project, by the same folder name
         os.makedirs(other)
