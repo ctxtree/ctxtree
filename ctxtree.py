@@ -737,8 +737,7 @@ def config_set(key, value, note=""):
         kept.append("# " + note)
     kept.append("%s = %s" % (key, value))
     os.makedirs(os.path.dirname(config_path()), exist_ok=True)
-    with open(config_path(), "w", encoding="utf-8") as f:
-        f.write("\n".join(kept) + "\n")
+    write_whole(config_path(), "\n".join(kept) + "\n")
 
 
 def level_in_force(flag=None):
@@ -1183,9 +1182,7 @@ def inplace_note(sid, **what):
     cost a compaction its fold, or a hook its answer."""
     m = {k: v for k, v in dict(inplace(sid), **what).items() if v is not None}
     try:
-        with os.fdopen(os.open(inplace_file(sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
-                       encoding="utf-8") as f:
-            json.dump(m, f)
+        write_whole(inplace_file(sid), json.dumps(m))
     except OSError:
         pass
     return m
@@ -1735,8 +1732,8 @@ def warm_never_note(sid, why, now):
     later hook, nor a log with no reply yet."""
     if not why.startswith(("a 5-minute cache", "not an interactive session", "its folder is gone")):
         return
-    with contextlib.suppress(OSError), open(os.path.join(warm_dir(), sid + ".never"), "w", encoding="utf-8") as f:
-        json.dump({"t": round(now), "why": why}, f)
+    with contextlib.suppress(OSError):
+        write_whole(os.path.join(warm_dir(), sid + ".never"), json.dumps({"t": round(now), "why": why}))
 
 
 def warm_never_seen(sid, now):
@@ -2219,8 +2216,7 @@ def warm_command(a):
         hours = WARM_HOURS if a.hours is None else warm_value(a.hours)
     except ValueError as e:
         sys.exit(str(e))
-    with open(os.path.join(warm_dir(), sid + ".json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"hours": hours, "set": round(time.time())}, f)
+    write_whole(os.path.join(warm_dir(), sid + ".json"), json.dumps({"hours": hours, "set": round(time.time())}))
     with contextlib.suppress(OSError):  # asked for by name: looked at afresh
         os.remove(os.path.join(warm_dir(), sid + ".never"))
     if not hours:
@@ -2706,8 +2702,7 @@ def load_pins(sid):
 
 
 def save_pins(sid, pins):
-    with os.fdopen(os.open(pins_file(sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(pins, f)
+    write_whole(pins_file(sid), json.dumps(pins))
 
 
 def aside_file(sid):
@@ -2736,8 +2731,7 @@ def save_aside(sid, rows):
         except OSError:
             pass
         return
-    with os.fdopen(os.open(aside_file(sid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(rows, f)  # the person's own words about their work: for them only
+    write_whole(aside_file(sid), json.dumps(rows))  # the person's own words about their work: for them only
 
 
 def aside_key(sid):
@@ -3247,8 +3241,7 @@ def erase(s, node, why="", yes=False, now=None):
     for log, (theirs, changed, _) in logs.items():
         erase_write(log, theirs, changed)
     for meta, clean in metas.items():
-        with open(meta, "w", encoding="utf-8") as f:
-            json.dump(clean, f)
+        write_whole(meta, json.dumps(clean))
     if hist_new:
         erase_write(history, hist, hist_new)
     for gone in list(outputs) + pastes:
@@ -3268,8 +3261,7 @@ def erase(s, node, why="", yes=False, now=None):
         with open(titles_file(), encoding="utf-8") as f:
             titles = json.load(f)
         if titles.pop(s.id, None) is not None:
-            with open(titles_file(), "w", encoding="utf-8") as f:
-                json.dump(titles, f)
+            write_whole(titles_file(), json.dumps(titles))
     except (OSError, ValueError, AttributeError):
         pass
     save_aside(s.id, load_aside(s.id) + [{"lines": [start, before], "why": why, "at": now, "node": node, "erased": now}])
@@ -4317,8 +4309,7 @@ def titles_keep(s, todo, got):
         everything = {}
     everything.setdefault(s.id, {}).update(new)
     os.makedirs(os.path.dirname(titles_file()), mode=0o700, exist_ok=True)
-    with os.fdopen(os.open(titles_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(everything, f)  # titles say what was worked on: for you only
+    write_whole(titles_file(), json.dumps(everything))  # titles say what was worked on: for you only
     return everything[s.id]
 
 
@@ -4863,9 +4854,7 @@ def stale_word(event, now):
     if now - (note.get("told") or 0) < STALE_AGAIN:
         return None
     began = "began %s" % stamp(began) if loaded == began else "last started %s" % stamp(loaded)
-    with os.fdopen(os.open(os.path.join(state_dir(), "ran-%s.json" % pid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
-                   "w", encoding="utf-8") as f:
-        json.dump(dict(note, told=int(now)), f)
+    write_whole(os.path.join(state_dir(), "ran-%s.json" % pid), json.dumps(dict(note, told=int(now))))
     lost = "it can't fold in place, and a /clear" if fold_compactions() else "a /clear"
     again = restart_line(sid, event.get("transcript_path"))
     return {"systemMessage": "ctxtree: this Claude Code %s, before ctxtree's hooks last changed (%s), and still "
@@ -4911,8 +4900,7 @@ def old_word(event, now):
             told = {}
         if told.get("newest") == installs["newest"] and now - (told.get("told") or 0) < OLD_AGAIN:
             return None
-        with os.fdopen(os.open(keep, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump({"newest": installs["newest"], "told": int(now)}, f)
+        write_whole(keep, json.dumps({"newest": installs["newest"], "told": int(now)}))
         update, again = "claude plugin update %s" % installs["name"], restart_line(sid, event.get("transcript_path"))
         return {"systemMessage": "ctxtree: ctxtree %s is on this machine and not switched on: this session runs %s. "
                                  "`%s` switches it on, for each Claude Code that starts after: here, %s."
@@ -4925,9 +4913,7 @@ def old_word(event, now):
     if event.get("source") not in ("resume", "clear", "compact") or not pid.isdigit() \
             or now - (note.get("told") or 0) < STALE_AGAIN:
         return None
-    with os.fdopen(os.open(os.path.join(state_dir(), "ran-%s.json" % pid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
-                   "w", encoding="utf-8") as f:
-        json.dump(dict(note, told=int(now)), f)
+    write_whole(os.path.join(state_dir(), "ran-%s.json" % pid), json.dumps(dict(note, told=int(now))))
     again = restart_line(sid, event.get("transcript_path"))  # its log is read only where it is said
     return {"systemMessage": "ctxtree: this Claude Code runs ctxtree %s, the version it started with, and %s is "
                              "switched on since. To run it, %s." % (__version__, installs["installed"], again),
@@ -5522,21 +5508,23 @@ def fold_for_clear(s, cwd=None, now=None, note=None):
     (the opening's path, the inline block)."""
     now = now or time.time()
     opening = write_opening(s, budget(level_in_force(), s))
+    gone = []
     for m in fold_marks(cwd):  # one mark for each session: this one's earlier fold goes, another's is set beside
-        try:
-            if str(m["session"])[:8] == s.id[:8] or now - (m.get("at") or 0) > FOLD_DAYS * 86400:
-                os.remove(m["file"])
-            elif m["file"] == fold_file(cwd):
+        done = str(m["session"])[:8] == s.id[:8] or now - (m.get("at") or 0) > FOLD_DAYS * 86400
+        if m["file"] != fold_file(cwd):
+            gone += [m["file"]] if done else []  # once the new mark is kept: a stop before that leaves the earlier fold
+        elif not done:
+            with contextlib.suppress(OSError):
                 os.replace(m["file"], fold_file(cwd, m["session"]))
-        except OSError:
-            pass
     # the Claude Code process the fold is made in, where it is run inside one: its /clear is then known to be this
     # fold's own, even by a Claude Code whose hooks could not note which session it ran
     pid = os.environ.get("CLAUDE_PID") or ""
-    with os.fdopen(os.open(fold_file(cwd), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(dict({"session": s.id, "path": s.path, "opening": opening, "at": now, "note": fold_note(note),
-                        "cwd": os.path.abspath(cwd or s.cwd or os.getcwd())},
-                       **({"pid": int(pid)} if pid.isdigit() else {})), f)
+    write_whole(fold_file(cwd), json.dumps(dict(
+        {"session": s.id, "path": s.path, "opening": opening, "at": now, "note": fold_note(note),
+         "cwd": os.path.abspath(cwd or s.cwd or os.getcwd())}, **({"pid": int(pid)} if pid.isdigit() else {}))))
+    for f in gone:
+        with contextlib.suppress(OSError):
+            os.remove(f)
     return opening, fold_block(s, opening, note=note)
 
 
@@ -5644,9 +5632,7 @@ def masked(text):
 def write_opening(s, tokens):
     """The opening message, in a file only you can read (it can be bigger than a command line holds)"""
     path = os.path.join(state_dir(), "opening-%s.md" % s.id[:8])
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        f.write(masked(prime(s, tokens)[0]))
-    os.chmod(path, 0o600)
+    write_whole(path, masked(prime(s, tokens)[0]))
     return path
 
 
@@ -5654,6 +5640,25 @@ def state_dir():
     d = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "ctxtree")
     os.makedirs(d, mode=0o700, exist_ok=True)
     return d
+
+
+def write_whole(path, text):
+    """Put `text` in a file in place of what it held, for its owner only. It is written beside the file, put on disk,
+    then renamed over it, so a machine that stops in between leaves the old file or the new one. Opened in place, a
+    file is empty until the new words reach the disk, and a freeze leaves it so: pins, a fold's note, what a sweep
+    let go. A link is written through, not replaced (settings kept in a dotfiles folder)."""
+    path = os.path.realpath(path)
+    new = "%s.%d.new" % (path, os.getpid())
+    try:
+        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8",
+                       newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(new, path)
+    finally:  # gone by now, unless the write failed
+        with contextlib.suppress(OSError):
+            os.remove(new)
 
 
 def resume(s, tokens, dry=False, upto=None, level=None):
@@ -7831,8 +7836,7 @@ def sweep_state(folder):
 
 
 def save_sweep(folder, st):
-    with os.fdopen(os.open(sweep_file(folder), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(st, f)
+    write_whole(sweep_file(folder), json.dumps(st))
 
 
 # What a cold session left open. All of it is read on this machine: the session's own log, git in the working trees

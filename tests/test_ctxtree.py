@@ -3327,6 +3327,113 @@ class Fold(unittest.TestCase):
         self.assertTrue(os.path.exists(ctxtree.fold_file(APP)))
 
 
+class WrittenWhole(unittest.TestCase):
+    """A machine that stops while ctxtree writes one of its files leaves the file as it was, never an empty one"""
+
+    class Stopped(Exception):
+        """The machine stops: nothing written since the file was opened reaches it"""
+
+    def setUp(self):
+        Recall.setUp(self)
+        self.s = ctxtree.Session(self.path)
+
+    def stopping(self):
+        """Every file opened to write stops at its first word, however it was opened"""
+        from unittest import mock
+
+        def stops(real):
+            def opened(*args, **kwargs):
+                f = real(*args, **kwargs)
+                if f.writable():
+                    f.write = mock.Mock(side_effect=self.Stopped)
+                return f
+            return opened
+        both = contextlib.ExitStack()
+        both.enter_context(mock.patch.object(ctxtree, "open", stops(open), create=True))
+        both.enter_context(mock.patch.object(ctxtree.os, "fdopen", stops(os.fdopen)))
+        return both
+
+    def test_a_write_that_stops_leaves_what_was_there(self):
+        from unittest import mock
+        sid, todo = self.s.id, list(enumerate(self.s.episodes(), 1))[:1]
+
+        def fold(n):  # its mark alone: the opening, written before it, has a row of its own
+            with mock.patch.object(ctxtree, "write_opening", return_value="opening.md"):
+                ctxtree.fold_for_clear(self.s, APP, now=self.now + n, note="NOW: step %d." % n)
+
+        def warm(n):
+            with contextlib.redirect_stdout(io.StringIO()):
+                ctxtree.main(["warm", self.path, "--hours", "0"])
+        for what, path, write in (
+                ("pins", ctxtree.pins_file(sid), lambda n: ctxtree.save_pins(sid, ["t%d" % n])),
+                ("aside", ctxtree.aside_file(sid), lambda n: ctxtree.save_aside(sid, [{"lines": [1, n], "why": "no"}])),
+                ("sweep", ctxtree.sweep_file(APP), lambda n: ctxtree.save_sweep(APP, {"muted": ["m%d" % n]})),
+                ("fold", ctxtree.fold_file(APP), fold),
+                ("opening", os.path.join(ctxtree.state_dir(), "opening-%s.md" % sid[:8]),
+                 lambda n: ctxtree.write_opening(self.s, 1000 * n)),
+                ("in place", ctxtree.inplace_file(sid), lambda n: ctxtree.inplace_note(sid, folded=n)),
+                ("titles", ctxtree.titles_file(), lambda n: ctxtree.titles_keep(self.s, todo, {"e1": "Step %d" % n})),
+                ("settings", ctxtree.config_path(), lambda n: ctxtree.config_set("level", "high" if n > 1 else "low")),
+                ("warm", os.path.join(ctxtree.warm_dir(), sid + ".json"), warm)):
+            with self.subTest(what):
+                write(1)
+                with open(path, "rb") as f:
+                    had = f.read()
+                self.assertTrue(had)
+                with self.stopping(), self.assertRaises(self.Stopped):
+                    write(2)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), had)
+                self.assertEqual([n for n in os.listdir(os.path.dirname(path)) if n.endswith(".new")], [])
+                write(2)  # and the next write goes through
+                if os.name == "posix":
+                    self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_a_fold_made_again_keeps_the_earlier_one_until_the_new_one_is_kept(self):
+        from unittest import mock
+        other = write_session(os.path.join(self.where, "eeee5555.jsonl"), [human("the other work", 1), says("m1", "ok", 1)])
+        real = ctxtree.write_whole
+
+        def write(path, text):
+            if path == ctxtree.fold_file(APP):
+                raise self.Stopped
+            return real(path, text)
+        for between in (False, True):  # the session's mark is the folder's newest, or set beside another's
+            with self.subTest(between=between):
+                ctxtree.fold_for_clear(self.s, APP, now=self.now, note="NOW: finish the tray icon.")
+                if between:
+                    ctxtree.fold_for_clear(other, APP, now=self.now + 1)
+                with mock.patch.object(ctxtree, "write_whole", write), self.assertRaises(self.Stopped):
+                    ctxtree.fold_for_clear(self.s, APP, now=self.now + 2, note="NOW: later.")
+                self.assertIn("finish the tray icon", ctxtree.fold_mark_of(APP, self.s.id)["note"])
+                ctxtree.fold_for_clear(self.s, APP, now=self.now + 3, note="NOW: later.")
+                mine = [m for m in ctxtree.fold_marks(APP) if m["session"] == self.s.id]
+                self.assertEqual([m["at"] for m in mine], [self.now + 3])  # one mark for each session, as before
+                self.assertEqual(len(ctxtree.fold_marks(APP)), 2 if between else 1)
+
+    def test_the_new_words_are_on_disk_before_they_take_the_files_place(self):
+        from unittest import mock
+        path, did = os.path.join(self.dir.name, "kept.json"), []
+        sync, move = os.fsync, os.replace
+        with mock.patch.object(ctxtree.os, "fsync", lambda fd: (did.append(("sync", os.fstat(fd).st_size)), sync(fd))), \
+                mock.patch.object(ctxtree.os, "replace", lambda a, b: (did.append(("move", None)), move(a, b))):
+            ctxtree.write_whole(path, "[1, 2]")
+        self.assertEqual(did, [("sync", 6), ("move", None)])
+
+    def test_a_settings_file_that_is_a_link_stays_one(self):
+        if os.name != "posix":
+            return  # making a link there takes a right the suite may not have
+        real = os.path.join(self.dir.name, "dotfiles-ctxtree")
+        with open(real, "w", encoding="utf-8") as f:
+            f.write("# mine\nlevel = low\n")
+        os.makedirs(os.path.dirname(ctxtree.config_path()), exist_ok=True)
+        os.symlink(real, ctxtree.config_path())
+        ctxtree.config_set("nudge", "off")
+        self.assertTrue(os.path.islink(ctxtree.config_path()))
+        with open(real, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "# mine\nlevel = low\nnudge = off\n")
+
+
 class Sweep(unittest.TestCase):
     """A project's loose ends: hanging questions, cooled sessions, releases, handoffs; cleared and muted ones stay away"""
 
