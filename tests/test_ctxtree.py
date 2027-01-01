@@ -3345,7 +3345,12 @@ class WrittenWhole(unittest.TestCase):
         """The machine stops: nothing written since the file was opened reaches it"""
 
     def setUp(self):
+        from unittest import mock
         Recall.setUp(self)
+        # archives of each test's own: one of the same session, kept in the same second by another test, is left alone
+        env = mock.patch.dict(os.environ, {"XDG_DATA_HOME": os.path.join(self.dir.name, "XDG_DATA_HOME")})
+        env.start()
+        self.addCleanup(env.stop)
         self.s = ctxtree.Session(self.path)
 
     def stopping(self):
