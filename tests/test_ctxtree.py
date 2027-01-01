@@ -12,10 +12,11 @@ BIG = "x" * 20000
 
 
 def setUpModule():
-    """Settings, state and cache in a folder of the suite's own. A test that sets none up for itself would read and
-    write this machine's, and the first ctxtree without the fill to run there tidies what the fill left (fill_gone)."""
+    """Settings, state, cache and archives in a folder of the suite's own. A test that sets none up for itself would
+    read and write this machine's, and the first ctxtree without the fill to run there tidies what the fill left
+    (fill_gone); a session's start removes what a cut-off write left (cut_off_gone)."""
     home = tempfile.TemporaryDirectory()
-    names = ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME")
+    names = ("XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
     was = {k: os.environ.get(k) for k in names + ("CLAUDE_PID", "CTXTREE_WARM", "CTXTREE_KEEPWARM")}
     os.environ.update({k: os.path.join(home.name, k) for k in names})
     os.environ.pop("CLAUDE_PID", None)  # run from inside Claude Code, the suite is no session of that process
@@ -3327,6 +3328,16 @@ class Fold(unittest.TestCase):
         self.assertTrue(os.path.exists(ctxtree.fold_file(APP)))
 
 
+@contextlib.contextmanager
+def disk_watched():
+    """What is put on disk and what takes a file's place, as it happens: ("sync", its size), ("move", the file's name)"""
+    from unittest import mock
+    did, sync, move = [], os.fsync, os.replace
+    with mock.patch.object(ctxtree.os, "fsync", lambda fd: (did.append(("sync", os.fstat(fd).st_size)), sync(fd))), \
+            mock.patch.object(ctxtree.os, "replace", lambda a, b: (did.append(("move", os.path.basename(b))), move(a, b))):
+        yield did
+
+
 class WrittenWhole(unittest.TestCase):
     """A machine that stops while ctxtree writes one of its files leaves the file as it was, never an empty one"""
 
@@ -3432,6 +3443,131 @@ class WrittenWhole(unittest.TestCase):
         self.assertTrue(os.path.islink(ctxtree.config_path()))
         with open(real, encoding="utf-8") as f:
             self.assertEqual(f.read(), "# mine\nlevel = low\nnudge = off\n")
+
+    def test_every_file_that_is_kept_is_on_disk_before_it_takes_the_others_place(self):
+        from unittest import mock
+        sid, state = self.s.id, ctxtree.state_dir()
+        archive, secret = os.path.join(ctxtree.kept_dir(), sid + ".tar.gz"), "a stale token in .npmrc"
+        ctxtree.save_aside(sid, [{"lines": [1, 2], "why": secret, "at": 5}])
+        ctxtree.fold_for_clear(self.s, APP, now=self.now)
+        [mark] = ctxtree.fold_marks(APP)
+        ctxtree.config_set("level", "high")
+        ctxtree.config_set("fill", "on")
+        big = {"hook_event_name": "Stop", "session_id": "bbbb2222", "cwd": APP,
+               "transcript_path": os.path.join(self.where, "bbbb2222.jsonl")}
+
+        def nudge():
+            with mock.patch.multiple(ctxtree, FOLD_NUDGE_LOG=0, FOLD_NUDGE=0, machine_run=lambda: False):
+                ctxtree.fold_nudge(big, self.now)
+        for what, path, write in (
+                ("an archive", archive, lambda: ctxtree.keep(self.path)),
+                ("an archive a text is erased from", archive, lambda: self.assertEqual(ctxtree.erase_text_archive(
+                    archive, secret, ctxtree.text_forms(secret), None, True), 1)),
+                ("a file a text is erased from", ctxtree.aside_file(sid), lambda: self.assertEqual(ctxtree.erase_text_own(
+                    ctxtree.aside_file(sid), secret, ctxtree.text_forms(secret), True), 1)),
+                ("a fold's mark", mark["file"], lambda: ctxtree.fold_save(dict(mark, told=1))),
+                ("the receipts", os.path.join(state, "clears.jsonl"), lambda: ctxtree.fold_taken(mark, "x", self.now, "log")),
+                ("the nudge", os.path.join(state, "nudged.json"), nudge),
+                ("the hooks' date", os.path.join(state, "hooks.json"), lambda: ctxtree.hooks_changed(self.now)),
+                ("the settings", ctxtree.config_path(), ctxtree.fill_gone),
+                ("the yard", ctxtree.yard_file(), lambda: ctxtree.save_yard({"now": 1}))):
+            with self.subTest(what):
+                with disk_watched() as did:
+                    write()
+                self.assertEqual(did, [("sync", os.path.getsize(path)), ("move", os.path.basename(path))])
+
+    def test_an_archive_cut_off_leaves_the_earlier_one_and_nothing_beside_it(self):
+        archive, secret = ctxtree.keep(self.path)[0]["archive"], "a stale token in .npmrc"
+        with open(archive, "rb") as f:
+            had = f.read()
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(human("and the dock badge", 20)) + "\n")  # grown: it is kept again
+        for write in (lambda: ctxtree.keep(self.path),
+                      lambda: ctxtree.erase_text_archive(archive, secret, ctxtree.text_forms(secret), None, True)):
+            with self.stopping(), self.assertRaises(self.Stopped):
+                write()
+            with open(archive, "rb") as f:
+                self.assertEqual(f.read(), had)
+            self.assertEqual(os.listdir(ctxtree.kept_dir()), [os.path.basename(archive)])
+        self.assertTrue(ctxtree.keep(self.path)[1])  # and the next one goes through
+
+    def test_a_turns_end_does_not_wait_for_the_disk_to_note_that_its_hook_ran(self):
+        from unittest import mock
+        end = {"hook_event_name": "Stop", "transcript_path": self.path, "session_id": "aaaa1111", "cwd": APP}
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "4242"}):
+            ctxtree.hook(end, now=self.now)  # the first also notes when the hooks last changed
+            with disk_watched() as did:
+                ctxtree.hook(end, now=self.now + 60)
+        self.assertEqual(did, [("move", "ran-4242.json")])
+
+    def left_by_a_cut_off_write(self, hours):
+        """Files as a write cut off so long ago leaves them, in each folder ctxtree writes in"""
+        settings = os.path.dirname(ctxtree.config_path())
+        os.makedirs(settings, exist_ok=True)
+        os.makedirs(os.path.dirname(ctxtree.titles_file()), exist_ok=True)
+        return [self.aged(os.path.join(d, n), hours) for d, n in (
+            (ctxtree.state_dir(), "pins-aaaa1111.json.4242.new"), (ctxtree.state_dir(), "ran-4242.json.new"),
+            (ctxtree.warm_dir(), "aaaa1111.json.4242.new"), (os.path.dirname(ctxtree.titles_file()), "titles.json.4242.new"),
+            (ctxtree.kept_dir(), "aaaa1111.tar.gz.4242.new"), (ctxtree.kept_dir(), "aaaa1111.tar.gz.part"),
+            (settings, "config.4242.new"))]
+
+    def aged(self, path, hours):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{")
+        os.utime(path, (self.now - hours * 3600,) * 2)
+        return path
+
+    def test_what_a_cut_off_write_left_goes_after_a_day_and_nothing_else_does(self):
+        settings = os.path.dirname(ctxtree.config_path())
+        late = self.left_by_a_cut_off_write(23)  # one could still be being written
+        ctxtree.cut_off_gone(self.now)
+        self.assertEqual([p for p in late if not os.path.exists(p)], [])
+        others = [self.aged(os.path.join(d, n), 24 * 90) for d, n in (
+            (ctxtree.state_dir(), "pins-aaaa1111.json"), (ctxtree.kept_dir(), "aaaa1111.tar.gz"),
+            (settings, "config"), (settings, "config.new"), (settings, "notes.4242.new"))]  # the last two: the person's
+        folder = os.path.join(ctxtree.state_dir(), "a-folder.new")
+        os.makedirs(folder)
+        os.utime(folder, (self.now - 90 * 86400,) * 2)
+        old = self.left_by_a_cut_off_write(25)
+        ctxtree.cut_off_gone(self.now)
+        self.assertEqual([p for p in old if os.path.exists(p)], [])
+        self.assertEqual([p for p in others + [folder] if not os.path.exists(p)], [])
+
+    def test_beside_linked_settings_only_what_ctxtree_left_goes(self):
+        if os.name != "posix":
+            return  # making a link there takes a right the suite may not have
+        dotfiles = os.path.join(self.dir.name, "dotfiles")
+        os.makedirs(dotfiles)
+        os.makedirs(os.path.dirname(ctxtree.config_path()))
+        os.symlink(os.path.join(dotfiles, "ctxtree.conf"), ctxtree.config_path())
+        mine = [self.aged(os.path.join(dotfiles, n), 48) for n in ("ctxtree.conf", "ctxtree.conf.new", "zshrc.77.new")]
+        left = self.aged(os.path.join(dotfiles, "ctxtree.conf.4242.new"), 48)
+        ctxtree.cut_off_gone(self.now)
+        self.assertEqual(([os.path.exists(p) for p in mine], os.path.exists(left)), ([True] * 3, False))
+
+    def test_a_sessions_start_and_keep_look_for_what_was_left_and_a_turns_end_does_not(self):
+        from unittest import mock
+        start = {"hook_event_name": "SessionStart", "source": "startup", "session_id": "aaaa1111", "cwd": APP,
+                 "transcript_path": self.path}
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "4242"}):
+            left = self.left_by_a_cut_off_write(48)
+            ctxtree.hook(start, now=self.now)
+            self.assertEqual([p for p in left if os.path.exists(p)], [])
+            with mock.patch.object(ctxtree, "cut_off_gone") as look:
+                ctxtree.hook(dict(start, hook_event_name="Stop"), now=self.now + 60)
+            look.assert_not_called()
+        left = self.left_by_a_cut_off_write(48)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ctxtree.main(["keep", self.path])
+        self.assertEqual([p for p in left if os.path.exists(p)], [])
+
+    def test_looking_for_what_was_left_makes_no_folder(self):
+        from unittest import mock
+        home = os.path.join(self.dir.name, "a-new-home")
+        with mock.patch.dict(os.environ, {k: os.path.join(home, k) for k in (
+                "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME")}):
+            ctxtree.cut_off_gone(self.now)
+        self.assertFalse(os.path.exists(home))
 
 
 class Sweep(unittest.TestCase):
@@ -4548,7 +4684,10 @@ class Sweep(unittest.TestCase):
         from unittest import mock
         log = self.cold("tttt0001", 30, ("Edit", {"file_path": os.path.join(self.app, "a.py")}, "ok"))
         with mock.patch.object(ctxtree, "touched", wraps=ctxtree.touched) as read:
-            self.run_sweep()
+            with disk_watched() as did:
+                self.run_sweep()
+            left = ctxtree.left_file(self.app)
+            self.assertEqual(did[-2:], [("sync", os.path.getsize(left)), ("move", os.path.basename(left))])
             first = read.call_count
             self.run_sweep()
             self.assertEqual(read.call_count, first)  # every cold log was read the first time, none again

@@ -3534,9 +3534,8 @@ def erase_text_own(path, text, forms, yes):
         if fresh is None:
             return erase_text_file(path, forms, yes)
         if fresh != data and yes:
-            with os.fdopen(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            with whole(path) as f:
                 f.write(fresh)
-            os.replace(path + ".new", path)
         return int(fresh != data)
     except (OSError, ValueError):
         return erase_text_file(path, forms, yes)
@@ -3564,12 +3563,9 @@ def erase_text_archive(archive, text, forms, probe, yes):
                     data = fresh
                 members.append((m, data))
         if held and yes:
-            part = archive + ".part"
-            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as raw:
-                with tarfile.open(fileobj=raw, mode="w:gz") as tar:
-                    for m, data in members:
-                        tar.addfile(m, io.BytesIO(data) if data is not None else None)
-            os.replace(part, archive)
+            with whole(archive) as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
+                for m, data in members:
+                    tar.addfile(m, io.BytesIO(data) if data is not None else None)
     except (OSError, tarfile.TarError, EOFError, ValueError):
         return 0
     return held
@@ -4518,9 +4514,7 @@ def hooks_changed(now=None):
         return at
     at = min(now, newest) if newest else now
     try:
-        with os.fdopen(os.open(keep + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump({"sig": sig, "at": at, "root": str(root)}, f)
-        os.replace(keep + ".new", keep)
+        write_whole(keep, json.dumps({"sig": sig, "at": at, "root": str(root)}))
     except OSError:
         pass
     return at
@@ -5136,9 +5130,7 @@ def fold_mark_of(cwd, sid):
 
 def fold_save(mark):
     """Write a mark back where it is kept"""
-    with open(mark["file"] + ".new", "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in mark.items() if k != "file"}, f)
-    os.replace(mark["file"] + ".new", mark["file"])
+    write_whole(mark["file"], json.dumps({k: v for k, v in mark.items() if k != "file"}))
 
 
 def fold_receipts():
@@ -5159,10 +5151,7 @@ def fold_taken(mark, to, now, by):
     try:
         rows = fold_receipts()[-499:] + [{"from": str(mark.get("session") or ""), "to": str(to or ""), "at": int(now),
                                           "folded": int(mark.get("at") or 0), "by": by}]
-        keep = os.path.join(state_dir(), "clears.jsonl")
-        with os.fdopen(os.open(keep + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in rows))
-        os.replace(keep + ".new", keep)
+        write_whole(os.path.join(state_dir(), "clears.jsonl"), "".join(json.dumps(r) + "\n" for r in rows))
     except (OSError, ValueError, TypeError):
         pass
     try:
@@ -5227,9 +5216,7 @@ def fold_nudge(event, now):
         return None
     told = {k: t for k, t in told.items() if isinstance(t, (int, float)) and t >= now - 30 * 86400}
     told[sid] = int(now)
-    with open(mark + ".new", "w", encoding="utf-8") as f:
-        json.dump(told, f)
-    os.replace(mark + ".new", mark)
+    write_whole(mark, json.dumps(told))
     fresh, read = start_tokens(os.path.dirname(path)) + FOLD_INLINE // CHARS, READ.get(i["model"] or "")
 
     def usd(tokens):
@@ -5366,6 +5353,7 @@ def ran(sid, now):
         for old in glob.glob(os.path.join(state_dir(), "ran-*.json")):  # processes long gone
             if now - os.path.getmtime(old) > RAN_DAYS * 86400:
                 os.remove(old)
+        cut_off_gone(now)  # here, as a session starts: a look at each of ctxtree's folders is too much for every run
     except OSError:
         pass
     return was or None
@@ -5374,7 +5362,9 @@ def ran(sid, now):
 def hook_seen(event, now):
     """Noted of this Claude Code process as one of the plugin's classic hooks runs in it: that it ran ("start": at a
     session's start; "stop": as a turn ended) and the ctxtree it called ("v"). `ctxtree health` reads it: a process
-    whose hooks are an older plugin's notes none of it. Beside what `ran` keeps, for the session it runs now."""
+    whose hooks are an older plugin's notes none of it. Beside what `ran` keeps, for the session it runs now. Neither
+    waits for the disk (`whole`): this is written at every turn's end, and a machine that stops ends the process the
+    note is of."""
     pid, sid = os.environ.get("CLAUDE_PID") or "", str(event.get("session_id") or "")
     kind = {"SessionStart": "start", "Stop": "stop"}.get(event.get("hook_event_name"))
     note = ran_note(pid) if pid.isdigit() else {}
@@ -5642,23 +5632,53 @@ def state_dir():
     return d
 
 
-def write_whole(path, text):
-    """Put `text` in a file in place of what it held, for its owner only. It is written beside the file, put on disk,
-    then renamed over it, so a machine that stops in between leaves the old file or the new one. Opened in place, a
-    file is empty until the new words reach the disk, and a freeze leaves it so: pins, a fold's note, what a sweep
-    let go. A link is written through, not replaced (settings kept in a dotfiles folder)."""
+@contextlib.contextmanager
+def whole(path):
+    """A file to write bytes to that takes the place of `path`, for its owner only, once all of it is written. It is
+    written beside the file, put on disk, then renamed over it, so a machine that stops in between leaves the old file
+    or the new one. Opened in place, a file is empty until the new words reach the disk, and a freeze leaves it so:
+    pins, a fold's note, what a sweep let go; renamed without being put on disk first, it can be left so too. A link
+    is written through, not replaced (settings kept in a dotfiles folder)."""
     path = os.path.realpath(path)
     new = "%s.%d.new" % (path, os.getpid())
     try:
-        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8",
-                       newline="\n") as f:
-            f.write(text)
+        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            yield f
             f.flush()
             os.fsync(f.fileno())
         os.replace(new, path)
     finally:  # gone by now, unless the write failed
         with contextlib.suppress(OSError):
             os.remove(new)
+
+
+def write_whole(path, text):
+    """Put `text` in a file in place of what it held, whole or not at all (`whole`)"""
+    data = text.encode("utf-8")
+    with whole(path) as f:
+        f.write(data)
+
+
+CUT_OFF = 86400  # seconds: a write not done after this long was cut off
+
+
+def cut_off_gone(now):
+    """Remove what a write the machine stopped partway left beside its file (`.new`; an archive's was `.part` up to
+    0.3.19). Nothing reads one. Looked for in ctxtree's own folders, none of them made for it, and beside the settings
+    file, where only the name `whole` gives is taken: the folder a linked one is kept in is the person's."""
+    state = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "ctxtree")
+    data = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "ctxtree", "kept")
+    settings = os.path.realpath(config_path())
+    looks = [(d, r".+\.(new|part)") for d in (state, os.path.join(state, "keepwarm"), os.path.dirname(titles_file()), data)]
+    for d, named in looks + [(os.path.dirname(settings), re.escape(os.path.basename(settings)) + r"\.\d+\.new")]:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for path in (os.path.join(d, n) for n in names if re.fullmatch(named, n)):
+            with contextlib.suppress(OSError):
+                if os.path.isfile(path) and now - os.path.getmtime(path) > CUT_OFF:
+                    os.remove(path)
 
 
 def resume(s, tokens, dry=False, upto=None, level=None):
@@ -6106,16 +6126,13 @@ def keep(path, now=None):
             "bytes": size, "newest": newest, "files": len(files), "turns": len(s.turns),
             "start": s.turns[0].t0 if s.turns else None, "end": s.turns[-1].t1 if s.turns else None,
             "said": one_line(masked(said), 160)}
-    part = archive + ".part"
-    with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as raw:
-        with tarfile.open(fileobj=raw, mode="w:gz") as tar:
-            body = json.dumps(meta).encode("utf-8")
-            info = tarfile.TarInfo("meta.json")
-            info.size, info.mtime = len(body), int(now)
-            tar.addfile(info, io.BytesIO(body))
-            for full, arc in files:
-                tar.add(full, arcname=arc, recursive=False)
-    os.replace(part, archive)
+    with whole(archive) as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:  # it can become the only copy
+        body = json.dumps(meta).encode("utf-8")
+        info = tarfile.TarInfo("meta.json")
+        info.size, info.mtime = len(body), int(now)
+        tar.addfile(info, io.BytesIO(body))
+        for full, arc in files:
+            tar.add(full, arcname=arc, recursive=False)
     return dict(meta, archive=archive, packed=os.path.getsize(archive)), True
 
 
@@ -6433,6 +6450,7 @@ def main(argv):
                 sys.exit("`%s keep` keeps Claude Code's sessions, whose logs Claude Code deletes; this one is %s's."
                          % (YOU, agent_of(paths[0])))
         done = [keep(p) for p in sorted(paths, key=os.path.getmtime)]
+        cut_off_gone(time.time())
         fresh = [m for m, made in done if made]
         if a.json:
             print(json.dumps([dict(m, written=made) for m, made in done]))
@@ -7328,9 +7346,7 @@ def fill_gone():
         return
     kept = [ln for ln in lines if ln.partition("=")[0].strip() != "fill" and not ln.startswith("# ctxtree: fill = on ")]
     if len(kept) != len(lines):
-        with open(config_path() + ".new", "w", encoding="utf-8") as f:
-            f.write("\n".join(kept) + "\n" if kept else "")
-        os.replace(config_path() + ".new", config_path())
+        write_whole(config_path(), "\n".join(kept) + "\n" if kept else "")
 
 
 def cached_nodes(path, key, build):
@@ -8500,10 +8516,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     if logs.pop("new", None):  # kept for the next sweep: a cold log doesn't change, and reading one whole is slow
         logs["logs"] = {k: v for k, v in logs["logs"].items() if k in ids}
         try:
-            with os.fdopen(os.open(left_file(folder) + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
-                           encoding="utf-8") as f:
-                json.dump(logs, f)
-            os.replace(left_file(folder) + ".new", left_file(folder))
+            write_whole(left_file(folder), json.dumps(logs))
         except OSError:
             pass
     rel = release_state(folder)
@@ -8701,17 +8714,8 @@ def yard_file():
 
 def save_yard(y):
     """Kept whole or not at all: runwatch's poll and a person's run can write at once, each through a file of its own"""
-    path = yard_file()
-    new = "%s.%d.new" % (path, os.getpid())
-    try:
-        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-            json.dump(y, f)
-        os.replace(new, path)
-    except OSError:  # a yard not kept: a session's start sweeps its own folder instead, once a day, as before
-        try:
-            os.remove(new)
-        except OSError:
-            pass
+    with contextlib.suppress(OSError):  # not kept: a session's start sweeps its own folder instead, once a day, as before
+        write_whole(yard_file(), json.dumps(y))
 
 
 def yard_seen(now):
