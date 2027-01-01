@@ -3,6 +3,13 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.19 (2027-01-01)
+
+<!-- covers: #144, #145 -->
+- A machine that freezes or loses power while ctxtree is saving no longer leaves the file empty. Pins, settings, session titles, set-aside turns, what a sweep let go and the mark of a fold waiting for its `/clear` are each written beside the old file, then put in its place, so you keep the old one or the new one.
+- The settings file is now readable by you only, like ctxtree's other files. One that is a link, kept in a dotfiles folder, stays a link.
+- `ctxtree sweep` no longer suggests a release for a change your changelog says needs none: one named in a `<!-- covers: ... -->` comment under Unreleased. The README's sweep section says how to use it.
+
 ## 0.3.18 (2026-12-30)
 
 <!-- covers: #141, #142 -->
