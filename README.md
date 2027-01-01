@@ -178,6 +178,8 @@ is left as a new handoff. The sweep counts these in its last lines, and `ctxtree
 A session too small to matter for its size is listed only when you typed in it, it has ended, and it left something
 open that no open pull request or handoff carries. Its line starts with your last words there, says how to reopen it,
 and comes before the big cold ones.
+A commit your changelog says no reader needs doesn't ask for a release. In a project with a `release.json`, name its
+pull request in a hidden comment, `<!-- covers: #12 -->`, under the Unreleased heading of the file `notes` names there.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
 `ctxtree sweep --due` says which of them need a sweep, and which can have one now. A sweep is due when a project has
 a loose end you or the agent can move that no sweep there has shown yet, or a handoff to another session that has

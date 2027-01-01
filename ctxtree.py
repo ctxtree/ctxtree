@@ -7586,10 +7586,45 @@ def ships_test(top, tracked):
     return ships
 
 
+def covered_since(top, tag, git):
+    """The commits since `tag` that the project's notes say no reader needs: their change is named under the Unreleased
+    heading of the notes file (release.json's `notes`), in a hidden comment that starts with "covers:", such as
+    <!-- covers: #12, ad1c580 -->. A name is what the release lane takes for one: a pull request's number, or 7 or more
+    hex digits of a commit on the branch itself. What can't be read covers nothing: it errs toward suggesting a release."""
+    try:
+        with open(os.path.join(top, "release.json"), encoding="utf-8") as f:
+            notes = json.load(f).get("notes")
+        with open(os.path.join(top, notes), encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+    comment = re.compile(r"<!--(.*?)-->", re.S)
+    lines = comment.sub("\0", text).split("\n")  # so a comment's own lines are never taken for a heading
+    start = next((i for i, x in enumerate(lines) if re.match(r"#{1,6}\s+\[?unreleased\b", x, re.I)), None)
+    if start is None:
+        return set()
+    level = len(re.match("#+", lines[start])[0])
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"#{1,%d}\s" % level, lines[i])), len(lines))
+    first = "\n".join(lines[:start]).count("\0")
+    here = comment.findall(text)[first:first + "\n".join(lines[start:end]).count("\0")]
+    named = " ".join(x for x in here if x.strip().startswith("covers:"))
+    pulls = set(re.findall(r"(?<![\w&])#(\d+)", named))
+    ids = tuple(re.findall(r"\b[0-9a-f]{7,40}\b", named, re.A))
+    covered = set()
+    for line in (git("log", "--first-parent", "--format=%H %s", tag + "..HEAD") or "").splitlines() if named else []:
+        sha, _, subject = line.partition(" ")
+        pull = re.match(r"Merge pull request #(\d+)\b", subject) or re.search(r"\(#(\d+)\)\s*$", subject)
+        if pull and pull[1] in pulls or sha.startswith(ids):  # and with a merge, each commit it brought in
+            covered.update((git("rev-list", "%s^1..%s" % (sha, sha)) or "").split())
+    return covered
+
+
 def release_state(folder):
-    """A repository's release: its last version tag, the commits since that a release would carry (not merges, and not
-    those that touch only files that don't ship), whether it publishes a package, and whether it has a release path (a
-    release.json, which the release lane reads). None outside a repository."""
+    """A repository's release: its last version tag, the commits since that a release would carry (not merges, not those
+    that touch only files that don't ship, and not those the notes say no reader needs), whether it publishes a package,
+    and whether it has a release path (a release.json, which the release lane reads). `at` is the newest such commit's
+    place since the tag with the covered ones counted, so it grows with each new one, where their number can come back
+    to what it was. None outside a repository."""
     def git(*a):
         try:
             p = subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, encoding="utf-8",
@@ -7602,16 +7637,20 @@ def release_state(folder):
         return None
     top = os.path.normpath(top)
     tag = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
-    since = []
-    log = git("-c", "core.quotepath=off", "log", "--no-merges", "--no-renames", "--name-only", "--format=%x01%s",
-              "%s..HEAD" % tag) if tag else None
+    since, at = [], 0
+    log = git("-c", "core.quotepath=off", "log", "--topo-order", "--no-merges", "--no-renames", "--name-only",
+              "--format=%x01%H %s", "%s..HEAD" % tag) if tag else None  # in the order they landed, the newest first
     if log:
         ships = ships_test(top, (git("-c", "core.quotepath=off", "ls-files", "--full-name", top) or "").splitlines())
+        carried = []
         for commit in log.split("\x01")[1:]:
             subject, *files = commit.split("\n")
             files = [f for f in files if f]
             if not files or any(ships(f) for f in files):  # an empty commit was made to say something: it counts
-                since.append(subject)
+                carried.append(subject.partition(" "))
+        covered = covered_since(top, tag, git) if carried else set()
+        since = [subject for sha, _, subject in carried if sha not in covered]
+        at = next((len(carried) - i for i, c in enumerate(carried) if c[0] not in covered), 0)
     publishes = False
     try:
         with open(os.path.join(top, "package.json"), encoding="utf-8") as f:
@@ -7623,7 +7662,7 @@ def release_state(folder):
             publishes = publishes or "[project]" in f.read()
     except OSError:
         pass
-    return {"top": top, "tag": tag, "since": since, "publishes": publishes,
+    return {"top": top, "tag": tag, "since": since, "at": at, "publishes": publishes,
             "path": os.path.exists(os.path.join(top, "release.json"))}
 
 
@@ -8466,7 +8505,7 @@ def sweep(folder=None, days=14, now=None, root=None, handoffs=None, running=None
     rel = release_state(folder)
     if rel and rel["tag"] and rel["since"]:
         n = len(rel["since"])
-        leaf("release", "%s:%d" % (rel["tag"], n), "me", "%d commit%s since %s: %s" % (
+        leaf("release", "%s:%d" % (rel["tag"], rel["at"]), "me", "%d commit%s since %s: %s" % (
             n, "" if n == 1 else "s", rel["tag"], one_line("; ".join(rel["since"][:3]), 110)), None,
             "release them" + (" through the release lane" if rel["path"] else ""), "release")
     if rel and rel["publishes"] and not rel["path"]:
