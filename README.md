@@ -8,9 +8,9 @@ npx ctxtree report     # nothing to install: what your cold sessions and your bi
 ```
 
 It reads Claude Code's logs on your own machine and sends nothing anywhere. It reads Codex CLI sessions too, and
-any agent reaches the history through `recall` over MCP ([Other agents](#other-agents)). In two small blind tests,
-an agent working from the folded view answered 49 of 50 questions about earlier work, at about a fifth of what
-resuming the old sessions cost; resuming answered 32. [Does it work?](#does-it-work) has the numbers.
+any agent reaches the history through `recall` over MCP ([Other agents](#other-agents)). In a small blind test,
+an agent found old facts as well after a fold as after Claude Code's own compaction, with 97 of 100 right each.
+[Does it work?](#does-it-work) has the numbers, and corrects an earlier claim.
 
 **Why going back costs so much.** Claude Code's prompt cache lasts an hour on a Claude subscription (five minutes on an
 API key). Come back to a long session after that, and its whole window is processed again: often hundreds of thousands
@@ -352,14 +352,23 @@ the session here; `ctxtree level high` saves one.
 
 ## Does it work?
 
-In two small blind tests on five real sessions, an agent was asked 50 questions about earlier work.
+Five real sessions were played through again on copies, compacted each time about 200k tokens had built up: 59 times by
+Claude Code, and 59 times by ctxtree's fold at the same points. Both sides were then asked the same 50 questions about
+earlier work, twice, with the same model and the same tools, and the answers were graded blind.
 
-- **Working from the folded view, with `search` and `open`:** 49 answered right, at about a fifth of the cost of
-  resuming, in total ($3.39 against about $17 at list price).
-- **Resuming the old session:** 32 answered right. That was all 20 where nothing had been compacted, and 12 of 30 where
-  compaction had dropped the older work.
+| | ctxtree's fold | Claude Code's own compaction |
+| --- | --- | --- |
+| Right answers | 97 of 100 | 97 of 100 |
+| Time for one compaction, median | 0.2 seconds | 56 seconds |
+| Model calls to compact | none | one each time |
 
-It's a small sample, so treat it as a sign, not a proof.
+So a fold doesn't make Claude better at finding old facts. It does as well, without the wait or the model call. It's a
+small test, and it says nothing about carrying on the work.
+[How it was measured](https://github.com/ctxtree/ctxtree/blob/main/docs/recall-test.md) has the rest.
+
+**A correction (January 2027).** This page used to say that an agent got 49 of 50 questions right from the folded view and
+32 of 50 from resuming the old session, at about a fifth of the cost. That comparison wasn't fair: the folded side could
+search, but the resumed sessions had been given no tools, and the page didn't say so. With the same tools, they tie.
 
 ### A wrong turn is set aside, not pruned
 
