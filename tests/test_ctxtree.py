@@ -222,13 +222,22 @@ class Fixture(unittest.TestCase):
     def test_what_was_typed_is_cut_in_its_middle_then_the_shortest_and_the_oldest_go(self):
         def turn(n, words, who="you", aside=None):
             return types.SimpleNamespace(node="t%d" % n, n=n, who=who, words=words, aside=aside)
-        long = "start " + "x" * 900 + " end"
+        long = "start " + "x" * 1600 + " end"
         some = [turn(1, long), turn(2, "yes"), turn(3, "never touch the old reports"), turn(4, "a notice", who="task"),
                 turn(5, "a wrong turn", aside={"why": "wrong", "at": 0}), turn(6, "<command-name>/compact</command-name>")]
         out = ctxtree.typed_before(some, 5000)
         self.assertEqual([x.split(":")[0] for x in out.split("\n")[2:]], ["t1", "t2", "t3"])
         self.assertRegex(out, r"t1: start x+ \[\.\.\.\] x+ end\n")
         self.assertNotIn("left out", out)
+        # only as much as it must, and only the longest: a list's middle point is as likely to be the one that matters
+        points = [turn(n, "1. point one of %d 2. the rule in the middle %d 3. point three" % (n, n) + " more" * n) for n in range(1, 41)]
+        whole = sum(len("%s: %s" % (t.node, t.words)) + 1 for t in points)
+        out = ctxtree.typed_before(points, whole + 300)
+        self.assertNotIn("[...]", out)
+        out = ctxtree.typed_before(points + [turn(41, "a log " + "y" * 9000)], whole + 1200)
+        self.assertEqual(out.count("[...]"), 1)
+        self.assertEqual(out.count("the rule in the middle"), 40)
+        self.assertGreater(len(out), whole + 900)  # the room is used
         many = [turn(n, "yes" if n % 2 else "rule number %d holds for every report" % n) for n in range(1, 101)]
         out = ctxtree.typed_before(many, 1500)
         self.assertLessEqual(len(out), 1500)
@@ -239,6 +248,22 @@ class Fixture(unittest.TestCase):
         self.assertIn("(%d more, the shortest and the oldest, are left out: search finds them)" % (100 - listed), out)
         self.assertEqual(ctxtree.typed_before(many, 200), "")
         self.assertEqual(ctxtree.typed_before([turn(4, "a notice", who="task")], 5000), "")
+
+    def test_the_automatic_size_grows_by_what_was_typed_and_no_further_than_its_limit(self):
+        s = self.long_session()
+        said = sum(len(a) + len(b) + 3 for a, b in ctxtree.typed(s.turns)) // ctxtree.CHARS
+        self.assertGreater(said, 300)
+
+        def without(s):
+            real, ctxtree.typed = ctxtree.typed, lambda turns: []
+            self.addCleanup(setattr, ctxtree, "typed", real)
+            size, ctxtree.typed = ctxtree.budget("auto", s), real
+            return size
+
+        self.assertEqual(ctxtree.budget("auto", s), without(s) + said)
+        s = self.long_session(rule="word " * 20000)
+        self.assertEqual(ctxtree.budget("auto", s), without(s) + ctxtree.TYPED_ROOM)
+        self.assertEqual(ctxtree.budget("medium", s), 8000)
 
     def test_a_small_fold_still_shows_the_latest_turn(self):
         s = self.long_session()

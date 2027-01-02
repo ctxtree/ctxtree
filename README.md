@@ -18,8 +18,8 @@ of tokens. Most of that window is tool output from long ago; the conversation it
 
 **What ctxtree does about it.** It reads the session's log and folds it into a tree: stretches of work, the turns in
 them, and one line for each tool call. A new session starts from a short opening message (a map of the work, what you
-typed along the way, and the current task word for word) and opens the rest when it needs to. Nothing is summarized away: every part opens back to
-the exact text in the log.
+typed along the way, and the current task word for word) and opens the rest when it needs to. Nothing is summarized
+away: every part opens back to the exact text in the log.
 
 ## Install
 
@@ -234,10 +234,11 @@ ctxtree compact fold         # ctxtree compact summary turns it off; ctxtree com
 ```
 
 Then, when Claude Code compacts a session (by itself at its limit, or when you type `/compact`), the plugin answers
-with that same session's folded view: the map, what you typed earlier on, its last turns word for word, and after it the newest messages exactly
-as they were, tool results and all (up to 20k tokens of them, and never more than a quarter of what is being
-compacted; `kept = 30k` in `~/.config/ctxtree/config` changes that). No model is called. The session and its log stay
-the ones they were, so there is no `/clear` and no new session, and every folded turn still opens.
+with that same session's folded view: the map, what you typed earlier on, its last turns word for word, and after it
+the newest messages exactly as they were, tool results and all (up to 20k tokens of them, and never more than a
+quarter of what is being compacted; `kept = 30k` in `~/.config/ctxtree/config` changes that). No model is called. The
+session and its log stay the ones they were, so there is no `/clear` and no new session, and every folded turn still
+opens.
 
 **And a session can fold by itself as it grows.** On current models with a 1M window, Claude Code compacts near 400k
 tokens unless you set another size (`/autocompact`), and every reply until then reads the whole window again:
@@ -347,8 +348,8 @@ and `resume` all work on it. `ctxtree keep --list` shows what is kept, and nothi
 limit: `search --here` and `recall` look through a folder's own logs, not the archive.
 
 **How much the opening holds** works like Claude Code's effort setting. `auto`, the default, holds the current task
-word for word, a map of the rest and what you typed in it (in at most a third of the room), about 8k to 24k tokens. `low`, `medium`, `high`, `xhigh` and `max` hold about 2k,
-8k, 24k, 64k tokens, or every turn; a size such as `30k` works too. `ctxtree level` shows what each would hold for
+word for word and a map of the rest, about 8k to 24k tokens, and what you typed along the way, up to 8k more. `low`,
+`medium`, `high`, `xhigh` and `max` hold about 2k, 8k, 24k, 64k tokens, or every turn; a size such as `30k` works too. `ctxtree level` shows what each would hold for
 the session here; `ctxtree level high` saves one.
 
 ## Does it work?

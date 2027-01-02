@@ -58,8 +58,8 @@ alone and `resume`, which are about the session to go back to, mean that one too
 session in this folder. show, open, search and resume take --upto tN to see a session as it stood before turn N.
 
 The level works like effort. auto, the default, holds the current task word for word and a map of the rest, between
-8k and 24k tokens. Or pick low, medium, high, xhigh or max (about 2k, 8k, 24k, 64k tokens, or every turn), or a size
-such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
+8k and 24k tokens, and what you typed along the way, up to 8k more. Or pick low, medium, high, xhigh or max (about
+2k, 8k, 24k, 64k tokens, or every turn), or a size such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
 """
 import argparse, contextlib, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
 
@@ -692,12 +692,14 @@ def episode_line(i, turns, title=None):
 
 
 def budget(level, s=None):
-    """Tokens for a level (None for max). auto: the current task word for word plus the map, kept within 8k-24k"""
+    """Tokens for a level (None for max). auto: the current task word for word plus the map, kept within 8k-24k, and
+    room for what the user typed along the way, up to TYPED_ROOM more"""
     if level == "auto":
         if s is None or not s.turns:
             return 8000
         task = sum(len(render_turn(t)) + 1 for t in s.episodes()[-1])
-        return min(24000, max(8000, 2 * task // CHARS + 1000))
+        said = sum(len(node) + len(words) + 3 for node, words in typed(s.turns)) // CHARS
+        return min(24000, max(8000, 2 * task // CHARS + 1000)) + min(TYPED_ROOM, said)
     for name, tokens in FIXED:
         if level == name:
             return tokens
@@ -759,7 +761,8 @@ def level_in_force(flag=None):
 
 def slider(level, s=None):
     marks = " · ".join("[%s]" % n if n == level else n for n in NAMES) + ("" if level in NAMES else " · [%s]" % level)
-    out = [marks, "auto, the default, holds the current task word for word and a map of the rest (8k to 24k tokens). "
+    out = [marks, "auto, the default, holds the current task word for word and a map of the rest (8k to 24k tokens), and what "
+                  "you typed along the way (up to 8k more). "
                   "The others hold about: low 2k, medium 8k, high 24k, xhigh 64k, max every turn."]
     if s is not None and level == "auto":
         out.append("For the session here, auto comes to about %dk." % (budget("auto", s) // 1000))
@@ -794,17 +797,25 @@ def squeeze(text, keep, node):
     return "%s\n(… %d characters left out here: open %s for all of it)\n%s" % (head, len(text) - keep, node, tail)
 
 
-TYPED_EACH = (600, 300, 160, 100)  # characters of one older message a fold carries: the first of these at which all fit
+TYPED_EACH = (300, 1500)  # characters of one message: the least a fold cuts it to, and the most it carries
+TYPED_ROOM = 8000  # tokens an automatic size grows by, at most, for what the user typed: nearly every session's fits whole
+
+
+def typed(turns):
+    """What the user typed in these turns: (node, words on one line), but for commands and turns set aside"""
+    return [(t.node, " ".join(t.words.split())) for t in turns if t.who == "you" and not t.aside
+            and t.words.strip() and not t.words.lstrip().startswith(("<", "Base directory for this skill"))]
 
 
 def typed_before(turns, room):
     """What the user typed in these turns, a line each under its node, in at most `room` characters. A rule said once in
     passing holds long after its turn has left the fold, and nothing tells the agent to search for it. Where they don't
-    all fit, long ones lose their middle, then a word or two ("yes", "go on") is left out, then the oldest are."""
-    yours = [(t.node, " ".join(t.words.split())) for t in turns if t.who == "you" and not t.aside
-             and t.words.strip() and not t.words.lstrip().startswith(("<", "Base directory for this skill"))]
+    all fit, only the longest lose their middle, all down to one length and no further than they must. If that is not
+    enough, a word or two ("yes", "go on") is left out, then the oldest are."""
+    yours, (least, most) = typed(turns), TYPED_EACH
     head = ("## What the user typed before those, oldest first\nAn instruction here still holds unless a later one "
             "changes it. `open` a node for what came of it.")
+    room -= len(head) + 100  # and the line that says how many are left out
 
     def listed(some, each):
         return ["%s: %s" % (node, w if len(w) <= each else w[:each * 3 // 5] + " [...] " + w[-(each * 2 // 5):])
@@ -813,13 +824,14 @@ def typed_before(turns, room):
     def size(out):
         return sum(len(x) + 1 for x in out)
 
-    room -= len(head) + 100  # and the line that says how many are left out
-    for each in TYPED_EACH:
-        out = listed(yours, each)
-        if size(out) <= room:
-            break
+    out = listed(yours, least)
+    if size(out) <= room:
+        while least < most:  # the longest length at which they all fit
+            each = (least + most + 1) // 2
+            least, most = (each, most) if size(listed(yours, each)) <= room else (least, each - 1)
+        out = listed(yours, least)
     else:
-        out = listed([x for x in yours if len(x[1].split()) > 2], each)
+        out = listed([x for x in yours if len(x[1].split()) > 2], least)
         while out and size(out) > room:
             out.pop(0)
     if not out:
@@ -831,7 +843,7 @@ def typed_before(turns, room):
 
 def fold(s, tokens):
     """The folded view in about `tokens` tokens: the map (its newest episodes, if it must be cut, in at most half the
-    room), what the user typed in the turns that don't fit (in at most a third of it), then as many recent turns
+    room), what the user typed in the turns that don't fit (in at most half of it), then as many recent turns
     word for word as fit. None: every turn, tool calls still folded to a line.
     Returns (text, turns shown word for word, whether the oldest of them was cut short, episodes on the map)."""
     eps = s.episodes()
@@ -886,7 +898,7 @@ def fold(s, tokens):
     shown, cut = newest(room)
     typed = ""
     if len(shown) < len(s.turns):  # some turns aren't shown at all: what the user typed in them is
-        typed = typed_before(s.turns, min(tokens * CHARS // 3, room - 1500))  # the latest turn keeps room to show
+        typed = typed_before(s.turns, min(tokens * CHARS // 2, room - 1500))  # the latest turn keeps room to show
         shown, cut = newest(room - len(typed) - 2)
         typed = typed_before(s.turns[:len(s.turns) - len(shown)], len(typed) + 100) if typed else ""
     body = ["", "## Map"] + mapped[::-1] + (["", typed] if typed else [])
