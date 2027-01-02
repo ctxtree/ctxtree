@@ -8732,20 +8732,26 @@ def sweep_yard(days=14, now=None, root=None, handoffs=None, running=None):
 
 
 def project_folder(where, paths):
-    """A Claude Code project's own folder, read from the newest of its sessions (`paths`, newest first) that names one;
-    None for a folder whose sessions moved, or a name that doesn't map back: not a project here"""
-    folder = next((c for c in (tail(p)["cwd"] for p in paths) if c), None)
-    return folder if folder and folder_key(os.path.abspath(folder)) == os.path.basename(where) else None
+    """A Claude Code project's own folder, read from the newest of its sessions (`paths`, newest first) that is in it: one
+    at work in a worktree, say, names that instead. None for a folder whose sessions moved and that is gone, or a name
+    that doesn't map back: not a project here"""
+    newest = None
+    for folder in (tail(p)["cwd"] for p in paths):
+        if folder and folder_key(os.path.abspath(folder)) == os.path.basename(where) and (not newest or os.path.isdir(folder)):
+            return folder
+        newest = newest or folder
+    return None
 
 
 def scratch(folder):
     """A folder that is never a project: one Claude Code gives a session for scratch work
     (<temp>/claude-<uid>/.../scratchpad), or one in the cache folder, where a tool runs its own sessions (runwatch's
-    in ~/.cache/runwatch: swept as a project, it showed every handoff to runwatch a second time)"""
+    in ~/.cache/runwatch: swept as a project, it showed every handoff to runwatch a second time), or in ctxtree's own
+    state folder (test sessions: a benchmark's thousand folders there took a sweep of every project from 6 s to 36)"""
     real = os.path.realpath(folder)
     parts = real.split(os.sep)
     cache = os.path.realpath(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"))
-    return real.startswith(cache + os.sep) or "scratchpad" in parts and \
+    return real.startswith((cache + os.sep, os.path.realpath(state_dir()) + os.sep)) or "scratchpad" in parts and \
         any(p.startswith("claude-") for p in parts[:parts.index("scratchpad")])
 
 

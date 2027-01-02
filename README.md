@@ -185,7 +185,7 @@ pull request in a hidden comment, `<!-- covers: #12 -->`, under the Unreleased h
 a loose end you or the agent can move that no sweep there has shown yet, or a handoff to another session that has
 waited over two days. What a sweep showed and you left comes back after three days. A project whose loose ends all
 wait on other sessions isn't due. A sweep waits while another session works in that folder, so it can't cross that
-session's moves. Scratch folders and tools' cache folders aren't projects.
+session's moves. Scratch folders, tools' cache folders and folders in ctxtree's own state folder aren't projects.
 With the plugin, a new session hears how many of the project's loose ends can be done now (yours, or the agent's on
 your yes), and which other projects have a sweep due. It hears it again a day later, or at once when one is new
 since it was said or swept, and not on a day you swept. Claude gets the list, so "what next?" has an answer.
