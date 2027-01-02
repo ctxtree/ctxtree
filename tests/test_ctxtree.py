@@ -264,7 +264,7 @@ class Fixture(unittest.TestCase):
         self.assertNotIn("never run the tests", text)
         pages = len(ctxtree.typed_pages(s.turns))
         self.assertGreater(pages, 2)
-        self.assertIn("Before your first change here, read them whole, once: `%s open %s typed`, then typed.2 to typed.%d."
+        self.assertIn("before your first change here, read every page, once: `%s open %s typed`, then typed.2 to typed.%d."
                       % (ctxtree.ME, s.id[:8], pages), text)
         read = [ctxtree.open_node(s, "typed" if n == 1 else "typed.%d" % n) for n in range(1, pages + 1)]
         self.assertIn("never run the tests", "".join(read))

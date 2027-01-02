@@ -844,8 +844,10 @@ def typed_before(turns, room, s=None):
         said = [x for x in ("%d shortened" % cut if cut else "", "%d more, the shortest and the oldest, left out" % left
                             if left else "") if x]
         n = len(typed_pages(s.turns)) if s else 0
-        read = (" Before your first change here, read them whole, once: `%s open %s typed`%s." % (
-            ME, s.id[:8], ", then typed.2%s" % (" to typed.%d" % n if n > 2 else "") if n > 1 else "")) if s else ""
+        read = (" A rule about how you work can sit in the middle of any of them, and a search for your task's words won't "
+                "find it. So before your first change here, read %s, once: `%s open %s typed`%s." % (
+                    "every page" if n > 1 else "them whole", ME, s.id[:8],
+                    ", then typed.2%s" % (" to typed.%d" % n if n > 2 else "") if n > 1 else "")) if s else ""
         return "This list is not whole (%s).%s" % ("; ".join(said), read)
 
     out = listed(yours, most)
