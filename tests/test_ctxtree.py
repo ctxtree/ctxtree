@@ -4250,6 +4250,56 @@ class Sweep(unittest.TestCase):
         self.notes("## Unreleased\n\n<!-- covers: #9, #11 -->\n")
         self.assertIsNone(line())  # a covered change is no news
 
+    def behind(self, commits=1, *more):
+        """Push what is here, then put this checkout `commits` behind its upstream, as one left while the work went on in
+        worktrees"""
+        origin = os.path.join(self.dir.name, "origin.git")
+        if not os.path.exists(origin):
+            subprocess.run(["git", "init", "-q", "--bare", origin], check=True)
+            self.git("remote", "add", "origin", origin)
+        self.git("push", "-q", "--tags", "-u", "origin", "HEAD")
+        self.git("reset", "-q", "--hard", "HEAD~%d" % commits)
+
+    def test_a_checkout_behind_its_upstream_asks_for_no_release_that_is_already_out(self):
+        # 2027-01-01: runwatch's main checkout was 175 commits behind, and its sweep asked for a release of commits that
+        # three newer versions had carried
+        self.assertIn("1 commit since v0.1.0", " ".join(x["what"] for x in self.run_sweep()["leaves"]))
+        self.put("release 0.2.0", "a.py", tag="v0.2.0")
+        self.behind()
+        self.assertEqual(ctxtree.release_state(self.app)["tag"], "v0.2.0")
+        self.assertNotIn("release", [x["kind"] for x in self.run_sweep()["leaves"]])
+        # what the upstream holds and no version carries is still asked for, and only that
+        self.git("merge", "-q", "--ff-only", "@{upstream}")
+        self.put("feat: a mark", "mark.py")
+        self.behind(2)
+        self.assertIn("1 commit since v0.2.0: feat: a mark", " ".join(x["what"] for x in self.run_sweep()["leaves"]))
+
+    def test_a_branch_with_a_commit_of_its_own_counts_from_itself(self):
+        self.put("release 0.2.0", "a.py", tag="v0.2.0")
+        self.behind()
+        self.put("fix: mine", "b.py")  # one ahead and one behind
+        self.assertEqual(ctxtree.release_state(self.app)["tag"], "v0.1.0")
+        self.assertEqual(self.unreleased(), ["fix: mine", "fix: the tray icon"])
+        self.git("reset", "-q", "--hard", "@{upstream}")
+        self.put("fix: mine", "b.py")  # ahead only
+        self.assertEqual(self.unreleased(), ["fix: mine"])
+        self.git("checkout", "-q", "--detach", "v0.1.0")  # on no branch: nothing says what it lags
+        self.assertEqual(self.unreleased(), [])
+        self.assertEqual(ctxtree.release_state(self.app)["tag"], "v0.1.0")
+
+    def test_a_checkout_behind_its_upstream_takes_the_upstreams_files_too(self):
+        self.put("release 0.2.0", "a.py", tag="v0.2.0", package__json=self.package())
+        self.assertIn("path", [x["kind"] for x in self.run_sweep()["leaves"]])
+        self.pull(9, "chore: the rules", "AGENTS.md", squash=True)
+        self.put("chore: a list", "tools.json", package__json=self.package(files=["a.py"]), release__json=json.dumps(
+            {"notes": "./CHANGES.md"}), CHANGES__md="## Unreleased\n\n<!-- covers: #9 -->\n")
+        self.put("ci: a tool", "tools.json")          # not in the upstream's list of what ships
+        self.put("docs: the readme", "README.md")
+        self.behind(4)
+        self.assertFalse(os.path.exists(os.path.join(self.app, "release.json")))
+        self.assertEqual(self.unreleased(), ["docs: the readme", "chore: a list"])
+        self.assertNotIn("path", [x["kind"] for x in self.run_sweep()["leaves"]])  # it has one, upstream
+
     def test_the_yard_shows_every_project_the_fullest_first(self):
         other = os.path.join(self.dir.name, "elsewhere", "app")  # a second project, by the same folder name
         os.makedirs(other)

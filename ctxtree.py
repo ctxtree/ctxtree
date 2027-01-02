@@ -7626,7 +7626,7 @@ def asked_in(path, ask):
                                                           for k, x in t.items)), None)
 
 
-def ships_test(top, tracked):
+def ships_test(read, tracked):
     """A test for a repository's path: whether a release would carry a change to it. Read from what the repository says
     of itself, since release.json's own "ships" command can be a whole build. Where package.json's `files` list can't
     answer for the sources (none given, a listed file that is built rather than kept in git, another language's
@@ -7634,12 +7634,11 @@ def ships_test(top, tracked):
     counts but .github/: it errs toward suggesting a release."""
     import fnmatch
 
-    def load(*name):
+    def load(name):
         try:
-            with open(os.path.join(top, *name), encoding="utf-8") as f:
-                d = json.load(f)
+            d = json.loads(read(name) or "")
             return d if isinstance(d, dict) else {}
-        except (OSError, ValueError):
+        except ValueError:
             return {}
 
     def tidy(x):
@@ -7654,22 +7653,22 @@ def ships_test(top, tracked):
     pkg = load("package.json")
     files = pkg.get("files")
     if pkg.get("private") or not isinstance(files, list) or not files or not tracked or any(
-            os.path.exists(os.path.join(top, x)) for x in ("Cargo.toml", "go.mod", "setup.py", "setup.cfg",
-                                                      "action.yml", "action.yaml", "gemini-extension.json")):
+            read(x) is not None for x in ("Cargo.toml", "go.mod", "setup.py", "setup.cfg", "action.yml", "action.yaml",
+                                          "gemini-extension.json")):
         return anything
     bins = pkg.get("bin")
     entries = files + (list(bins.values()) if isinstance(bins, dict) else [bins]) + [pkg.get("main")]
     entries = [tidy(x) for x in entries if isinstance(x, str) and not x.startswith("!")]
     if not all(x not in ("", ".") and any(under(f, x) for f in tracked) for x in entries):
         return anything
-    plugins = load(".claude-plugin", "marketplace.json").get("plugins")
+    plugins = load(".claude-plugin/marketplace.json").get("plugins")
     for x in plugins if isinstance(plugins, list) else []:  # people get a plugin's own files with its next version
         source = x.get("source") if isinstance(x, dict) else None
         if isinstance(source, str):
             if tidy(source) in ("", "."):
                 return anything
             entries.append(tidy(source))
-    python = os.path.exists(os.path.join(top, "pyproject.toml"))
+    python = read("pyproject.toml") is not None
 
     def ships(path):
         if "/" not in path and re.match(r"(package\.json$|readme|licen[cs]e)", path, re.I):  # npm packs these always
@@ -7681,17 +7680,16 @@ def ships_test(top, tracked):
     return ships
 
 
-def covered_since(top, tag, git):
-    """The commits since `tag` that the project's notes say no reader needs: their change is named under the Unreleased
-    heading of the notes file (release.json's `notes`), in a hidden comment that starts with "covers:", such as
+def covered_since(read, tag, tip, git):
+    """The commits from `tag` to `tip` that the project's notes say no reader needs: their change is named under the
+    Unreleased heading of the notes file (release.json's `notes`), in a hidden comment that starts with "covers:", such as
     <!-- covers: #12, ad1c580 -->. A name is what the release lane takes for one: a pull request's number, or 7 or more
     hex digits of a commit on the branch itself. What can't be read covers nothing: it errs toward suggesting a release."""
     try:
-        with open(os.path.join(top, "release.json"), encoding="utf-8") as f:
-            notes = json.load(f).get("notes")
-        with open(os.path.join(top, notes), encoding="utf-8") as f:
-            text = f.read()
-    except (OSError, ValueError, AttributeError, TypeError):
+        text = read(json.loads(read("release.json") or "").get("notes"))
+    except (ValueError, AttributeError):
+        text = None
+    if text is None:
         return set()
     comment = re.compile(r"<!--(.*?)-->", re.S)
     lines = comment.sub("\0", text).split("\n")  # so a comment's own lines are never taken for a heading
@@ -7706,7 +7704,7 @@ def covered_since(top, tag, git):
     pulls = set(re.findall(r"(?<![\w&])#(\d+)", named))
     ids = tuple(re.findall(r"\b[0-9a-f]{7,40}\b", named, re.A))
     covered = set()
-    for line in (git("log", "--first-parent", "--format=%H %s", tag + "..HEAD") or "").splitlines() if named else []:
+    for line in (git("log", "--first-parent", "--format=%H %s", "%s..%s" % (tag, tip)) or "").splitlines() if named else []:
         sha, _, subject = line.partition(" ")
         pull = re.match(r"Merge pull request #(\d+)\b", subject) or re.search(r"\(#(\d+)\)\s*$", subject)
         if pull and pull[1] in pulls or sha.startswith(ids):  # and with a merge, each commit it brought in
@@ -7719,7 +7717,11 @@ def release_state(folder):
     that touch only files that don't ship, and not those the notes say no reader needs), whether it publishes a package,
     and whether it has a release path (a release.json, which the release lane reads). `at` is the newest such commit's
     place since the tag with the covered ones counted, so it grows with each new one, where their number can come back
-    to what it was. None outside a repository."""
+    to what it was. A checkout that only lags its upstream (behind it, with no commit of its own) is read as the upstream
+    stands, as last fetched: work can go on in worktrees while the main checkout stays put, and runwatch's asked for a
+    release three versions after it was out, Jan 2027. None outside a repository."""
+    import posixpath
+
     def git(*a):
         try:
             p = subprocess.run(["git", "-C", folder, *a], capture_output=True, text=True, encoding="utf-8",
@@ -7731,34 +7733,43 @@ def release_state(folder):
     if not top:
         return None
     top = os.path.normpath(top)
-    tag = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
+    tip, upstream = "HEAD", git("rev-parse", "--verify", "--quiet", "@{upstream}^{commit}")
+    if upstream and upstream != git("rev-parse", "HEAD") and git("merge-base", "--is-ancestor", "HEAD", upstream) is not None:
+        tip = upstream
+
+    def read(path):
+        """A file's text: the working tree's, or the upstream's where this checkout lags it. None where it can't be read"""
+        try:
+            if tip != "HEAD":
+                return git("cat-file", "blob", "%s:%s" % (tip, posixpath.normpath(path)))
+            with open(os.path.join(top, path), encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except (OSError, ValueError, TypeError):
+            return None
+    tag = git("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", tip)
     since, at = [], 0
     log = git("-c", "core.quotepath=off", "log", "--topo-order", "--no-merges", "--no-renames", "--name-only",
-              "--format=%x01%H %s", "%s..HEAD" % tag) if tag else None  # in the order they landed, the newest first
+              "--format=%x01%H %s", "%s..%s" % (tag, tip)) if tag else None  # in the order they landed, the newest first
     if log:
-        ships = ships_test(top, (git("-c", "core.quotepath=off", "ls-files", "--full-name", top) or "").splitlines())
+        listed = ("ls-files", "--full-name", top) if tip == "HEAD" else ("ls-tree", "-r", "--name-only", "--full-tree", tip)
+        ships = ships_test(read, (git("-c", "core.quotepath=off", *listed) or "").splitlines())
         carried = []
         for commit in log.split("\x01")[1:]:
             subject, *files = commit.split("\n")
             files = [f for f in files if f]
             if not files or any(ships(f) for f in files):  # an empty commit was made to say something: it counts
                 carried.append(subject.partition(" "))
-        covered = covered_since(top, tag, git) if carried else set()
+        covered = covered_since(read, tag, tip, git) if carried else set()
         since = [subject for sha, _, subject in carried if sha not in covered]
         at = next((len(carried) - i for i, c in enumerate(carried) if c[0] not in covered), 0)
     publishes = False
     try:
-        with open(os.path.join(top, "package.json"), encoding="utf-8") as f:
-            publishes = not json.load(f).get("private")
-    except (OSError, ValueError, AttributeError):
+        publishes = not json.loads(read("package.json") or "").get("private")
+    except (ValueError, AttributeError):
         pass
-    try:
-        with open(os.path.join(top, "pyproject.toml"), encoding="utf-8") as f:
-            publishes = publishes or "[project]" in f.read()
-    except OSError:
-        pass
+    publishes = publishes or "[project]" in (read("pyproject.toml") or "")
     return {"top": top, "tag": tag, "since": since, "at": at, "publishes": publishes,
-            "path": os.path.exists(os.path.join(top, "release.json"))}
+            "path": read("release.json") is not None}
 
 
 class Unread(list):
