@@ -247,7 +247,8 @@ class Fixture(unittest.TestCase):
         listed = len(out.split("\n")) - 3
         self.assertIn("This list is not whole (%d more, the shortest and the oldest, left out)." % (100 - listed), out)
         # a sentence in a language without spaces is not "a word or two"
-        rule = "\u30c6\u30b9\u30c8\u306f\u79c1\u304c\u65e5\u66dc\u306e\u591c\u306b\u5b9f\u884c\u3059\u308b\u306e\u3067\u5b9f\u884c\u3057\u306a\u3044\u3067\u304f\u3060\u3055\u3044"
+        rule = ("\u30c6\u30b9\u30c8\u306f\u79c1\u304c\u65e5\u66dc\u306e\u591c\u306b\u5b9f\u884c\u3059\u308b\u306e\u3067"
+                "\u5b9f\u884c\u3057\u306a\u3044\u3067\u304f\u3060\u3055\u3044")
         out = ctxtree.typed_before([turn(n, "yes") for n in range(1, 100)] + [turn(100, rule)] + [turn(n, "go on") for n in range(101, 200)], 800)
         self.assertIn("t100: " + rule, out)
         self.assertNotIn(": yes", out)
