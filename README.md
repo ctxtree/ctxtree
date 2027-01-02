@@ -239,8 +239,8 @@ as they were, tool results and all (up to 20k tokens of them, and never more tha
 compacted; `kept = 30k` in `~/.config/ctxtree/config` changes that). No model is called. The session and its log stay
 the ones they were, so there is no `/clear` and no new session, and every folded turn still opens.
 
-**And a session can fold by itself as it grows.** Claude Code compacts only near the model's limit, and every reply
-until then reads the whole window again:
+**And a session can fold by itself as it grows.** On current models with a 1M window, Claude Code compacts near 400k
+tokens unless you set another size (`/autocompact`), and every reply until then reads the whole window again:
 
 ```sh
 ctxtree compact fold --at 200k     # --at off: only when a compaction comes
