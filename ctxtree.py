@@ -861,7 +861,7 @@ def typed_before(turns, room, s=None):
             least, most = (each, most) if size(listed(yours, each)) <= room else (least, each - 1)
         out = listed(yours, least)
     else:
-        out = listed([x for x in yours if len(x[1].split()) > 2], least)
+        out = listed([x for x in yours if len(x[1].split()) > 2 or len(x[1]) > 20], least)  # no spaces in Japanese
         while out and size(out) > room:
             out.pop(0)
     if not out:
