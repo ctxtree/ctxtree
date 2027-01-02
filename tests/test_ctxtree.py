@@ -1,5 +1,5 @@
 """Tests on a small made-up transcript in Claude Code's shape. Run: python3 -m unittest discover -s tests"""
-import contextlib, io, json, os, re, subprocess, sys, tempfile, time, unittest
+import contextlib, io, json, os, re, subprocess, sys, tempfile, time, types, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ctxtree  # noqa: E402
@@ -193,6 +193,118 @@ class Fixture(unittest.TestCase):
         for words in ("fix the tray icon", "now the dock badge", "Looking at the tray code."):
             self.assertIn(words, folded)
         self.assertNotIn(BIG, folded)
+
+    def long_session(self, rule="dont add test files for the jobs, sanne does those", turns=40):
+        """A rule said once early on, then ordinary turns with answers long enough to push it out of the last turns"""
+        rows = [human("make the first report. " + rule, 0), says("a0", "Done.", 1)]
+        for i in range(1, turns):
+            rows += [human("how many orders went to town %d" % i, i * 2), says("a%d" % i, "Answer %d. " % i + "figures " * 120, i * 2 + 1)]
+        self.write(rows)
+        return ctxtree.Session(self.path)
+
+    def test_a_fold_carries_what_the_user_typed_in_the_turns_it_does_not_show(self):
+        s = self.long_session()
+        text, shown, _, _ = ctxtree.fold(s, 4000)
+        self.assertLess(shown, 20)
+        self.assertLessEqual(len(text), 4000 * ctxtree.CHARS)
+        older, latest = text.split("## The last ")
+        self.assertIn("t1: make the first report. dont add test files for the jobs, sanne does those\n", older)
+        self.assertIn("An instruction here still holds unless a later one changes it.", older)
+        for turn in s.turns:  # each message once: in the list, or with its turn
+            self.assertEqual(("%s: how many" % turn.node in older) + ("### %s ·" % turn.node in latest), turn.n != 1, turn.node)
+        self.assertIn("dont add test files", ctxtree.fold_in_place(s, 4000))
+        self.assertIn("dont add test files", ctxtree.prime(s, 4000)[0])
+
+    def test_a_fold_that_shows_every_turn_lists_nothing_twice(self):
+        self.assertNotIn("What the user typed", ctxtree.fold(self.s, 24000)[0])
+        self.assertNotIn("What the user typed", ctxtree.fold(self.long_session(), None)[0])
+
+    def test_what_was_typed_is_cut_in_its_middle_then_the_shortest_and_the_oldest_go(self):
+        def turn(n, words, who="you", aside=None):
+            return types.SimpleNamespace(node="t%d" % n, n=n, who=who, words=words, aside=aside)
+        long = "start " + "x" * 1600 + " end"
+        some = [turn(1, long), turn(2, "yes"), turn(3, "never touch the old reports"), turn(4, "a notice", who="task"),
+                turn(5, "a wrong turn", aside={"why": "wrong", "at": 0}), turn(6, "<command-name>/compact</command-name>")]
+        out = ctxtree.typed_before(some, 5000)
+        self.assertEqual([x.split(":")[0] for x in out.split("\n")[2:]], ["t1", "t2", "t3"])
+        self.assertRegex(out, r"t1: start x+ \[\.\.\.\] x+ end\n")
+        self.assertNotIn("left out", out)
+        # only as much as it must, and only the longest: a list's middle point is as likely to be the one that matters
+        points = [turn(n, "1. point one of %d 2. the rule in the middle %d 3. point three" % (n, n) + " more" * n) for n in range(1, 41)]
+        whole = sum(len("%s: %s" % (t.node, t.words)) + 1 for t in points)
+        out = ctxtree.typed_before(points, whole + 300)
+        self.assertNotIn("[...]", out)
+        out = ctxtree.typed_before(points + [turn(41, "a log " + "y" * 9000)], whole + 1200)
+        self.assertEqual(out.count("[...]"), 1)
+        self.assertEqual(out.count("the rule in the middle"), 40)
+        self.assertGreater(len(out), whole + 900)  # the room is used
+        many = [turn(n, "yes" if n % 2 else "rule number %d holds for every report" % n) for n in range(1, 101)]
+        out = ctxtree.typed_before(many, 1500)
+        self.assertLessEqual(len(out), 1500)
+        self.assertNotIn(": yes", out)
+        self.assertNotIn("t2: ", out)
+        self.assertTrue(out.endswith("t100: rule number 100 holds for every report"))
+        listed = len(out.split("\n")) - 3
+        self.assertIn("This list is not whole (%d more, the shortest and the oldest, left out)." % (100 - listed), out)
+        # a sentence in a language without spaces is not "a word or two"
+        rule = ("\u30c6\u30b9\u30c8\u306f\u79c1\u304c\u65e5\u66dc\u306e\u591c\u306b\u5b9f\u884c\u3059\u308b\u306e\u3067"
+                "\u5b9f\u884c\u3057\u306a\u3044\u3067\u304f\u3060\u3055\u3044")
+        out = ctxtree.typed_before([turn(n, "yes") for n in range(1, 100)] + [turn(100, rule)] + [turn(n, "go on") for n in range(101, 200)], 800)
+        self.assertIn("t100: " + rule, out)
+        self.assertNotIn(": yes", out)
+        self.assertEqual(ctxtree.typed_before(many, 200), "")
+        self.assertEqual(ctxtree.typed_before([turn(4, "a notice", who="task")], 5000), "")
+
+    def test_a_list_that_is_not_whole_names_the_command_that_reads_it_whole(self):
+        s = self.long_session()
+        self.assertNotIn("not whole", ctxtree.fold(s, 4000)[0])
+        letter = "Dear all, " + "the garden was lovely. " * 30 + "%s " + "I must close now. " * 30
+        rows = []
+        for i in range(60):
+            said = "please never run the tests, I do that." if i == 3 else "and that is all about number %d." % i
+            rows += [human(letter % said, i * 2), says("a%d" % i, "Done %d." % i, i * 2 + 1)]
+        self.write(rows)
+        s = ctxtree.Session(self.path)
+        text = ctxtree.fold(s, 4000)[0]
+        self.assertLessEqual(len(text), 4000 * ctxtree.CHARS)
+        self.assertNotIn("never run the tests", text)
+        pages = len(ctxtree.typed_pages(s.turns))
+        self.assertGreater(pages, 2)
+        self.assertIn("before your first change here, read every page, once: `%s open %s typed`, then typed.2 to typed.%d."
+                      % (ctxtree.ME, s.id[:8], pages), text)
+        read = [ctxtree.open_node(s, "typed" if n == 1 else "typed.%d" % n) for n in range(1, pages + 1)]
+        self.assertIn("never run the tests", "".join(read))
+        for turn in s.turns:  # every message, whole, once, and each page within what one command may print
+            self.assertEqual(sum("%s: %s" % (turn.node, turn.words.strip()) in page for page in read), 1, turn.node)
+        self.assertLess(max(map(len, read)), 30000)
+        self.assertTrue(read[0].endswith("(page 1 of %d; next: typed.2)" % pages))
+        self.assertTrue(read[-1].endswith("(page %d of %d)" % (pages, pages)))
+        for none in ("typed.0", "typed.%d" % (pages + 1), "typed.x"):
+            self.assertIsNone(ctxtree.open_node(s, none), none)
+
+    def test_the_automatic_size_grows_by_what_was_typed_and_no_further_than_its_limit(self):
+        s = self.long_session()
+        said = sum(len(a) + len(b) + 3 for a, b in ctxtree.typed(s.turns)) // ctxtree.CHARS
+        self.assertGreater(said, 300)
+
+        def without(s):
+            real, ctxtree.typed = ctxtree.typed, lambda turns: []
+            self.addCleanup(setattr, ctxtree, "typed", real)
+            size, ctxtree.typed = ctxtree.budget("auto", s), real
+            return size
+
+        self.assertEqual(ctxtree.budget("auto", s), without(s) + said)
+        s = self.long_session(rule="word " * 20000)
+        self.assertEqual(ctxtree.budget("auto", s), without(s) + ctxtree.TYPED_ROOM)
+        self.assertEqual(ctxtree.budget("medium", s), 8000)
+
+    def test_a_small_fold_still_shows_the_latest_turn(self):
+        s = self.long_session()
+        for tokens in (500, 700, 1000, 2000):
+            text, shown, _, _ = ctxtree.fold(s, tokens)
+            self.assertGreaterEqual(shown, 1, tokens)
+            self.assertIn("### t40 ·", text)
+            self.assertLessEqual(len(text), tokens * ctxtree.CHARS)
 
     def test_check_proves_nothing_is_lost_and_catches_a_stray_result(self):
         r = ctxtree.check(self.s)

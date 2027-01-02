@@ -17,6 +17,7 @@ turns (a prompt and what was done about it), and tool calls. Every node opens ba
    `ctxtree open <session> <node> --find '<regex>'` (200 characters on each side; `--around N` for more or less).
    Use this rather than piping ctxtree's output into grep: Claude Code's grep refuses wide ranges such as
    `.{0,140}`. A pattern that isn't a regular expression is searched for as plain text.
+   For everything the user typed in it, word for word: `ctxtree open <session> typed` (then typed.2, its next page).
 3. For a session's shape, its map and last turns: `ctxtree show <session>`.
 
 With no session named, `open`, `show`, `search '<regex>'`, `pin`, `aside` and `erase` mean the session you are in

@@ -24,7 +24,8 @@ For you:
 
 For Claude and other tools:
   ctxtree show [--opening]      the folded view: the map, then recent turns word for word (or the exact opening)
-  ctxtree open NODE             e3 a stretch of work, t12 a turn, t12.3 one tool call in full, t12.3.7 one its subagent made
+  ctxtree open NODE             e3 a stretch of work, t12 a turn, t12.3 one tool call in full, t12.3.7 one its subagent made,
+                                typed all that you typed, word for word (typed.2 its next page)
   ctxtree search PATTERN        where a word or regex appears, in words and tool output alike
   ctxtree export [--full]       the session's tree as JSON under its node ids, for other tools to build on
   ctxtree recall QUESTION       what this folder's sessions (Claude Code's and Codex's) say about a question
@@ -58,8 +59,8 @@ alone and `resume`, which are about the session to go back to, mean that one too
 session in this folder. show, open, search and resume take --upto tN to see a session as it stood before turn N.
 
 The level works like effort. auto, the default, holds the current task word for word and a map of the rest, between
-8k and 24k tokens. Or pick low, medium, high, xhigh or max (about 2k, 8k, 24k, 64k tokens, or every turn), or a size
-such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
+8k and 24k tokens, and what you typed along the way, up to 8k more. Or pick low, medium, high, xhigh or max (about
+2k, 8k, 24k, 64k tokens, or every turn), or a size such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxtree level <name>`.
 """
 import argparse, contextlib, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
 
@@ -692,12 +693,14 @@ def episode_line(i, turns, title=None):
 
 
 def budget(level, s=None):
-    """Tokens for a level (None for max). auto: the current task word for word plus the map, kept within 8k-24k"""
+    """Tokens for a level (None for max). auto: the current task word for word plus the map, kept within 8k-24k, and
+    room for what the user typed along the way, up to TYPED_ROOM more"""
     if level == "auto":
         if s is None or not s.turns:
             return 8000
         task = sum(len(render_turn(t)) + 1 for t in s.episodes()[-1])
-        return min(24000, max(8000, 2 * task // CHARS + 1000))
+        said = sum(len(node) + len(words) + 3 for node, words in typed(s.turns)) // CHARS
+        return min(24000, max(8000, 2 * task // CHARS + 1000)) + min(TYPED_ROOM, said)
     for name, tokens in FIXED:
         if level == name:
             return tokens
@@ -759,7 +762,8 @@ def level_in_force(flag=None):
 
 def slider(level, s=None):
     marks = " · ".join("[%s]" % n if n == level else n for n in NAMES) + ("" if level in NAMES else " · [%s]" % level)
-    out = [marks, "auto, the default, holds the current task word for word and a map of the rest (8k to 24k tokens). "
+    out = [marks, "auto, the default, holds the current task word for word and a map of the rest (8k to 24k tokens), and what "
+                  "you typed along the way (up to 8k more). "
                   "The others hold about: low 2k, medium 8k, high 24k, xhigh 64k, max every turn."]
     if s is not None and level == "auto":
         out.append("For the session here, auto comes to about %dk." % (budget("auto", s) // 1000))
@@ -794,9 +798,81 @@ def squeeze(text, keep, node):
     return "%s\n(… %d characters left out here: open %s for all of it)\n%s" % (head, len(text) - keep, node, tail)
 
 
+TYPED_EACH = (300, 1500)  # characters of one message: the least a fold cuts it to, and the most it carries
+TYPED_PAGE = 25000  # characters `open <session> typed` prints at a time: Claude Code cuts a command's output at 30,000
+TYPED_ROOM = 8000  # tokens an automatic size grows by, at most, for what the user typed: nearly every session's fits whole
+
+
+def typed(turns):
+    """What the user typed in these turns: (node, words on one line), but for commands and turns set aside"""
+    return [(t.node, " ".join(t.words.split())) for t in turns if t.who == "you" and not t.aside
+            and t.words.strip() and not t.words.lstrip().startswith(("<", "Base directory for this skill"))]
+
+
+def typed_pages(turns):
+    """What the user typed in these turns, word for word, in pages that each fit one command's output"""
+    pages = []
+    for t in turns:
+        if typed([t]):
+            text = "%s: %s" % (t.node, t.words.strip())
+            if pages and len(pages[-1]) + len(text) < TYPED_PAGE:
+                pages[-1] += "\n" + text
+            else:
+                pages.append(text)
+    return pages
+
+
+def typed_before(turns, room, s=None):
+    """What the user typed in these turns, a line each under its node, in at most `room` characters. A rule said once in
+    passing holds long after its turn has left the fold, and nothing tells the agent to search for it. Where they don't
+    all fit, only the longest lose their middle, all down to one length and no further than they must. If that is not
+    enough, a word or two ("yes", "go on") is left out, then the oldest are. A list that isn't whole says so, and (with
+    the session, `s`) names the command that reads it whole: which sentence of a long letter is the rule, no cut can tell."""
+    yours, (least, most) = typed(turns), TYPED_EACH
+    head = ("## What the user typed before those, oldest first\nAn instruction here still holds unless a later one "
+            "changes it. `open` a node for what came of it.")
+    room -= len(head) + 1
+
+    def listed(some, each):
+        return ["%s: %s" % (node, w if len(w) <= each else w[:each * 3 // 5] + " [...] " + w[-(each * 2 // 5):])
+                for node, w in some]
+
+    def size(out):
+        return sum(len(x) + 1 for x in out)
+
+    def missing(left, cut):
+        said = [x for x in ("%d shortened" % cut if cut else "", "%d more, the shortest and the oldest, left out" % left
+                            if left else "") if x]
+        n = len(typed_pages(s.turns)) if s else 0
+        read = (" A rule about how you work can sit in the middle of any of them, and a search for your task's words won't "
+                "find it. So before your first change here, read %s, once: `%s open %s typed`%s." % (
+                    "every page" if n > 1 else "them whole", ME, s.id[:8],
+                    ", then typed.2%s" % (" to typed.%d" % n if n > 2 else "") if n > 1 else "")) if s else ""
+        return "This list is not whole (%s).%s" % ("; ".join(said), read)
+
+    out = listed(yours, most)
+    if out and size(out) <= room:
+        return "\n".join([head] + out)
+    room -= len(missing(len(yours), len(yours))) + 1
+    out = listed(yours, least)
+    if size(out) <= room:
+        while least < most:  # the longest length at which they all fit
+            each = (least + most + 1) // 2
+            least, most = (each, most) if size(listed(yours, each)) <= room else (least, each - 1)
+        out = listed(yours, least)
+    else:
+        out = listed([x for x in yours if len(x[1].split()) > 2 or len(x[1]) > 20], least)  # no spaces in Japanese
+        while out and size(out) > room:
+            out.pop(0)
+    if not out:
+        return ""
+    return "\n".join([head, missing(len(yours) - len(out), sum(" [...] " in x for x in out))] + out)
+
+
 def fold(s, tokens):
     """The folded view in about `tokens` tokens: the map (its newest episodes, if it must be cut, in at most half the
-    room), then as many recent turns word for word as fit. None: every turn, tool calls still folded to a line.
+    room), what the user typed in the turns that don't fit (in at most half of it), then as many recent turns
+    word for word as fit. None: every turn, tool calls still folded to a line.
     Returns (text, turns shown word for word, whether the oldest of them was cut short, episodes on the map)."""
     eps = s.episodes()
     start = s.turns[0].t0 if s.turns else None
@@ -830,20 +906,30 @@ def fold(s, tokens):
         mapped.append(note)
         used += len(note) + 1
     room -= used
-    shown, cut = [], False
-    for turn in reversed(s.turns):
-        text = render_turn(turn)
-        if len(text) + 1 <= room:
-            shown.append(text)
-            room -= len(text) + 1
-            continue
-        # A turn too big for what's left goes in cut to fit, rather than leave the room unused: its start (the ask)
-        # and its end (where it got to). The latest turn always shows, however little room there is.
-        if room > 1500 or (not shown and room > 400):
-            shown.append(squeeze(text, room - 120, turn.node))
-            cut = True
-        break
-    body = ["", "## Map"] + mapped[::-1]
+
+    def newest(room):
+        shown, cut = [], False
+        for turn in reversed(s.turns):
+            text = render_turn(turn)
+            if len(text) + 1 <= room:
+                shown.append(text)
+                room -= len(text) + 1
+                continue
+            # A turn too big for what's left goes in cut to fit, rather than leave the room unused: its start (the ask)
+            # and its end (where it got to). The latest turn always shows, however little room there is.
+            if room > 1500 or (not shown and room > 400):
+                shown.append(squeeze(text, room - 120, turn.node))
+                cut = True
+            break
+        return shown, cut
+
+    shown, cut = newest(room)
+    typed = ""
+    if len(shown) < len(s.turns):  # some turns aren't shown at all: what the user typed in them is
+        typed = typed_before(s.turns, min(tokens * CHARS // 2, room - 1500), s)  # the latest turn keeps room to show
+        shown, cut = newest(room - len(typed) - 2)
+        typed = typed_before(s.turns[:len(s.turns) - len(shown)], len(typed), s) if typed else ""
+    body = ["", "## Map"] + mapped[::-1] + (["", typed] if typed else [])
     if shown:
         title = "## Every turn" if len(shown) == len(s.turns) and not cut else \
             "## The last %d turn%s, word for word" % (len(shown), "s"[:len(shown) > 1])
@@ -852,6 +938,13 @@ def fold(s, tokens):
 
 
 def open_node(s, node):
+    m = re.fullmatch(r"typed(?:\.(\d+))?", node)
+    if m:  # everything the user typed, a page at a time
+        pages, n = typed_pages(s.turns), int(m.group(1) or 1)
+        if not 0 < n <= len(pages):
+            return None
+        return pages[n - 1] + ("\n\n(page %d of %d%s)" % (n, len(pages), "; next: typed.%d" % (n + 1) if n < len(pages)
+                                                         else "") if len(pages) > 1 else "")
     x = s.find(node)
     if x is None:
         return None
@@ -7029,7 +7122,7 @@ MCP_TOOLS = [
      "node it's in, for a node too big to read whole.", "inputSchema": {
          "type": "object", "required": ["session", "node"], "properties": {
          "session": {"type": "string", "description": "a session id, or its first 6 or more characters"},
-         "node": {"type": "string", "description": "e3, t12 or t12.3"},
+         "node": {"type": "string", "description": "e3, t12 or t12.3; typed for all the user typed, typed.2 its next page"},
          "find": {"type": "string", "description": "a word or regular expression, case-blind"},
          "around": {"type": "integer", "description": "with find, characters shown on each side (default 200)"}}}},
     {"name": "show", "description": "A session folded: a map of its work, then its last turns word for word. The newest "
