@@ -3,6 +3,14 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## 0.3.20 (2027-01-01)
+
+<!-- covers: #147, #148, #149, #150, 8f69410 -->
+- **A correction.** The README said that an agent got 49 of 50 questions right from the folded view and 32 of 50 from resuming the old session, at about a fifth of the cost. That wasn't a fair comparison: the resumed sessions had been given no tools. With the same tools on both sides, ctxtree's fold and Claude Code's own compaction tie at 97 of 100. The README has the new numbers, and `docs/recall-test.md` in the repository says how they were measured.
+- A session where you ran `/reload-plugins` after ctxtree changed is no longer called `hooks-stale` or `old-version`. `ctxtree health` says when its plugins were reloaded.
+- Where a session still runs older hooks, ctxtree now says to type `/reload-plugins`, which keeps the session and any command running in its background. It used to say `/restart`, which not every Claude Code has.
+- More of what ctxtree saves survives a machine that freezes or loses power while it is writing: the archives `ctxtree keep` makes, a fold's note, and what a sweep read. Half-written files left by a stop are removed after a day, from ctxtree's own folders.
+
 ## 0.3.19 (2027-01-01)
 
 <!-- covers: #144, #145 -->

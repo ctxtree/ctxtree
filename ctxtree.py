@@ -63,7 +63,7 @@ such as 30k. --level beats CTXTREE_LEVEL, which beats the level saved with `ctxt
 """
 import argparse, contextlib, glob, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, time
 
-__version__ = "0.3.19"
+__version__ = "0.3.20"
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -4539,8 +4539,8 @@ def claude_record(pid):
 def claude_started(pid):
     """When the Claude Code in a process last started, by its own record of the session it runs (claude_record:
     "startedAt"), or None where it keeps none. Later than the process where Claude Code was run again in it: its
-    `/restart` did that, and this became the restart's time (tried on 2.1.340; 2.1.357 has no such command). A /clear
-    and a `/reload-plugins` leave it where it was."""
+    `/restart` does that, and this becomes the restart's time (tried on 2.1.340; on 2.1.357 a logged-in session had the
+    command, and one in a throwaway home did not). A /clear and a `/reload-plugins` leave it where it was."""
     try:
         at = float(claude_record(pid)["startedAt"]) / 1000
         return at if at > 0 else None
@@ -4612,8 +4612,9 @@ def restart_line(sid, path=None):
     linked in and one from a marketplace). And where that doesn't load them, leaving and resuming the session by its
     whole id (never `claude -c`: that takes the folder's newest conversation, which may be another). Where a resume of
     the session wouldn't bring it back as it was (its log, `path`, found by id if not given, has stale links since its
-    last fold: stale_links), not that: a fresh start from its folded view in its place. Never `/restart`: Claude Code
-    had it for a while, and answers "Unknown command" now (2.1.357)."""
+    last fold: stale_links), not that: a fresh start from its folded view in its place. Never `/restart`: not every
+    Claude Code has it (2.1.357 ran it in a logged-in session and answered "Unknown command" in a throwaway home), and
+    one that has it refuses while a command runs in the background, or stops that."""
     path = path or find_session(sid)
     without = "/exit, then `claude --resume %s`" % sid
     if path and os.path.exists(path) and stale_links(path):
