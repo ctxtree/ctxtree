@@ -8732,10 +8732,15 @@ def sweep_yard(days=14, now=None, root=None, handoffs=None, running=None):
 
 
 def project_folder(where, paths):
-    """A Claude Code project's own folder, read from the newest of its sessions (`paths`, newest first) that names one;
-    None for a folder whose sessions moved, or a name that doesn't map back: not a project here"""
-    folder = next((c for c in (tail(p)["cwd"] for p in paths) if c), None)
-    return folder if folder and folder_key(os.path.abspath(folder)) == os.path.basename(where) else None
+    """A Claude Code project's own folder, read from the newest of its sessions (`paths`, newest first) that is in it: one
+    at work in a worktree, say, names that instead. None for a folder whose sessions moved and that is gone, or a name
+    that doesn't map back: not a project here"""
+    newest = None
+    for folder in (tail(p)["cwd"] for p in paths):
+        if folder and folder_key(os.path.abspath(folder)) == os.path.basename(where) and (not newest or os.path.isdir(folder)):
+            return folder
+        newest = newest or folder
+    return None
 
 
 def scratch(folder):

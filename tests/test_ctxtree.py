@@ -3861,6 +3861,21 @@ class Sweep(unittest.TestCase):
         ask["timestamp"] = iso(self.now - 7000)
         write_session(os.path.join(where or self.where, sid + ".jsonl"), [e, ask])
 
+    def test_a_project_stays_listed_while_its_newest_session_works_in_a_worktree(self):
+        here = os.path.join(os.path.realpath(self.dir.name), "busy")
+        gone = os.path.join(os.path.realpath(self.dir.name), "renamed")  # never made: its sessions went on elsewhere
+        os.makedirs(here)
+        for folder, now_in in ((here, os.path.join(here, ".claude", "worktrees", "fix")), (gone, here)):
+            where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(folder)))
+            os.makedirs(where)
+            self.ask_left("aaaa1111", folder, where)
+            self.ask_left("bbbb2222", now_in, where)
+            os.utime(os.path.join(where, "aaaa1111.jsonl"), (self.now - 600, self.now - 600))
+            os.utime(os.path.join(where, "bbbb2222.jsonl"), (self.now - 60, self.now - 60))
+        listed = [p["folder"] for p in ctxtree.sweep_yard(root=self.root, now=self.now, handoffs=self.handoffs, running={})["projects"]]
+        self.assertIn(here, listed)
+        self.assertNotIn(gone, listed)
+
     def test_a_sweep_is_due_for_what_is_new_and_waits_while_a_session_works_there(self):
         d = ctxtree.sweep_due(self.run_sweep())
         self.assertEqual((True, "never swept here", True), (d["due"], d["why"], d["safe"]))
