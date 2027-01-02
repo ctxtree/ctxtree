@@ -794,9 +794,45 @@ def squeeze(text, keep, node):
     return "%s\n(… %d characters left out here: open %s for all of it)\n%s" % (head, len(text) - keep, node, tail)
 
 
+TYPED_EACH = (600, 300, 160, 100)  # characters of one older message a fold carries: the first of these at which all fit
+
+
+def typed_before(turns, room):
+    """What the user typed in these turns, a line each under its node, in at most `room` characters. A rule said once in
+    passing holds long after its turn has left the fold, and nothing tells the agent to search for it. Where they don't
+    all fit, long ones lose their middle, then a word or two ("yes", "go on") is left out, then the oldest are."""
+    yours = [(t.node, " ".join(t.words.split())) for t in turns if t.who == "you" and not t.aside
+             and t.words.strip() and not t.words.lstrip().startswith(("<", "Base directory for this skill"))]
+    head = ("## What the user typed before those, oldest first\nAn instruction here still holds unless a later one "
+            "changes it. `open` a node for what came of it.")
+
+    def listed(some, each):
+        return ["%s: %s" % (node, w if len(w) <= each else w[:each * 3 // 5] + " [...] " + w[-(each * 2 // 5):])
+                for node, w in some]
+
+    def size(out):
+        return sum(len(x) + 1 for x in out)
+
+    room -= len(head) + 100  # and the line that says how many are left out
+    for each in TYPED_EACH:
+        out = listed(yours, each)
+        if size(out) <= room:
+            break
+    else:
+        out = listed([x for x in yours if len(x[1].split()) > 2], each)
+        while out and size(out) > room:
+            out.pop(0)
+    if not out:
+        return ""
+    left = len(yours) - len(out)
+    return "\n".join([head] + (["(%d more, the shortest and the oldest, are left out: search finds them)" % left]
+                               if left else []) + out)
+
+
 def fold(s, tokens):
     """The folded view in about `tokens` tokens: the map (its newest episodes, if it must be cut, in at most half the
-    room), then as many recent turns word for word as fit. None: every turn, tool calls still folded to a line.
+    room), what the user typed in the turns that don't fit (in at most a third of it), then as many recent turns
+    word for word as fit. None: every turn, tool calls still folded to a line.
     Returns (text, turns shown word for word, whether the oldest of them was cut short, episodes on the map)."""
     eps = s.episodes()
     start = s.turns[0].t0 if s.turns else None
@@ -830,20 +866,30 @@ def fold(s, tokens):
         mapped.append(note)
         used += len(note) + 1
     room -= used
-    shown, cut = [], False
-    for turn in reversed(s.turns):
-        text = render_turn(turn)
-        if len(text) + 1 <= room:
-            shown.append(text)
-            room -= len(text) + 1
-            continue
-        # A turn too big for what's left goes in cut to fit, rather than leave the room unused: its start (the ask)
-        # and its end (where it got to). The latest turn always shows, however little room there is.
-        if room > 1500 or (not shown and room > 400):
-            shown.append(squeeze(text, room - 120, turn.node))
-            cut = True
-        break
-    body = ["", "## Map"] + mapped[::-1]
+
+    def newest(room):
+        shown, cut = [], False
+        for turn in reversed(s.turns):
+            text = render_turn(turn)
+            if len(text) + 1 <= room:
+                shown.append(text)
+                room -= len(text) + 1
+                continue
+            # A turn too big for what's left goes in cut to fit, rather than leave the room unused: its start (the ask)
+            # and its end (where it got to). The latest turn always shows, however little room there is.
+            if room > 1500 or (not shown and room > 400):
+                shown.append(squeeze(text, room - 120, turn.node))
+                cut = True
+            break
+        return shown, cut
+
+    shown, cut = newest(room)
+    typed = ""
+    if len(shown) < len(s.turns):  # some turns aren't shown at all: what the user typed in them is
+        typed = typed_before(s.turns, min(tokens * CHARS // 3, room - 1500))  # the latest turn keeps room to show
+        shown, cut = newest(room - len(typed) - 2)
+        typed = typed_before(s.turns[:len(s.turns) - len(shown)], len(typed) + 100) if typed else ""
+    body = ["", "## Map"] + mapped[::-1] + (["", typed] if typed else [])
     if shown:
         title = "## Every turn" if len(shown) == len(s.turns) and not cut else \
             "## The last %d turn%s, word for word" % (len(shown), "s"[:len(shown) > 1])

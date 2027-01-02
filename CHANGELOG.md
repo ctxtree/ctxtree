@@ -5,6 +5,7 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
+- **A fold now carries what you typed earlier on, not only its last turns.** A rule you gave once in passing ("don't add test files, Sanne does those") used to drop out of sight after a fold, and nothing told Claude to look for it. Each older message is now a line of its own, in at most a third of the fold, and the fold is no bigger for it: it shows a few less of its last turns in full. In a very long session, long messages are shortened and the shortest and oldest are left out; `ctxtree search` still finds every word.
 - The README now says when Claude Code compacts by itself: near 400k tokens on current models with a 1M window, unless you set another size. It used to say only near the model's limit.
 
 ## 0.3.20 (2027-01-01)

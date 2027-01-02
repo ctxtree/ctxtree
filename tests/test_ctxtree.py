@@ -1,5 +1,5 @@
 """Tests on a small made-up transcript in Claude Code's shape. Run: python3 -m unittest discover -s tests"""
-import contextlib, io, json, os, re, subprocess, sys, tempfile, time, unittest
+import contextlib, io, json, os, re, subprocess, sys, tempfile, time, types, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ctxtree  # noqa: E402
@@ -193,6 +193,60 @@ class Fixture(unittest.TestCase):
         for words in ("fix the tray icon", "now the dock badge", "Looking at the tray code."):
             self.assertIn(words, folded)
         self.assertNotIn(BIG, folded)
+
+    def long_session(self, rule="dont add test files for the jobs, sanne does those", turns=40):
+        """A rule said once early on, then ordinary turns with answers long enough to push it out of the last turns"""
+        rows = [human("make the first report. " + rule, 0), says("a0", "Done.", 1)]
+        for i in range(1, turns):
+            rows += [human("how many orders went to town %d" % i, i * 2), says("a%d" % i, "Answer %d. " % i + "figures " * 120, i * 2 + 1)]
+        self.write(rows)
+        return ctxtree.Session(self.path)
+
+    def test_a_fold_carries_what_the_user_typed_in_the_turns_it_does_not_show(self):
+        s = self.long_session()
+        text, shown, _, _ = ctxtree.fold(s, 4000)
+        self.assertLess(shown, 20)
+        self.assertLessEqual(len(text), 4000 * ctxtree.CHARS)
+        older, latest = text.split("## The last ")
+        self.assertIn("t1: make the first report. dont add test files for the jobs, sanne does those\n", older)
+        self.assertIn("An instruction here still holds unless a later one changes it.", older)
+        for turn in s.turns:  # each message once: in the list, or with its turn
+            self.assertEqual(("%s: how many" % turn.node in older) + ("### %s ·" % turn.node in latest), turn.n != 1, turn.node)
+        self.assertIn("dont add test files", ctxtree.fold_in_place(s, 4000))
+        self.assertIn("dont add test files", ctxtree.prime(s, 4000)[0])
+
+    def test_a_fold_that_shows_every_turn_lists_nothing_twice(self):
+        self.assertNotIn("What the user typed", ctxtree.fold(self.s, 24000)[0])
+        self.assertNotIn("What the user typed", ctxtree.fold(self.long_session(), None)[0])
+
+    def test_what_was_typed_is_cut_in_its_middle_then_the_shortest_and_the_oldest_go(self):
+        def turn(n, words, who="you", aside=None):
+            return types.SimpleNamespace(node="t%d" % n, n=n, who=who, words=words, aside=aside)
+        long = "start " + "x" * 900 + " end"
+        some = [turn(1, long), turn(2, "yes"), turn(3, "never touch the old reports"), turn(4, "a notice", who="task"),
+                turn(5, "a wrong turn", aside={"why": "wrong", "at": 0}), turn(6, "<command-name>/compact</command-name>")]
+        out = ctxtree.typed_before(some, 5000)
+        self.assertEqual([x.split(":")[0] for x in out.split("\n")[2:]], ["t1", "t2", "t3"])
+        self.assertRegex(out, r"t1: start x+ \[\.\.\.\] x+ end\n")
+        self.assertNotIn("left out", out)
+        many = [turn(n, "yes" if n % 2 else "rule number %d holds for every report" % n) for n in range(1, 101)]
+        out = ctxtree.typed_before(many, 1500)
+        self.assertLessEqual(len(out), 1500)
+        self.assertNotIn(": yes", out)
+        self.assertNotIn("t2: ", out)
+        self.assertTrue(out.endswith("t100: rule number 100 holds for every report"))
+        listed = len(out.split("\n")) - 3
+        self.assertIn("(%d more, the shortest and the oldest, are left out: search finds them)" % (100 - listed), out)
+        self.assertEqual(ctxtree.typed_before(many, 200), "")
+        self.assertEqual(ctxtree.typed_before([turn(4, "a notice", who="task")], 5000), "")
+
+    def test_a_small_fold_still_shows_the_latest_turn(self):
+        s = self.long_session()
+        for tokens in (500, 700, 1000, 2000):
+            text, shown, _, _ = ctxtree.fold(s, tokens)
+            self.assertGreaterEqual(shown, 1, tokens)
+            self.assertIn("### t40 ·", text)
+            self.assertLessEqual(len(text), tokens * ctxtree.CHARS)
 
     def test_check_proves_nothing_is_lost_and_catches_a_stray_result(self):
         r = ctxtree.check(self.s)
