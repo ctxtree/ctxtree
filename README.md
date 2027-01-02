@@ -180,6 +180,8 @@ open that no open pull request or handoff carries. Its line starts with your las
 and comes before the big cold ones.
 A commit your changelog says no reader needs doesn't ask for a release. In a project with a `release.json`, name its
 pull request in a hidden comment, `<!-- covers: #12 -->`, under the Unreleased heading of the file `notes` names there.
+Where your checkout is only behind its upstream, with no commits of its own, releases are counted on the upstream as you
+last fetched it, so a version that is already out isn't asked for again.
 `ctxtree sweep --yard` shows every project with recent sessions on one screen, the fullest first.
 `ctxtree sweep --due` says which of them need a sweep, and which can have one now. A sweep is due when a project has
 a loose end you or the agent can move that no sweep there has shown yet, or a handoff to another session that has

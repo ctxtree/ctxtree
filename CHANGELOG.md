@@ -6,6 +6,7 @@ heading, and posts that section as the GitHub release.
 ## Unreleased
 
 - The README now says when Claude Code compacts by itself: near 400k tokens on current models with a 1M window, unless you set another size. It used to say only near the model's limit.
+- `ctxtree sweep` no longer asks for a release that is already out when your checkout is behind its upstream. Where the checkout has no commits of its own, the sweep counts from the upstream as you last fetched it, and reads the changelog and `release.json` there too.
 
 ## 0.3.20 (2027-01-01)
 
