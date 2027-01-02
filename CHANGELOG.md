@@ -3,6 +3,10 @@
 Each version's section here is its release notes: the release lane checks that the version being released has a
 heading, and posts that section as the GitHub release.
 
+## Unreleased
+
+- The README now says when Claude Code compacts by itself: near 400k tokens on current models with a 1M window, unless you set another size. It used to say only near the model's limit.
+
 ## 0.3.20 (2027-01-01)
 
 <!-- covers: #147, #148, #149, #150, 8f69410 -->
