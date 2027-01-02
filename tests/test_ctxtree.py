@@ -245,9 +245,36 @@ class Fixture(unittest.TestCase):
         self.assertNotIn("t2: ", out)
         self.assertTrue(out.endswith("t100: rule number 100 holds for every report"))
         listed = len(out.split("\n")) - 3
-        self.assertIn("(%d more, the shortest and the oldest, are left out: search finds them)" % (100 - listed), out)
+        self.assertIn("This list is not whole (%d more, the shortest and the oldest, left out)." % (100 - listed), out)
         self.assertEqual(ctxtree.typed_before(many, 200), "")
         self.assertEqual(ctxtree.typed_before([turn(4, "a notice", who="task")], 5000), "")
+
+    def test_a_list_that_is_not_whole_names_the_command_that_reads_it_whole(self):
+        s = self.long_session()
+        self.assertNotIn("not whole", ctxtree.fold(s, 4000)[0])
+        letter = "Dear all, " + "the garden was lovely. " * 30 + "%s " + "I must close now. " * 30
+        rows = []
+        for i in range(60):
+            said = "please never run the tests, I do that." if i == 3 else "and that is all about number %d." % i
+            rows += [human(letter % said, i * 2), says("a%d" % i, "Done %d." % i, i * 2 + 1)]
+        self.write(rows)
+        s = ctxtree.Session(self.path)
+        text = ctxtree.fold(s, 4000)[0]
+        self.assertLessEqual(len(text), 4000 * ctxtree.CHARS)
+        self.assertNotIn("never run the tests", text)
+        pages = len(ctxtree.typed_pages(s.turns))
+        self.assertGreater(pages, 2)
+        self.assertIn("Before your first change here, read them whole, once: `%s open %s typed`, then typed.2 to typed.%d."
+                      % (ctxtree.ME, s.id[:8], pages), text)
+        read = [ctxtree.open_node(s, "typed" if n == 1 else "typed.%d" % n) for n in range(1, pages + 1)]
+        self.assertIn("never run the tests", "".join(read))
+        for turn in s.turns:  # every message, whole, once, and each page within what one command may print
+            self.assertEqual(sum("%s: %s" % (turn.node, turn.words.strip()) in page for page in read), 1, turn.node)
+        self.assertLess(max(map(len, read)), 30000)
+        self.assertTrue(read[0].endswith("(page 1 of %d; next: typed.2)" % pages))
+        self.assertTrue(read[-1].endswith("(page %d of %d)" % (pages, pages)))
+        for none in ("typed.0", "typed.%d" % (pages + 1), "typed.x"):
+            self.assertIsNone(ctxtree.open_node(s, none), none)
 
     def test_the_automatic_size_grows_by_what_was_typed_and_no_further_than_its_limit(self):
         s = self.long_session()

@@ -5,7 +5,7 @@ heading, and posts that section as the GitHub release.
 
 ## Unreleased
 
-- **A fold now carries what you typed earlier on, not only its last turns.** A rule you gave once in passing ("don't add test files, Sanne does those") used to drop out of sight after a fold, and nothing told Claude to look for it. Each older message is now a line of its own. The automatic size grows by what you typed, up to 8k tokens (about 700 in a typical session); a size you set yourself stays as it is, and the list takes at most half of it. Where it doesn't all fit, the longest messages are shortened first, then the shortest and the oldest are left out; `ctxtree search` still finds every word.
+- **A fold now carries what you typed earlier on, not only its last turns.** A rule you gave once in passing ("don't add test files, Sanne does those") used to drop out of sight after a fold, and nothing told Claude to look for it. Each older message is now a line of its own. The automatic size grows by what you typed, up to 8k tokens (about 700 in a typical session); a size you set yourself stays as it is, and the list takes at most half of it. Where it doesn't all fit, the longest messages are shortened first, then the shortest and the oldest are left out, and the fold tells Claude to read them all before its first change, with the new `ctxtree open typed`: everything you typed, word for word.
 - The README now says when Claude Code compacts by itself: near 400k tokens on current models with a 1M window, unless you set another size. It used to say only near the model's limit.
 
 ## 0.3.20 (2027-01-01)
