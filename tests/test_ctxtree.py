@@ -3897,20 +3897,21 @@ class Sweep(unittest.TestCase):
                                                 running=running))
             self.assertEqual((busy, not busy), (d["busy"], d["safe"]), state)
 
-    def test_the_due_list_puts_safe_sweeps_first_and_leaves_out_scratch_and_cache_folders(self):
+    def test_the_due_list_puts_safe_sweeps_first_and_leaves_out_scratch_cache_and_state_folders(self):
         from unittest import mock
         cache = os.path.join(os.path.realpath(self.dir.name), "cache")
-        mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}).start()
+        state = os.path.join(os.path.realpath(self.dir.name), "state")
+        mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache, "XDG_STATE_HOME": state}).start()
         self.addCleanup(mock.patch.stopall)
         other = os.path.join(os.path.realpath(self.dir.name), "other")
         for n, folder in enumerate((os.path.join(os.path.realpath(self.dir.name), "claude-1000", "s", "1", "scratchpad"),
-                                    os.path.join(cache, "runwatch"), other)):
+                                    os.path.join(cache, "runwatch"), os.path.join(state, "ctxtree", "bench", "w", "run1"), other)):
             where = os.path.join(self.root, ctxtree.folder_key(os.path.abspath(folder)))
             os.makedirs(where)
             self.ask_left("hhhh%04d" % n, folder, where)  # each with a question left: a move in a project
         busy = {"9999aaaa-live": {"session": "9999aaaa-live", "cwd": self.app, "name": "release-run", "state": "working"}}
         y = ctxtree.sweep_yard(root=self.root, now=self.now, handoffs=self.handoffs, running=busy)
-        self.assertEqual(sorted(p["folder"] for p in y["projects"]), sorted([self.app, other]))  # no scratch, no cache
+        self.assertEqual(sorted(p["folder"] for p in y["projects"]), sorted([self.app, other]))  # no scratch, cache or state
         self.assertEqual(["other", "app"], [p["project"] for p in ctxtree.due_first(y["projects"])])  # safe first
         said = ctxtree.say_due(y)
         self.assertIn("ctxtree sweep · due · 2 of 2 projects", said)

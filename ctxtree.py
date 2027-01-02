@@ -8741,11 +8741,12 @@ def project_folder(where, paths):
 def scratch(folder):
     """A folder that is never a project: one Claude Code gives a session for scratch work
     (<temp>/claude-<uid>/.../scratchpad), or one in the cache folder, where a tool runs its own sessions (runwatch's
-    in ~/.cache/runwatch: swept as a project, it showed every handoff to runwatch a second time)"""
+    in ~/.cache/runwatch: swept as a project, it showed every handoff to runwatch a second time), or in ctxtree's own
+    state folder (test sessions: a benchmark's thousand folders there took a sweep of every project from 6 s to 36)"""
     real = os.path.realpath(folder)
     parts = real.split(os.sep)
     cache = os.path.realpath(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"))
-    return real.startswith(cache + os.sep) or "scratchpad" in parts and \
+    return real.startswith((cache + os.sep, os.path.realpath(state_dir()) + os.sep)) or "scratchpad" in parts and \
         any(p.startswith("claude-") for p in parts[:parts.index("scratchpad")])
 
 

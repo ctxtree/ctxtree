@@ -6,6 +6,7 @@ heading, and posts that section as the GitHub release.
 ## Unreleased
 
 - The README now says when Claude Code compacts by itself: near 400k tokens on current models with a 1M window, unless you set another size. It used to say only near the model's limit.
+- `ctxtree sweep --yard` no longer counts folders in ctxtree's own state folder as projects. A benchmark's thousand folders there had taken it from 6 seconds to 36.
 
 ## 0.3.20 (2027-01-01)
 
