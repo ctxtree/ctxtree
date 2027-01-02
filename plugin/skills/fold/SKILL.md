@@ -16,15 +16,14 @@ with its newest messages whole after it. No `/clear`, no new session, no note to
 Stop there unless they want a fresh session anyway. If it says `"compact": null`, a compaction would summarize, and
 `"compact_why"` says what is in the way:
 
-- `"hooks-stale"`: this Claude Code started before ctxtree's hooks last changed and still runs the ones it started
-  with. Tell the user the better way first: type `/restart`, once no command or agent is running here (`/tasks`
-  shows them: Claude Code refuses to restart over one in the background, or stops it; if you started one that is no
-  longer needed, stop it). It runs Claude Code again where it is and keeps this session. On a Claude Code without
-  `/restart`: `/exit`, then `claude --resume <this session's id>`, but only where status said `"resumes": true`.
-  Either way it is the same session, in a Claude Code that folds in place and whose `/clear` knows what it cleared.
-  `"resumes": false` means a resume of this session wouldn't come back as it was (an earlier fold left links it
-  can't follow): don't offer `/exit` and `claude --resume` then. If they would rather not restart, or can't, go on
-  with the steps below: the fold still carries over.
+- `"hooks-stale"`: this Claude Code read its hooks before ctxtree's last changed and still runs those. Tell the user
+  the better way first: type `/reload-plugins`, which loads today's into this Claude Code and keeps this session. If
+  `ctxtree status --json` still says `"compact": null` once a turn has ended after that, it didn't load them: `/exit`,
+  then `claude --resume <this session's id>`, but only where status said `"resumes": true`. Either way it is the same
+  session, in a Claude Code that folds in place and whose `/clear` knows what it cleared. `"resumes": false` means a
+  resume of this session wouldn't come back as it was (an earlier fold left links it can't follow): don't offer
+  `/exit` and `claude --resume` then. If they would rather do neither, or can't, go on with the steps below: the fold
+  still carries over.
 - `"config-off"`: folding in place is not turned on (`ctxtree compact fold` turns it on; a running session takes it
   up when its next turn ends). Go on with the steps below.
 - `"not-ready"`: the plugin's hooks module has not said it is loaded here (a Claude Code too old to run one, or a

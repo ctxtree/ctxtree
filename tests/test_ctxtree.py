@@ -2132,7 +2132,7 @@ class ResumeAfterAFold(unittest.TestCase):
         running = {s.id: {"session": s.id, "state": "done", "reach": {"kind": "tmux", "target": "w:1"}}}
         self.assertIn("switch to it in tmux session w", ctxtree.card(s, "auto", running))  # open: switching is fine
         line = ctxtree.restart_line(s.id, path)
-        self.assertIn("`/restart`", line)
+        self.assertIn("`/reload-plugins`", line)
         self.assertIn("/exit, then `ctxtree resume aaaa1111` to start fresh from its folded view", line)
         self.assertNotIn("`claude --resume %s`" % s.id, line)
         self.assertIs(ctxtree.status_of(path, "auto")["resumes"], False)
@@ -7337,14 +7337,14 @@ class Health(unittest.TestCase):
         self.assertEqual(ctxtree.health(now=self.now), [])  # and where it can say: 903 is not running, so not listed
 
     def test_a_claude_code_restarted_in_place_runs_the_hooks_it_read_then(self):
-        # /restart runs Claude Code again in the same process: the system's start time for it stays, and Claude
-        # Code's own record of the session says when it started again, which is when it read its plugins' hooks
+        # a Claude Code run again in the same process (2.1.340's /restart did that): the system's start time for it
+        # stays, and Claude Code's own record of the session says when it started again and read its plugins' hooks
         self.began(p901=self.now - 7200)
         self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 3600)
         self.listed(901, began=self.now - 7200)
         r = ctxtree.health(now=self.now)[0]
         self.assertEqual((r["hooks"], r["problems"]), ("stale", ["hooks-stale"]))
-        self.assertIn("`/restart`", ctxtree.health_said(r, self.now))      # the one word that does it, where it exists
+        self.assertIn("`/reload-plugins`", ctxtree.health_said(r, self.now))  # the one word that does it
         self.listed(901, began=self.now - 600)                             # restarted ten minutes ago
         r = ctxtree.health(now=self.now)[0]
         self.assertEqual((r["began"], r["started"]), (int(self.now - 7200), int(self.now - 600)))
@@ -7354,18 +7354,163 @@ class Health(unittest.TestCase):
         self.assertEqual(int(ctxtree.hooks_loaded(901)), int(self.now - 600))
         self.assertIsNone(ctxtree.hooks_loaded(999))                       # no such process
 
-    def test_the_restart_line_says_where_to_see_what_is_running(self):
-        # Claude Code refuses a /restart while a command or agent runs in the background (2.1.340: "Wait for it to
-        # finish or stop it in /tasks"), so wherever ctxtree says to restart, it names the place that shows what runs
+    def test_what_to_type_is_a_reload_and_never_a_restart_claude_code_does_not_have(self):
+        # `/restart` is an "Unknown command" on Claude Code 2.1.357. `/reload-plugins` loads today's hooks there, in
+        # the same session, and a command running in the background runs on: so nothing is said of /tasks
         self.began(p901=self.now - 7200)
         self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 3600)
         self.listed(901, began=self.now - 7200)
         line = ctxtree.restart_line(self.sid)
-        self.assertIn("`/tasks`", line)
-        self.assertLess(line.index("`/restart`"), line.index("`/tasks`"))  # what to type comes first
-        self.assertIn("`claude --resume %s`" % self.sid, line)             # and the way without /restart stays
-        self.assertIn("`/tasks`", ctxtree.health_said(ctxtree.health(now=self.now)[0], self.now))
-        self.assertIn("`/tasks`", self.hook("SessionStart", 901, source="resume").get("systemMessage", ""))
+        self.assertTrue(line.startswith("type `/reload-plugins`"), line)   # what to type comes first
+        self.assertIn("`claude --resume %s`" % self.sid, line)             # and the way where that doesn't load them
+        self.installed("0.2.9", cached=("0.3.1",))                         # a newer one not switched on, as well
+        said = [line, ctxtree.health_said(ctxtree.health(now=self.now)[0], self.now),
+                json.dumps(self.hook("SessionStart", 901, source="resume"))]
+        root = self.installed("0.2.9", cached=("99.0.0",))                 # and as a marketplace install hears it
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_ROOT": root}):
+            said.append(json.dumps(self.hook("SessionStart", 902, source="startup")))
+            self.installed("99.0.0", updated=self.now - 60)                # switched on since
+            said.append(json.dumps(self.hook("SessionStart", 903, source="resume")))
+        self.assertIn("`/reload-plugins` in each session", said[1])        # update-waiting
+        for words in said:
+            self.assertIn("/reload-plugins", words)
+            self.assertNotIn("/restart", words)
+        here = os.path.dirname(os.path.abspath(ctxtree.__file__))
+        for page in ["README.md"] + [os.path.join("plugin", "skills", k, "SKILL.md") for k in ("fold", "history", "sweep")]:
+            with open(os.path.join(here, page), encoding="utf-8") as f:
+                self.assertNotIn("/restart", f.read(), page)
+
+    def reload(self, at, sid=None, said="Reloaded: 5 plugins · 14 skills · 7 agents · 2 hooks", **more):
+        """A `/reload-plugins` typed in a session, as Claude Code 2.1.357 writes it in the log: the command, and what
+        it printed"""
+        row = {"type": "system", "subtype": "local_command", "timestamp": iso(at), "isMeta": False, "level": "info",
+               "content": "<local-command-stdout>%s</local-command-stdout>" % said,
+               "commandRun": {"command": "reload-plugins", "args": ""}}
+        with open(os.path.join(self.folder, (sid or self.sid) + ".jsonl"), "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"type": "user", "timestamp": iso(at), "message": {
+                "role": "user", "content": "<command-name>/reload-plugins</command-name>"}}) + "\n")
+            f.write(json.dumps(dict(row, **more), ensure_ascii=False) + "\n")
+
+    def old_hooks(self, changed=3600):
+        """A Claude Code that began two hours ago, in a session its start hook spoke for, and hooks changed since"""
+        self.began(p901=self.now - 7200, p902=self.now - 7200)
+        self.listed(901, began=self.now - 7200)
+        self.hook("SessionStart", 901, source="startup", at=self.now - 7190)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - changed)
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], ["hooks-stale"])
+
+    def test_a_claude_code_that_reloaded_its_plugins_runs_the_hooks_it_read_then(self):
+        # the process, the session and "startedAt" all stay as they were: the row in the session's log is what tells
+        self.old_hooks()
+        self.reload(self.now - 600)
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["began"], r["started"], r["reloaded"]),
+                         (int(self.now - 7200), int(self.now - 7200), int(self.now - 600)))
+        self.assertEqual((r["hooks"], r["problems"], r["ok"]), ("current", [], True))
+        self.assertIn(", plugins reloaded %s" % ctxtree.stamp(r["reloaded"]), ctxtree.health_said(r, self.now))
+        self.assertEqual(ctxtree.status_of(self.path, "auto", now=self.now)["compact_why"], "not-ready")
+        self.assertEqual(self.hook("SessionStart", 901, source="resume"), {})  # and it is not told to reload again
+
+    def test_a_reload_from_before_the_hooks_changed_is_not_enough(self):
+        self.old_hooks()
+        self.reload(self.now - 5000)
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["hooks"], r["problems"], r["reloaded"]), ("stale", ["hooks-stale"], int(self.now - 5000)))
+        self.assertIn("its Claude Code last reloaded its plugins before", ctxtree.health_said(r, self.now))
+        self.assertIn("this Claude Code last reloaded its plugins",
+                      self.hook("SessionStart", 901, source="resume")["systemMessage"])
+
+    def test_a_reload_holds_in_the_sessions_the_process_goes_on_to(self):
+        self.old_hooks()
+        self.reload(self.now - 600)
+        for sid, at in ((self.other, 300), ("cccc3333-0000-4000-8000-000000000003", 200)):  # two /clears: the row
+            self.listed(901, sid=sid, began=self.now - 7200)                                # is in neither's own log
+            self.assertNotIn("reload-plugins", json.dumps(self.hook("SessionStart", 901, sid=sid, source="clear", at=self.now - at)))
+            r = ctxtree.health(now=self.now)[0]
+            self.assertEqual((r["session"], r["hooks"], r["problems"]), (sid, "current", []))
+        self.began(p901=self.now - 100)                     # the number goes to a later process: not its reload
+        self.listed(901, began=self.now - 100)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "and once more", self.now - 50)
+        self.assertEqual(ctxtree.health(now=self.now)[0]["reloaded"], None)
+
+    def test_a_start_read_a_fraction_apart_each_time_is_not_a_reload(self):
+        from unittest import mock
+        asked = []                                          # macOS: `ps` tells how long ago, in whole seconds, so each
+        def began(pid):                                     # look at the same process gives a slightly later start
+            asked.append(pid)
+            return self.now - 7200 + len(asked) / 100
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "changed since", self.now - 3600)
+        self.listed(901, began=self.now - 7201)
+        with mock.patch.object(ctxtree, "process_began", began):
+            said = self.hook("SessionStart", 901, source="resume")["systemMessage"]
+        self.assertIn("this Claude Code began", said)
+        self.assertNotIn("reloaded", said)
+
+    def test_another_claude_codes_reload_is_not_this_ones(self):
+        self.old_hooks()
+        self.reload(self.now - 600)                         # in 901; the session is then taken up in 902, as old
+        self.hook("SessionStart", 902, source="resume", at=self.now - 300)
+        r = ctxtree.health([self.sid], pid=902, now=self.now)[0]
+        self.assertEqual((r["hooks"], r["problems"], r["reloaded"]), ("stale", ["hooks-stale"], None))
+
+    def test_only_claude_codes_own_row_of_a_reload_that_ran_counts(self):
+        self.old_hooks()
+        row = "<local-command-stdout>Reloaded: 5 plugins</local-command-stdout>"
+        with open(self.path, "a", encoding="utf-8", newline="\n") as f:  # quoted: by you, and by a tool that read a log
+            f.write(json.dumps(dict(human(row, 0), timestamp=iso(self.now - 500))) + "\n")
+            f.write(json.dumps({"type": "user", "timestamp": iso(self.now - 400), "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": json.dumps({"type": "system", "content": row})}]}}) + "\n")
+        self.reload(self.now - 300, said="Unknown command: /reload-plugins")
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], ["hooks-stale"])
+        self.assertIsNone(ctxtree.reloaded_in(self.path, 0))
+        self.assertIsNone(ctxtree.reloaded_in(self.path + ".gone", 0))
+        with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(says("m%d" % i, "x" * 4000, 1)) + "\n" for i in range(600)))  # past one chunk
+        size = os.path.getsize(self.path)
+        self.reload(self.now - 200)
+        with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+            f.write("".join(json.dumps(says("n%d" % i, row, 1)) + "\n" for i in range(600)))
+        self.assertGreater(size, 2 << 20)
+        self.assertAlmostEqual(ctxtree.reloaded_in(self.path, 0), self.now - 200, delta=1)  # the quotes are passed by
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], [])
+
+    def test_a_plugin_first_loaded_by_a_reload_is_known_from_its_first_hook(self):
+        self.began(p901=self.now - 7200)                    # ctxtree was installed an hour ago, into a running chat
+        self.listed(901, began=self.now - 7200)
+        self.write(os.path.join(self.plugin, "hooks", "register.ts"), "installed", self.now - 3600)
+        self.reload(self.now - 600)
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], [])
+        self.hook("Stop", 901, at=self.now - 300)           # its first hook there notes the session from now on only
+        self.hook("turn.complete", 901, at=self.now - 300)
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["problems"], r["reloaded"]), ([], int(self.now - 600)))
+
+    def test_a_reload_after_the_plugin_was_updated_runs_the_new_version(self):
+        self.began(p901=self.now - 7200)
+        self.listed(901, began=self.now - 7200)
+        self.installed("99.0.0", updated=self.now - 1800)
+        self.hook("SessionStart", 901, source="startup", at=self.now - 7190)
+        self.hook("Stop", 901, at=self.now - 900)           # a turn ended under the old one, and no module spoke
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["problems"], r["runs"]), (["old-version"], ctxtree.__version__))
+        self.reload(self.now - 2400)                        # before the update
+        self.assertEqual(ctxtree.health(now=self.now)[0]["problems"], ["old-version"])
+        self.reload(self.now - 600)                         # and after: no hook of the new one has run yet, so which
+        r = ctxtree.health(now=self.now)[0]                 # it is isn't known, nor that its module is missing
+        self.assertEqual((r["problems"], r["runs"]), ([], None))
+        self.hook("Stop", 901, at=self.now - 300)           # a hook ran after the reload, and is still the old one
+        r = ctxtree.health(now=self.now)[0]
+        self.assertEqual((r["problems"], r["runs"]), (["old-version"], ctxtree.__version__))
+
+    def test_no_log_is_read_for_a_reload_that_would_change_nothing(self):
+        from unittest import mock
+        self.began(p901=self.now - 3600)                    # began after the hooks last changed
+        self.listed(901)
+        with mock.patch.object(ctxtree, "reloaded_in", side_effect=AssertionError("read")):
+            self.hook("SessionStart", 901, source="startup", at=self.now - 3500)
+            self.hook("SessionStart", 901, sid=self.other, source="clear", at=self.now - 300)
+            self.assertEqual(ctxtree.health(now=self.now)[0]["reloaded"], None)
 
     def test_a_record_from_before_the_process_began_is_not_this_claude_codes(self):
         self.began(p901=self.now - 600)                                    # the number went to a later process
